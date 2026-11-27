@@ -206,6 +206,18 @@ prepare_live() {
   else
     echo "warning: no /odom stamp read; Create 3 clock not checked" >&2
   fi
+  # lidar stamp age: a clock offset of half a second (seen on 2026-11-27: /scan and /odom about 0.5 s off) makes the
+  # SLAM and TF lookups lag. Warning only; sync the clocks with Reference/tb4_timesync if it shows.
+  scan_sec=$(timeout 8 ros2 topic echo /scan --once --field header.stamp.sec 2>/dev/null | head -1 || true)
+  scan_nsec=$(timeout 8 ros2 topic echo /scan --once --field header.stamp.nanosec 2>/dev/null | head -1 || true)
+  if [[ "$scan_sec" =~ ^[0-9]+$ && "$scan_nsec" =~ ^[0-9]+$ ]]; then
+    scan_age=$(python3 -c "import time,sys; print(round(time.time() - (int(sys.argv[1]) + int(sys.argv[2])/1e9), 2))" "$scan_sec" "$scan_nsec")
+    if python3 -c "import sys; sys.exit(0 if abs(float(sys.argv[1])) > 0.2 else 1)" "$scan_age"; then
+      echo "warning: /scan stamp is ${scan_age}s from laptop time (more than 0.2 s): SLAM and TF will lag; sync the clocks (Reference/tb4_timesync)" >&2
+    else
+      echo "[*] /scan stamp ${scan_age}s from laptop time"
+    fi
+  fi
   # camera JPEG quality is a live setting on the OAK-D node and a reboot resets it (95). CAMERA_JPEG_QUALITY sets it
   # for the run (default 78; 85 gave 25 Hz at 450 px; 0 leaves it alone). Warning only.
   if [ "${CAMERA_JPEG_QUALITY:-78}" != 0 ]; then

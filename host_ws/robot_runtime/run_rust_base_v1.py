@@ -140,6 +140,21 @@ def live_ros_environment(checkout):
     return env
 
 
+def configure_camera_jpeg(processes, checkout, env):
+    quality = env.get('CAMERA_JPEG_QUALITY')
+    if not quality or quality == '0':
+        return
+    try:
+        processes.run(['timeout', '--kill-after=2s', '20s', 'ros2', 'param', 'set', '/oakd',
+                       'oakd.rgb.preview.image_raw.compressed.jpeg_quality', quality],
+                      cwd=checkout, env=env)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        print(f'Could not set OAK-D JPEG quality to {quality} ({exc})',
+              file=sys.stderr, flush=True)
+    else:
+        print(f'OAK-D JPEG quality set to {quality}', flush=True)
+
+
 def start_rviz_fallback(processes, install, share, folder, env):
     command = sourced_command(install, ['ros2', 'run', 'rviz2', 'rviz2', '-d', str(share / 'rviz/stock.rviz')])
     print('Opening RViz after team7_viz failed. See team7_viz.log.', flush=True)
@@ -287,6 +302,11 @@ exec "$@"
                 print('Timed out waiting for rust_base to start its ROS launch', file=sys.stderr)
                 return 1
             time.sleep(.2)
+        if args.execute and stack.poll() is None:
+            configure_camera_jpeg(processes, checkout, env)
+        if stack.poll() is not None:
+            print(f'rust_base demo stopped with status {stack.returncode}', file=sys.stderr)
+            return 1
         if viewer is not None:
             print(f'Opening team7_viz from {viewer}', flush=True)
             viewer_env = dict(env, XDG_CONFIG_HOME=str(folder / 'viewer_config'))

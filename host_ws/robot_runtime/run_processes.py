@@ -101,8 +101,8 @@ class RunProcesses:
         self.jobs[process.pid] = process
         return process
 
-    def run(self, command, *, cwd):
-        process = self.start(command, cwd=cwd)
+    def run(self, command, *, cwd, env=None):
+        process = self.start(command, cwd=cwd, env=env)
         while process.poll() is None:
             self.check()
             time.sleep(.1)

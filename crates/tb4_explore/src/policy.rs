@@ -303,6 +303,7 @@ pub struct ExplorerPolicy {
     next_serial: u64,
     /// lookahead: the next frontier goal picked while the active one runs, with its heading
     pending_next: Option<((f64, f64), f64)>,
+    blocked_logged: std::cell::Cell<usize>,
 }
 
 impl ExplorerPolicy {
@@ -332,6 +333,7 @@ impl ExplorerPolicy {
             approaches: Vec::new(),
             next_serial: 0,
             pending_next: None,
+            blocked_logged: std::cell::Cell::new(0),
             p,
         }
     }
@@ -716,6 +718,17 @@ impl ExplorerPolicy {
         let blacklist: Vec<_> = self.blacklist.iter().chain(&self.recent).map(|(goal, _)| *goal).collect();
         let in_zone = |pt: (f64, f64)| self.zones.iter().any(|(z, r, _)| dist(*z, pt) <= *r) || self.in_region(pt);
         let pickable: Vec<Frontier> = frontiers.iter().filter(|f| !in_zone(f.goal)).cloned().collect();
+        // ban audit: how many frontiers the ban zones are removing right now, logged when the number changes,
+        // so a replay shows whether a ban removes good frontiers (false positive) or only bad ones
+        let blocked_now = frontiers.iter().filter(|f| in_zone(f.goal)).count();
+        if blocked_now != self.blocked_logged.get() {
+            self.blocked_logged.set(blocked_now);
+            out.push(Action::Info(format!(
+                "ban audit: {blocked_now} of {} frontiers blocked by {} zone(s)",
+                frontiers.len(),
+                self.zones.len()
+            )));
+        }
         // lookahead pick still valid: no ban covers it and it is still a frontier (not seen yet)
         let chained: Option<Frontier> = chain_goal.filter(|_| self.active.is_none()).and_then(|(g, _)| {
             let banned = blacklist.iter().any(|b| dist(*b, g) <= p.explore.blacklist_radius) || in_zone(g);

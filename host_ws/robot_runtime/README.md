@@ -16,7 +16,15 @@ ROS 2 Jazzy와 `rust_base` 빌드 의존성이 설치된 Ubuntu 호스트의 `ma
 bash host_ws/scripts/run_rust_base_v1.sh
 ```
 
-실물 실행의 ROS 도메인 기본값은 `rust_base`와 같은 `0`입니다. 로봇을 다른 도메인에 설정한 경우에만 `TB4_DOMAIN`을 지정하세요. 스택, V1 미션, 지도 뷰어가 같은 도메인을 사용하며 적용된 값은 실행 시작 시 `V1 ROS environment`에 표시됩니다. `Conflicting /cmd_vel publishers`가 나오면 로그에 표시된 발행 노드 이름을 확인하세요.
+실물 실행의 ROS 도메인 기본값은 `rust_base`와 같은 `0`입니다. 도메인 `7`을 사용하려면 TurtleBot 4의 Pi에서 `turtlebot4-setup`을 열고 **ROS Setup → Bash Setup**에서 `ROS_DOMAIN_ID`를 `7`로 설정한 뒤 **Apply Settings**를 선택합니다. 이 설정은 Pi의 로봇 서비스와 Create 3에 적용됩니다. [TurtleBot 4 도메인 설정 안내](https://turtlebot.github.io/turtlebot4-user-manual/tutorials/multiple_robots.html#ros_domain_id)
+
+노트북에서는 `TB4_DOMAIN`으로 로봇 도메인을 지정합니다. 아래 명령은 주행 없이 연결을 확인합니다.
+
+```bash
+TB4_DOMAIN=7 bash host_ws/scripts/run_rust_base_v1.sh --check
+```
+
+연결이 확인되면 `TB4_DOMAIN=7 bash host_ws/scripts/run_rust_base_v1.sh`로 주행을 시작합니다. 스택, V1 미션, 지도 뷰어에 적용된 도메인과 DDS는 시작 로그의 `V1 ROS environment`에 표시됩니다. `Conflicting /cmd_vel publishers`가 나오면 로그에 표시된 발행 노드 이름을 확인하세요.
 
 실행기는 `rust_base` 커밋 `db0d4a8`을 사용합니다. 같은 커밋의 체크아웃을 찾으면 재사용합니다. 경로를 직접 알려주려면 `TEAM7_RUST_BASE`를 설정하세요. 같은 커밋의 체크아웃이 없으면 옆에 `<저장소 이름>-rust_base-db0d4a8` 작업 트리를 만듭니다. 그 작업공간의 첫 실행에서 `colcon`으로 `team7_nodes`와 `team7_bringup`을 빌드합니다. V1 Rust 라이브러리도 처음 필요할 때 빌드합니다. 빌드 도구와 ROS 패키지는 `rust_base` 브랜치의 `host_ws/README.md`에 나온 Ubuntu 준비 절차에 따라 설치합니다. V1에는 아래에 정리된 Python 패키지도 필요합니다.
 

@@ -1,0 +1,3 @@
+navigator:
+  ros__parameters:
+    path_lookahead: 1.0

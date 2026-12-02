@@ -69,9 +69,9 @@ explorer:
     blacklist_max_duration: 300.0  # s, ban doubles per failure at one spot (183647 replay cycled 3 failing goals)
     abort_ban_radius: 1.0      # m, a goal the navigator aborts (no path / blocked) bans frontiers and views this close
     abort_ban_duration: 600.0  # s, the whole run: glass does not move, and after 120 s the robot went back to it
-    abort_ban_max_radius: 3.0  # m, aborts close together grow the zone (1, 2, 3 m); frontiers only, never camera views: live 2026-11-25 nine aborts outside the
+    abort_ban_max_radius: 1.0  # m, no growing abort zones: only the west corridor is banned as a standing area (forbidden_polygons)
                                # glass, each next frontier just past the last 2 m disc
-    ban_region_cost: 95        # an aborted goal bans the region it reaches through costmap cells < 95 (~0.26 m clear),
+    ban_region_cost: 0        # 0 = off: no region bans (a cut-off search banned 25 000 cells, ~14 % of the map, in replay 06:38). Only spot bans remain; the glass west corridor is the forbidden polygon (navigator).
                                # if that region does not reach the robot: fog over the area behind glass / gaps.
                                # An abort in reachable space bans only its spot (no circles in the room)
     ban_region_max_cells: 40000
@@ -209,7 +209,9 @@ navigator:
     # Candidate west glass wall from the 2026-11-27 map (fit, 0.3 m outward margin); the south end is not
     # confirmed, so it is not set yet:
     #   "-7.08,9.72 -13.17,-4.67 -13.45,-4.55 -7.36,9.84"
-    forbidden_polygons: []
+    # west corridor (glass wall) with a 0.3 m margin, map frame: fitted from the 2026-11-27 map. The SOUTH END is not confirmed
+    # (streaks run on to about y -9): check the end before trusting it. One string per polygon: "x1,y1 x2,y2 ..."
+    forbidden_polygons: ["-7.08,9.72 -13.17,-4.67 -13.45,-4.55 -7.36,9.84"]
 
 aruco_detector:
   ros__parameters:

@@ -1,0 +1,3 @@
+explorer:
+  ros__parameters:
+    lookahead: true

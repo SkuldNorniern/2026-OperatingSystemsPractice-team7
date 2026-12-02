@@ -1,0 +1,4 @@
+explorer:
+  ros__parameters:
+    lookahead: true
+    turn_weight: 1.5

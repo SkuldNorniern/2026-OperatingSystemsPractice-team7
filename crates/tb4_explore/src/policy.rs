@@ -69,6 +69,10 @@ pub struct ExplorerParams {
     pub patrol: bool,
     /// s a patrolled wall cell is not picked again, so the robot sweeps the room
     pub patrol_cooldown: f64,
+    /// once an active frontier goal is half way there (distance below half the distance it was sent
+    /// from), the next frontier goal is picked now and sent at once when this one succeeds, if it is
+    /// still a frontier and not banned
+    pub lookahead: bool,
 }
 
 impl Default for ExplorerParams {
@@ -122,6 +126,7 @@ impl Default for ExplorerParams {
             idle_fallback: false,
             patrol: false,
             patrol_cooldown: 60.0,
+            lookahead: false,
         }
     }
 }
@@ -208,6 +213,8 @@ pub struct ExplorerStats {
     pub approach_given_up: u64,
     /// frontier goals replaced by a new goal without stopping
     pub switched: u64,
+    /// goals sent straight from the lookahead pick when the goal before them succeeded
+    pub lookahead_chained: u64,
     pub succeeded: u64,
     /// results of the active goal that came back cancelled
     pub canceled: u64,
@@ -231,6 +238,8 @@ struct Active {
     /// the navigator accepted it (cancel is possible from then on)
     accepted: bool,
     started: f64,
+    /// distance to the goal when it was sent (lookahead point: below half of it)
+    start_dist: f64,
     /// x, y, yaw where progress was last seen
     progress_pose: (f64, f64, f64),
     last_progress: f64,
@@ -288,6 +297,8 @@ pub struct ExplorerPolicy {
     /// markers seen but not confirmed, and the ones given up
     approaches: Vec<Approach>,
     next_serial: u64,
+    /// lookahead: the next frontier goal picked while the active one runs, with its heading
+    pending_next: Option<((f64, f64), f64)>,
 }
 
 impl ExplorerPolicy {
@@ -316,6 +327,7 @@ impl ExplorerPolicy {
             stats: ExplorerStats::default(),
             approaches: Vec::new(),
             next_serial: 0,
+            pending_next: None,
             p,
         }
     }
@@ -431,6 +443,7 @@ impl ExplorerPolicy {
     /// sending the last goal failed outright: forget it and wait retry_delay
     pub fn goal_send_failed(&mut self, now: f64) {
         self.active = None;
+        self.pending_next = None;
         self.next_goal_after = now + self.p.retry_delay;
     }
 
@@ -579,12 +592,18 @@ impl ExplorerPolicy {
             return;
         }
 
+        // lookahead goal to send at once, when the goal it was picked during succeeded
+        let mut chain_goal = None;
         if let Some((goal, status)) = input.result
             && self.active.as_ref().is_some_and(|a| a.goal == goal)
         {
             let cancel_ok = self.active.as_ref().is_some_and(|a| a.cancel_ok);
             let ok = status == NavStatus::Succeeded || (status == NavStatus::Canceled && cancel_ok);
             let finished = self.active.take();
+            let pending = self.pending_next.take();
+            if status == NavStatus::Succeeded {
+                chain_goal = pending;
+            }
             // a reached view whose wall still counts as unseen must not be picked again
             if ok {
                 self.reached.push(goal);
@@ -692,6 +711,14 @@ impl ExplorerPolicy {
         let blacklist: Vec<_> = self.blacklist.iter().chain(&self.recent).map(|(goal, _)| *goal).collect();
         let in_zone = |pt: (f64, f64)| self.zones.iter().any(|(z, r, _)| dist(*z, pt) <= *r) || self.in_region(pt);
         let pickable: Vec<Frontier> = frontiers.iter().filter(|f| !in_zone(f.goal)).cloned().collect();
+        // lookahead pick still valid: no ban covers it and it is still a frontier (not seen yet)
+        let chained: Option<Frontier> = chain_goal.filter(|_| self.active.is_none()).and_then(|(g, _)| {
+            let banned = blacklist.iter().any(|b| dist(*b, g) <= p.explore.blacklist_radius) || in_zone(g);
+            if banned {
+                return None;
+            }
+            frontiers.iter().find(|f| dist(f.goal, g) < p.explore.blacklist_radius).cloned()
+        });
         let pick = || select_goal_with_heading(&pickable, &blacklist, &p.explore, (robot.x, robot.y), robot.yaw, p.turn_weight);
         let need_views = p.view_detour > 0.0
             || self.active.as_ref().is_some_and(|a| a.view_target.is_some())
@@ -762,6 +789,25 @@ impl ExplorerPolicy {
             }
             self.cancel_active(why, out);
         }
+        // lookahead: a frontier goal half way there gets its successor picked now, so it can go out the
+        // moment this one succeeds (a new goal sent later clears it)
+        if p.lookahead
+            && self.pending_next.is_none()
+            && abandon.is_none()
+            && let Some(a) = self.active.as_ref().filter(|a| a.kind == GoalKind::Frontier && a.accepted && !a.cancelling)
+            && robot.distance_to(a.goal.0, a.goal.1) < 0.5 * a.start_dist
+        {
+            let mut exclude = blacklist.clone();
+            exclude.push(a.goal);
+            if let Some(f) = select_goal_with_heading(&pickable, &exclude, &p.explore, (robot.x, robot.y), robot.yaw, p.turn_weight) {
+                let yaw = (f.centroid.1 - f.goal.1).atan2(f.centroid.0 - f.goal.0);
+                out.push(Action::Info(format!(
+                    "lookahead: next goal ({:.2}, {:.2}) picked while ({:.2}, {:.2}) runs",
+                    f.goal.0, f.goal.1, a.goal.0, a.goal.1
+                )));
+                self.pending_next = Some((f.goal, yaw));
+            }
+        }
         // Approach on sight comes first: a marker the mapper holds but has not confirmed is looked at
         // from close by and from a few angles. It replaces a frontier, view or turn goal at once.
         let approach_choice = self.approach_step(now, input.markers, input.map.or(Some(grid)), robot, out);
@@ -820,6 +866,14 @@ impl ExplorerPolicy {
             out.push(Action::Info(format!(
                 "switching goal ({:.2}, {:.2}) -> ({:.2}, {:.2}): {why}; frontier {:.1} m, free-space path {:.1} m, score {:.2}",
                 current.0, current.1, f.goal.0, f.goal.1, f.size_m, f.distance, f.score
+            )));
+            (f.goal, yaw, None, GoalKind::Frontier)
+        } else if let Some(f) = chained {
+            let yaw = (f.centroid.1 - f.goal.1).atan2(f.centroid.0 - f.goal.0);
+            self.stats.lookahead_chained += 1;
+            out.push(Action::Info(format!(
+                "new goal ({:.2}, {:.2}) yaw={yaw:.2}, picked during the last goal (lookahead), frontier {:.1} m, score {:.2}",
+                f.goal.0, f.goal.1, f.size_m, f.score
             )));
             (f.goal, yaw, None, GoalKind::Frontier)
         } else {
@@ -897,6 +951,7 @@ impl ExplorerPolicy {
         }
         // a preempted goal is simply replaced: the navigator aborts it when it takes the new one,
         // and its result no longer matches the active goal, so it is not blacklisted
+        self.pending_next = None;
         self.active = Some(Active {
             goal,
             kind,
@@ -905,6 +960,7 @@ impl ExplorerPolicy {
             approach: approach_goal.map(|(vp, key, _)| (key, vp.slot)),
             accepted: false,
             started: now,
+            start_dist: robot.distance_to(goal.0, goal.1),
             progress_pose: (robot.x, robot.y, robot.yaw),
             last_progress: now,
             closest: robot.distance_to(goal.0, goal.1),
@@ -1072,6 +1128,57 @@ mod tests {
         assert_eq!(e.stats().succeeded, 1);
     }
 
+    /// 5 x 1.9 m known free strip in a 6 x 6 m map, walls on the bottom and left: frontiers at its far end and top side
+    fn strip_map() -> Grid {
+        let meta = GridMeta { width: 120, height: 120, resolution: 0.05, origin_x: 0.0, origin_y: 0.0 };
+        let mut g = Grid::filled(meta, UNKNOWN);
+        for y in 1..40 {
+            for x in 1..100 {
+                g.set(Cell { x, y }, 0);
+            }
+        }
+        for i in 0..120 {
+            g.set(Cell { x: 0, y: i }, 100);
+            g.set(Cell { x: i, y: 0 }, 100);
+        }
+        g
+    }
+
+    #[test]
+    fn lookahead_picks_the_next_goal_half_way_and_sends_it_on_success() {
+        let g = strip_map();
+        let mut e = ExplorerPolicy::new(ExplorerParams { lookahead: true, ..params() }, 0.0);
+        let r = Pose2::new(1.0, 1.0, 0.0);
+        let goal = sent(&e.tick(0.0, input(&g, r, None, 0.0))).expect("first goal");
+        e.goal_accepted((goal.x, goal.y));
+        // 60 % of the way there: the next goal is picked and stored, nothing is sent
+        let at = |f: f64| Pose2::new(r.x + f * (goal.x - r.x), r.y + f * (goal.y - r.y), 0.0);
+        assert!(sent(&e.tick(1.0, input(&g, at(0.6), None, 1.0))).is_none());
+        let pending = e.pending_next.map(|p| p.0).expect("next goal picked");
+        assert!(dist(pending, (goal.x, goal.y)) > 0.5);
+        // success: the picked goal goes out in the same tick
+        let done = Some(((goal.x, goal.y), NavStatus::Succeeded));
+        let next = sent(&e.tick(2.0, input(&g, at(0.6), done, 2.0))).expect("next goal sent at once");
+        assert_eq!((next.x, next.y), pending);
+        assert_eq!(e.stats().lookahead_chained, 1);
+        assert!(e.pending_next.is_none());
+    }
+
+    #[test]
+    fn without_lookahead_nothing_is_picked_early() {
+        let g = strip_map();
+        let mut e = ExplorerPolicy::new(params(), 0.0);
+        let r = Pose2::new(1.0, 1.0, 0.0);
+        let goal = sent(&e.tick(0.0, input(&g, r, None, 0.0))).expect("first goal");
+        e.goal_accepted((goal.x, goal.y));
+        let at = |f: f64| Pose2::new(r.x + f * (goal.x - r.x), r.y + f * (goal.y - r.y), 0.0);
+        assert!(sent(&e.tick(1.0, input(&g, at(0.6), None, 1.0))).is_none());
+        assert!(e.pending_next.is_none());
+        let done = Some(((goal.x, goal.y), NavStatus::Succeeded));
+        assert!(sent(&e.tick(2.0, input(&g, at(0.6), done, 2.0))).is_some());
+        assert_eq!(e.stats().lookahead_chained, 0);
+    }
+
     #[test]
     fn a_cut_off_region_is_banned_like_fog_and_the_robot_side_is_not() {
         use tb4_core::grid::GridMeta;
@@ -1100,7 +1207,7 @@ mod tests {
             e.active = Some(Active {
                 goal: at, kind: GoalKind::Frontier, frontier_missing: 0, view_target: None, approach: None,
                 accepted: true, started: t, progress_pose: (r.x, r.y, r.yaw), last_progress: t, closest: 9.0,
-                last_closer: t, cancelling: false, cancel_ok: false,
+                last_closer: t, cancelling: false, cancel_ok: false, start_dist: 9.0,
             });
             e.tick(t, input(&g, r, Some((at, NavStatus::Aborted)), t));
         };

@@ -366,7 +366,11 @@ impl Mppi {
             let err = if dx * dx + dy * dy > 0.0025 { wrap_angle(dy.atan2(dx) - pose.yaw).abs() } else { 0.0 };
             // turning in place does not move the round base, so it is safe even on a blocked path or
             // with an obstacle already inside the footprint. Reverse stays off (vendor: it can damage the motors).
-            if err > p.rotate_in_place_angle {
+            // next to a wall the round base still sweeps the footprint into it on a turn: keep creeping
+            // (with the obstacle cost) instead, so the heading error is worked off while moving away
+            let near_wall = p.rotate_min_clearance > 0.0
+                && df.is_some_and(|df| (df.at(pose.x, pose.y) as f64) < p.rotate_min_clearance);
+            if err > p.rotate_in_place_angle && !near_wall {
                 self.rotating = true;
             } else if err < p.rotate_exit_angle {
                 self.rotating = false;
@@ -522,6 +526,47 @@ fn savgol(u: &mut [Control], first: Control) {
             w += c * e.w;
         }
         *out = Control::new(v, w);
+    }
+}
+
+#[cfg(test)]
+mod rotate_clearance_tests {
+    use super::*;
+    use tb4_core::{Cell, Grid, GridMeta};
+
+    // wall at x = -0.275 (cell column 14 centre), spanning y in [-0.5, 0.5]
+    fn wall_behind() -> DistanceField {
+        let meta = GridMeta { width: 120, height: 60, resolution: 0.05, origin_x: -1.0, origin_y: -1.5 };
+        let mut g = Grid::filled(meta, 0);
+        for cy in 20..40 {
+            g.set(Cell { x: 14, y: cy }, 100);
+        }
+        DistanceField::from_grid(&g, 65, false)
+    }
+
+    /// first compute from `x` with the goal behind the robot (heading error pi): did it start a rotation?
+    fn starts_rotation(min_clearance: f64, x: f64) -> bool {
+        let p = MppiParams { samples: 200, threads: 2, rotate_min_clearance: min_clearance, ..MppiParams::default() };
+        let df = wall_behind();
+        let mut m = Mppi::new(p);
+        m.set_path(&[(x, 0.0), (x - 0.8, 0.0)], None);
+        let s = RobotState { pose: Pose2::new(x, 0.0, 0.0), v: 0.0, w: 0.0 };
+        m.compute(&s, Some(&df));
+        m.is_rotating()
+    }
+
+    #[test]
+    fn off_by_default_rotation_starts_next_to_wall() {
+        // robot 0.2 m from the wall
+        assert_eq!(MppiParams::default().rotate_min_clearance, 0.0);
+        assert!(starts_rotation(0.0, -0.075));
+    }
+
+    #[test]
+    fn no_rotation_started_within_min_clearance() {
+        assert!(!starts_rotation(0.35, -0.075));
+        // far from the wall the in-place turn still starts
+        assert!(starts_rotation(0.35, 0.5));
     }
 }
 

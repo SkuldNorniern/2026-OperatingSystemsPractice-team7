@@ -43,6 +43,9 @@ pub struct MppiParams {
     /// heading error (rad) to the lookahead point that switches to rotate-in-place
     pub rotate_in_place_angle: f64,
     pub rotate_exit_angle: f64,
+    /// a rotate-in-place does not start while the robot is closer than this to an obstacle (it then
+    /// turns while creeping forward, with the obstacle cost); 0 = off
+    pub rotate_min_clearance: f64,
     pub smoothing: bool,
     pub v_deadband: f64,
     pub w_deadband: f64,
@@ -95,6 +98,7 @@ impl Default for MppiParams {
 
             rotate_in_place_angle: 1.2,
             rotate_exit_angle: 0.35,
+            rotate_min_clearance: 0.0,
             smoothing: true,
             v_deadband: 0.005,
             w_deadband: 0.01,
@@ -159,6 +163,7 @@ impl MppiParams {
             "prefer_forward_weight" => &mut self.prefer_forward_weight,
             "rotate_in_place_angle" => &mut self.rotate_in_place_angle,
             "rotate_exit_angle" => &mut self.rotate_exit_angle,
+            "rotate_min_clearance" => &mut self.rotate_min_clearance,
             "goal_tolerance_xy" => &mut self.goal_tolerance_xy,
             "goal_tolerance_yaw" => &mut self.goal_tolerance_yaw,
             _ => return Err(format!("unknown MPPI parameter {name}")),
@@ -195,6 +200,7 @@ mod name_tests {
             "vx_min" => p.vx_min,
             "rotate_in_place_angle" => p.rotate_in_place_angle,
             "rotate_exit_angle" => p.rotate_exit_angle,
+            "rotate_min_clearance" => p.rotate_min_clearance,
             "deadband_v" => p.deadband_v,
             "deadband_w" => p.deadband_w,
             _ => panic!("no getter for {name}"),
@@ -212,6 +218,7 @@ mod name_tests {
             "rotate_exit_angle",
             "deadband_v",
             "deadband_w",
+            "rotate_min_clearance",
         ];
         for (i, name) in names.iter().enumerate() {
             let mut p = MppiParams::default();

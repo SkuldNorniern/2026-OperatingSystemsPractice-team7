@@ -686,6 +686,26 @@ fn tick(
         };
         let t = Instant::now();
         let res = s.planner.lazy_theta_star(&cs, (robot.x, robot.y), (gx, gy), &cfg.pp);
+        // no path with the bump / IR marks: they are short-lived contacts that can seal a tight spot the
+        // robot is standing in. Retry once on the map and forbidden zones alone, and say so in the log.
+        let marked = !s.bumps.points().is_empty() || !s.ir_marks.points().is_empty();
+        let (res, cs) = match res {
+            Err(_) if marked => {
+                let bare = s.map.as_ref().map(|m| {
+                    let mut g = m.clone();
+                    cfg.forbidden.stamp(&mut g, 100);
+                    CSpace::new(&g, &cfg.cs)
+                });
+                match bare.map(|bcs| (s.planner.lazy_theta_star(&bcs, (robot.x, robot.y), (gx, gy), &cfg.pp), bcs)) {
+                    Some((Ok(p), bcs)) => {
+                        log_info!(log, "no path with the bump/IR marks: planned on the map without them");
+                        (Ok(p), bcs)
+                    }
+                    _ => (res, cs),
+                }
+            }
+            _ => (res, cs),
+        };
         s.timing[2].add(t);
         s.last_plan = Instant::now();
         match res {

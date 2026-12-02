@@ -1,0 +1,7 @@
+slam:
+  ros__parameters:
+    publish_occupied_on: 0.8
+    publish_occupied_keep: 0.5
+scan_filter:
+  ros__parameters:
+    isolated_dist: 0.3

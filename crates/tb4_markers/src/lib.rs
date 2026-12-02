@@ -254,8 +254,8 @@ pub struct TrackParams {
     pub max_triangulation_gap: f64,
     /// ids that also need a learned physical size (ray/pnp scale from clean wall hits) to confirm.
     /// For ARUCO_ORIGINAL: 0, 341, 682, 1023, the codes whose rows are all equal, which barcode
-    /// labels on chairs decode as. Field 184838: label 1023 was confirmed from 7 views next to a
-    /// wall with no learned scale (NaN). A real one printed on a wall learns its scale.
+    /// labels on chairs decode as. They never confirm, on any path: 1023 was confirmed from 7 views
+    /// with no learned scale (field 184838), and again from a wall once its scale was learned.
     pub strict_ids: Vec<i64>,
     /// every id needs a consistent learned size to confirm (as strict_ids, plus the samples must
     /// agree within scale_tolerance). A sticker in mid-air seen from several angles has its rays
@@ -592,11 +592,12 @@ impl Tracker {
             y: shown.y,
             views: v.len(),
             spread: shown.sigma,
-            confirmed: self.sticky.contains(&id) || v.len() >= p.min_views
+            // barcode-like ids (strict) never confirm: a wall-learned size still let decoy 1023 through
+            confirmed: !p.strict_ids.contains(&id) && (self.sticky.contains(&id) || v.len() >= p.min_views
                 && (wall_ok || cam_ok)
                 && (p.min_triangulation_spread <= 0.0 || tri.is_some_and(|t| t.spread >= p.min_triangulation_spread))
                 && f.sigma <= loose * p.max_spread
-                && f.consistency <= loose * if wall_ok { p.max_consistency } else { p.pnp_only_max_consistency },
+                && f.consistency <= loose * if wall_ok { p.max_consistency } else { p.pnp_only_max_consistency }),
         })
     }
 
@@ -1136,7 +1137,7 @@ mod tests {
     }
 
     #[test]
-    fn strict_id_on_a_wall_confirms_once_its_size_is_learned() {
+    fn strict_id_on_a_wall_never_confirms() {
         // a real id 0 printed on the wall at x = 3, seen while the robot drives past
         let g = wall_map();
         let mut t = Tracker::new(TrackParams { strict_ids: vec![0], ..Default::default() });
@@ -1150,8 +1151,7 @@ mod tests {
         }
         assert!(t.scale(0).is_some(), "size learned from clean wall hits");
         let tg = t.target(0).unwrap();
-        assert!(tg.confirmed, "{tg:?}");
-        assert!((tg.x - 3.0).abs() < 0.1 && (tg.y - 0.45).abs() < 0.1);
+        assert!(!tg.confirmed, "barcode-like id never confirms: {tg:?}");
     }
 
     #[test]

@@ -3,6 +3,7 @@ import argparse
 import fcntl
 import os
 from pathlib import Path
+import shlex
 import shutil
 import signal
 import subprocess
@@ -125,6 +126,34 @@ def sourced_command(install, command):
     return ['bash', '-ec', 'source "$1"; shift; exec "$@"', Path(command[0]).name, str(install), *command]
 
 
+def prepare_live_demo(demo, folder):
+    """Use the pinned live launcher with the recorder dependencies checked separately."""
+    source = demo.read_text()
+    scripts_dir = next((line for line in source.splitlines() if line.startswith('HERE=')), None)
+    bag_packages = ' rosbag2_transport rosbag2_storage_mcap; do'
+    if scripts_dir is None or source.count(bag_packages) != 1:
+        raise ValueError('The pinned rust_base launcher has an unexpected layout.')
+    source = source.replace(scripts_dir, f'HERE={shlex.quote(str(demo.parent))}', 1)
+    source = source.replace(bag_packages, '; do', 1)
+    launcher = folder / 'run_demo_live.sh'
+    launcher.write_text(source)
+    return launcher
+
+
+def recording_command(install, demo, output):
+    check_packages = """
+for package in rosbag2_transport rosbag2_storage_mcap; do
+    if ! ros2 pkg prefix "$package" >/dev/null 2>&1; then
+        echo "Cannot record MCAP because $package is unavailable in the sourced ROS workspace." >&2
+        exit 2
+    fi
+done
+exec bash "$1" "$2" false
+"""
+    return sourced_command(install, ['bash', '-ec', check_packages, 'team7-recorder',
+                                     str(demo.with_name('record_run.sh')), str(output)])
+
+
 def live_ros_environment(checkout):
     env = os.environ.copy()
     # Match run_demo.sh's live-domain rule, even after running a replay in this shell.
@@ -155,6 +184,48 @@ def configure_camera_jpeg(processes, checkout, env):
         print(f'OAK-D JPEG quality set to {quality}', flush=True)
 
 
+def summarize_recording(demo, folder, env):
+    if not any(folder.glob('rosbag_*/metadata.yaml')):
+        return
+    command = [sys.executable, str(demo.with_name('summarize_run.py')), str(folder)]
+    try:
+        with (folder / 'summary.log').open('w', encoding='utf-8') as log:
+            subprocess.run(command, env=env, stdout=log, stderr=subprocess.STDOUT,
+                           check=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f'Could not summarize rosbag ({exc}). See rust_base/summary.log.',
+              file=sys.stderr, flush=True)
+
+
+def save_desktop_recorder_log(log_path):
+    if not log_path.is_file():
+        return
+    home = Path.home()
+    desktop = home / 'Desktop'
+    try:
+        result = subprocess.run(['xdg-user-dir', 'DESKTOP'], capture_output=True, text=True,
+                                check=True, timeout=2)
+        location = Path(result.stdout.strip())
+        if location.is_absolute() and location != home:
+            desktop = location
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    destination = desktop / 'recorder.log'
+    try:
+        desktop.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=desktop, prefix='.recorder-', delete_on_close=False) as log:
+            with log_path.open('rb') as source:
+                shutil.copyfileobj(source, log)
+            log.flush()
+            Path(log.name).replace(destination)
+    except OSError as exc:
+        print(f'Could not save the Desktop copy of recorder.log ({exc}).',
+              file=sys.stderr, flush=True)
+    else:
+        print(f'Rosbag log saved to {destination}', flush=True)
+
+
 def start_rviz_fallback(processes, install, share, folder, env):
     command = sourced_command(install, ['ros2', 'run', 'rviz2', 'rviz2', '-d', str(share / 'rviz/stock.rviz')])
     print('Opening RViz after team7_viz failed. See team7_viz.log.', flush=True)
@@ -171,7 +242,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, add_help=False)
     ap.add_argument('--rust-base', type=Path, help='Use this rust_base checkout (overrides TEAM7_RUST_BASE)')
     ap.add_argument('--no-prepare', action='store_true', help='Compatibility option. V1 always skips upstream robot preparation.')
-    ap.add_argument('--no-record', action='store_true', help='Skip upstream rosbag recording')
+    ap.add_argument('--no-record', action='store_true', help='Run without rosbag recording')
     ap.add_argument('--no-rviz', action='store_true', help='Run without a map viewer')
     if '-h' in sys.argv[1:] or '--help' in sys.argv[1:]:
         ap.print_help()
@@ -239,15 +310,21 @@ def run_demo(args, cfg, stack_args, mission_args, processes):
             except OSError as exc:
                 print(f'Could not configure team7_viz: {exc}. Using RViz.', file=sys.stderr, flush=True)
                 viewer = None
+    try:
+        launcher = prepare_live_demo(demo, folder)
+    except (OSError, ValueError) as exc:
+        print(f'Could not prepare the rust_base live launcher ({exc}).', file=sys.stderr)
+        return 2
     # Dock actions can move the base independently of the forward-only velocity guard.
-    command = ['bash', str(demo), '--no-prepare']
+    command = ['bash', str(launcher), '--no-prepare']
     stack_output = folder / 'rust_base'
+    recorder_log_path = stack_output / 'recorder.log'
     # Start the optional native viewer separately so its absence cannot abort the ROS launch.
     command += ['explorer:=none', 'mission:=false', 'viewer:=false',
                 'nav:=nav2', 'slam_backend:=toolbox', 'aruco:=opencv',
                 f'marker_dict:={cfg["dictionary"].removeprefix("DICT_")}',
                 f'output_dir:={stack_output}',
-                f'record:={str(args.execute and not stack_args.no_record).lower()}',
+                'record:=false',
                 f'rviz:={str(show_map and viewer is None).lower()}']
     command.append(f'camera_topic:={args.image_topic.removesuffix("/compressed")}')
     if args.marker_size is not None:
@@ -281,7 +358,7 @@ shift 3
 exec "$@"
 """
     command = ['bash', '-ec', bootstrap, 'team7-bringup', str(install), str(overlay), str(share), *command]
-    stack = mission = viewer_process = None
+    stack = mission = viewer_process = recorder = None
     log_threads = []
     try:
         print(f'Run outputs: {folder}', flush=True)
@@ -307,6 +384,19 @@ exec "$@"
         if stack.poll() is not None:
             print(f'rust_base demo stopped with status {stack.returncode}', file=sys.stderr)
             return 1
+        if args.execute and not stack_args.no_record:
+            record = recording_command(install, demo, stack_output)
+            try:
+                recorder, recorder_log = start_logged(processes, record, checkout, recorder_log_path,
+                                                       dict(env, ROS_LOG_DIR=str(stack_output / 'ros_logs')))
+                log_threads.append(recorder_log)
+            except OSError as exc:
+                message = f'Could not start rosbag recording ({exc}). Continuing V1.'
+                print(message, file=sys.stderr, flush=True)
+                try:
+                    recorder_log_path.write_text(message + '\n', encoding='utf-8')
+                except OSError:
+                    pass
         if viewer is not None:
             print(f'Opening team7_viz from {viewer}', flush=True)
             viewer_env = dict(env, XDG_CONFIG_HOME=str(folder / 'viewer_config'))
@@ -325,6 +415,10 @@ exec "$@"
         log_threads.append(mission_log)
         while mission.poll() is None:
             processes.check()
+            if recorder is not None and recorder.poll() is not None:
+                print(f'Rosbag stopped with status {recorder.returncode}. See rust_base/recorder.log.',
+                      file=sys.stderr, flush=True)
+                recorder = None
             if stack.poll() is not None:
                 print(f'rust_base demo stopped with status {stack.returncode}', file=sys.stderr)
                 return 1
@@ -340,6 +434,9 @@ exec "$@"
         processes.close(mission_pid=mission.pid if mission is not None else None)
         for thread in log_threads:
             thread.join(timeout=2)
+        if args.execute and not stack_args.no_record:
+            save_desktop_recorder_log(recorder_log_path)
+            summarize_recording(demo, stack_output, env)
         if mission is not None:
             print(f'V1 exited with status {mission.returncode}. Mission log: {folder / "mission.log"}', flush=True)
         print(f'Stack log: {folder / "stack.log"}', flush=True)

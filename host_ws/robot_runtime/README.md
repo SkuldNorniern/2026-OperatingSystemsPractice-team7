@@ -18,6 +18,8 @@ bash host_ws/scripts/run_rust_base_v1.sh
 
 실물 주행을 시작하기 전에 OAK-D의 RGB JPEG 품질을 기본값 80으로 설정합니다. 적용 결과는 터미널에 표시됩니다. 카메라가 설정 요청에 응답하지 않으면 경고가 표시되고 실행이 이어집니다.
 
+rosbag 녹화는 ROS 스택이 뜬 뒤 별도 프로세스로 시작합니다. MCAP 패키지가 없거나 녹화가 실패해도 V1의 준비 점검은 이어집니다. 실행이 끝나면 `rust_base/recorder.log`의 복사본이 실행한 노트북의 바탕화면에 `recorder.log`로 저장됩니다. 바탕화면에는 최근 녹화 시도의 로그가 남고, 이전 로그는 실행 폴더에서 확인할 수 있습니다. 녹화 없이 기본 마커 설정으로 주행하려면 `bash host_ws/scripts/run_rust_base_v1.sh --no-record`를 실행하세요.
+
 실물 실행의 ROS 도메인 기본값은 `rust_base`와 같은 `0`입니다. 도메인 `7`을 사용하려면 TurtleBot 4의 Pi에서 `turtlebot4-setup`을 열고 **ROS Setup → Bash Setup**에서 `ROS_DOMAIN_ID`를 `7`로 설정한 뒤 **Apply Settings**를 선택합니다. 이 설정은 Pi의 로봇 서비스와 Create 3에 적용됩니다. [TurtleBot 4 도메인 설정 안내](https://turtlebot.github.io/turtlebot4-user-manual/tutorials/multiple_robots.html#ros_domain_id)
 
 노트북에서는 `TB4_DOMAIN`으로 로봇 도메인을 지정합니다. 아래 명령은 주행 없이 연결을 확인합니다.

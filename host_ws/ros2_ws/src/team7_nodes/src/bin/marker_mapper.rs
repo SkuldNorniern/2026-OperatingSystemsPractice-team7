@@ -39,6 +39,8 @@ struct State {
     approach_ignore: Vec<i64>,
     /// barcode-like ids: counted and confirmed by the wall rules, but never approached on sight
     barcode_ids: Vec<i64>,
+    /// views a tentative marker needs before the explorer approaches it (2 let decoys like 255 send the robot away for 300 s)
+    approach_min_views: usize,
     csv_path: PathBuf,
     last_csv: String,
     out_dir: PathBuf,
@@ -122,6 +124,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             map_frame: p.string("map_frame", "map"),
             ignore_ids: p.i64_list("ignore_ids"),
             approach_ignore: p.i64_list("approach_ignore_ids"),
+            approach_min_views: p.i64("approach_min_views", 5) as usize,
             barcode_ids: tb4_aruco::Dictionary::by_name(&p.string("marker_dict", "ARUCO_ORIGINAL"))
                 .map(|d| d.barcode_ids(p.i64("barcode_max_flips", 1) as u32))
                 .unwrap_or_default(),
@@ -328,7 +331,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let approach = MarkerArray {
             markers: targets
                 .iter()
-                .filter(|t| !t.confirmed && t.views >= 2 && !s.approach_ignore.contains(&t.id) && !s.barcode_ids.contains(&t.id))
+                .filter(|t| !t.confirmed && t.views >= s.approach_min_views && !s.approach_ignore.contains(&t.id) && !s.barcode_ids.contains(&t.id))
                 .filter_map(|t| {
                     let yaw = s.tracker.facing(t.id, s.grid.as_ref(), s.locate.occupied_threshold)?;
                     let mut m = team7_nodes::viz::base(&s.map_frame, "tentative", t.id as i32, team7_nodes::viz::SPHERE);

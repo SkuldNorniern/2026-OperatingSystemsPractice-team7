@@ -1,4 +1,4 @@
-"""Trace the room perimeter using only the currently visible wall segments."""
+"""Trace the room perimeter from visible walls and rows of lidar returns."""
 from dataclasses import dataclass
 import math
 
@@ -14,6 +14,7 @@ class Wall:
     start: np.ndarray
     direction: np.ndarray
     length: float
+    inferred: bool = False
 
     @property
     def inward(self):
@@ -29,11 +30,72 @@ class Wall:
         return float(np.linalg.norm(point - self.position(np.clip(self.station(point), 0, self.length))))
 
 
+def fit_wall(points, position, *, inferred=False):
+    center = np.mean(points, axis=0)
+    _, _, vectors = np.linalg.svd(points - center, full_matrices=False)
+    direction = vectors[0]
+    if cross(direction, position - center) < 0:
+        direction = -direction
+    along = (points - center) @ direction
+    return Wall(center + min(along) * direction, direction, float(np.ptp(along)), inferred=inferred)
+
+
+def sparse_walls(points, position):
+    """Estimate a wall from several separated lidar returns along the same row."""
+    # Deduplicate close returns so a single nearby chair leg cannot dominate.
+    _, indices = np.unique(np.floor(points / .12), axis=0, return_index=True)
+    points = points[np.sort(indices)]
+    for _ in range(4):
+        if len(points) < 4:
+            break
+        anchors = points[np.linspace(0, len(points) - 1, min(48, len(points)), dtype=int)]
+        first, last = np.triu_indices(len(anchors), k=1)
+        chords = anchors[last] - anchors[first]
+        lengths = np.linalg.norm(chords, axis=1)
+        long = lengths >= 1.6
+        if not np.any(long):
+            break
+        directions = chords[long] / lengths[long, None]
+        normals = directions[:, ::-1] * [-1, 1]
+        starts = anchors[first[long]]
+        offsets = np.einsum('ij,ij->i', starts, normals)
+        support = np.abs(normals @ points.T - offsets[:, None]) <= .18
+        votes = support.sum(axis=1)
+        best = None
+        for candidate in np.argsort(-votes)[:48]:
+            if votes[candidate] < 4:
+                break
+            indices = np.flatnonzero(support[candidate])
+            stations = points[indices] @ directions[candidate]
+            order = np.argsort(stations)
+            gaps = np.flatnonzero(np.diff(stations[order]) > 1.3) + 1
+            for group in np.split(order, gaps):
+                span = float(stations[group[-1]] - stations[group[0]])
+                if span < 1.6:
+                    continue
+                occupied_bins = np.unique(np.floor((stations[group] - stations[group[0]]) / .4)).size
+                if occupied_bins >= 4 and (best is None or (occupied_bins, span) > best[:2]):
+                    best = (occupied_bins, span, indices[group])
+        if best is None:
+            break
+        inliers = points[best[2]]
+        wall = fit_wall(inliers, position)
+        lateral = (points - wall.start) @ wall.inward
+        along = (points - wall.start) @ wall.direction
+        # Several rows of returns can be the front and rear legs of the same
+        # chairs. Use their room-side edge and consume them as one boundary.
+        row = (abs(lateral) <= .42) & (along >= -.15) & (along <= wall.length + .15)
+        row[best[2]] = True
+        inner = float(np.quantile(lateral[row], .9))
+        yield Wall(wall.start + max(0., inner) * wall.inward, wall.direction, wall.length, inferred=True)
+        points = points[~row]
+
+
 def visible_walls(scan, pose):
     ranges = np.asarray(scan.ranges, dtype=float)
     indices = np.flatnonzero(np.isfinite(ranges) & (ranges > max(.18, scan.range_min))
                              & (ranges < scan.range_max - .08))
-    if indices.size < 5:
+    if indices.size < 4:
         return []
     position = np.asarray(pose[:2])
     angles = pose[2] + scan.angle_min + indices * scan.angle_step
@@ -46,9 +108,11 @@ def visible_walls(scan, pose):
         pieces[0] = np.concatenate((pieces.pop(), pieces[0]))
 
     walls = []
+    fragments = []
     while pieces:
         part = pieces.pop()
         if len(part) < 5:
+            fragments.append(part)
             continue
         chord = part[-1] - part[0]
         span = float(np.linalg.norm(chord))
@@ -56,6 +120,8 @@ def visible_walls(scan, pose):
             if len(part) >= 10 and np.linalg.norm(np.ptp(part, axis=0)) >= .70:
                 middle = len(part) // 2
                 pieces.extend((part[:middle + 1], part[middle:]))
+            else:
+                fragments.append(part)
             continue
         direction = chord / span
         normal = np.array([-direction[1], direction[0]])
@@ -64,13 +130,19 @@ def visible_walls(scan, pose):
         if offsets[split] > .10:
             pieces.extend((part[:split + 1], part[split:]))
             continue
-        center = np.mean(part, axis=0)
-        _, _, vectors = np.linalg.svd(part - center, full_matrices=False)
-        direction = vectors[0]
-        if cross(direction, position - center) < 0:
-            direction = -direction
-        along = (part - center) @ direction
-        walls.append(Wall(center + min(along) * direction, direction, float(np.ptp(along))))
+        # A line seen at a grazing angle can include widely spaced returns.
+        # Use its full extent but require a continuous patch to seed a side.
+        bearings = np.unwrap(np.arctan2(part[:, 1] - position[1], part[:, 0] - position[0]))
+        gaps = ((np.abs(np.diff(bearings)) > 1.5 * scan.angle_step)
+                | (np.linalg.norm(np.diff(part, axis=0), axis=1) > .20))
+        patches = np.split(part, np.flatnonzero(gaps) + 1)
+        continuous = any(np.linalg.norm(patch[-1] - patch[0]) >= .70 for patch in patches)
+        wall = fit_wall(part, position, inferred=not continuous)
+        walls.append(wall)
+        if wall.inferred or wall.length < 1.6:
+            fragments.append(part)
+    if fragments:
+        walls.extend(sparse_walls(np.concatenate(fragments), position))
     return walls
 
 
@@ -80,29 +152,82 @@ class WallStep:
     next_wall: Wall | None = None
     corner: tuple[float, float] | None = None
     closing: bool = False
+    direct: bool = False
 
 
 class WallSurvey:
     lookahead = 1.6
+    max_opening = 5.0
+    opening_tolerance = .20
 
     def __init__(self, standoff):
         self.standoff = standoff
         self.wall = None
+        self.side_reference = None
         self.home = self.home_direction = None
         self.corners = []
         self.complete = False
+
+    @staticmethod
+    def on_same_line(reference, row, position):
+        if reference.direction @ row.direction < .98:
+            return False
+        station = np.clip(row.station(position), 0, row.length)
+        return abs((row.position(station) - reference.start) @ reference.inward) <= .30
+
+    def aligned_row(self, wall, row, position):
+        if not self.on_same_line(wall, row, position):
+            return False
+        gap = max(wall.station(row.start) - wall.length, -wall.station(row.position(row.length)))
+        return gap <= self.max_opening + self.opening_tolerance
+
+    def corner_between(self, wall, following, walls):
+        turn = cross(wall.direction, following.direction)
+        if turn < .75:
+            return None
+        station = cross(following.start - wall.start, following.direction) / turn
+        corner = wall.position(station)
+        if station > wall.length + (.90 if wall.inferred else .55):
+            return None
+        next_station = following.station(corner)
+        if not -(.90 if following.inferred else .55) < next_station < .65:
+            return None
+        if wall.inferred or following.inferred:
+            # A row meeting the middle of either side forms a T, not a room corner.
+            if abs(wall.direction @ following.direction) > .26 or abs(station - wall.length) > .90:
+                return None
+            _, end = self.visible_extent(wall, walls)
+            start, _ = self.visible_extent(following, walls)
+            if abs(station - end) > .90 or abs(next_station - start) > .90:
+                return None
+        return corner
 
     def step(self, scan, pose):
         position = np.asarray(pose[:2])
         walls = visible_walls(scan, pose)
         if self.wall is None:
-            self.wall = min(walls, key=lambda wall: wall.distance(position), default=None)
+            solids = [wall for wall in walls if not wall.inferred]
+            candidates = solids.copy()
+            for row in (wall for wall in walls if wall.inferred):
+                if any(self.aligned_row(solid, row, position)
+                       or self.corner_between(solid, row, walls) is not None
+                       or self.corner_between(row, solid, walls) is not None
+                       for solid in solids):
+                    candidates.append(row)
+            self.wall = min(candidates, key=lambda wall: wall.distance(position), default=None)
+            self.side_reference = self.wall
         else:
+            previous = self.wall.position(self.wall.station(position))
             matching = [wall for wall in walls if wall.direction @ self.wall.direction > .93
-                        and abs((wall.start - self.wall.start) @ self.wall.inward) < .25]
-            self.wall = min(matching, key=lambda wall: wall.distance(position), default=self.wall)
+                        and abs((wall.position(wall.station(position)) - previous) @ self.wall.inward) < .25
+                        and wall.station(position) >= -(self.max_opening + self.opening_tolerance)
+                        and (not wall.inferred or (self.on_same_line(self.side_reference, wall, position)
+                                                  and self.aligned_row(self.wall, wall, position)))]
             if not matching:
                 return None
+            self.wall = min(matching, key=lambda wall: wall.distance(position))
+            if not self.wall.inferred:
+                self.side_reference = self.wall
         wall = self.wall
         if wall is None:
             return None
@@ -110,15 +235,15 @@ class WallSurvey:
         along = wall.station(position)
         if self.home is None:
             point = wall.position(np.clip(along, 0, wall.length)) + self.standoff * wall.inward
-            return WallStep(tuple(map(float, point)))
+            return WallStep(tuple(map(float, point)), direct=wall.inferred)
 
-        limit = wall.length
+        _, limit = self.visible_extent(wall, walls)
         if len(self.corners) == 4:
             if wall.direction @ self.home_direction < .90:
                 return None
             home_along = wall.station(self.home)
             if home_along - along <= self.lookahead:
-                return WallStep(self.home, closing=True)
+                return WallStep(self.home, closing=True, direct=wall.inferred or along < 0 or home_along > wall.length)
             limit = min(limit, home_along)
         else:
             corner = self.next_corner(wall, walls, along)
@@ -132,26 +257,36 @@ class WallSurvey:
         if advance - along < .35:
             return None
         target = wall.position(advance) + self.standoff * wall.inward
-        return WallStep(tuple(map(float, target)))
+        direct = wall.inferred or along < 0 or advance > wall.length
+        return WallStep(tuple(map(float, target)), direct=direct)
+
+    def visible_extent(self, wall, walls):
+        """Include visible sections on the same line across a recess or occlusion."""
+        start, end = 0., wall.length
+        for following in walls:
+            if following is wall or following.direction @ wall.direction < .98:
+                continue
+            last = following.position(following.length)
+            if max(abs((point - wall.start) @ wall.inward) for point in (following.start, last)) > .18:
+                continue
+            lo, hi = wall.station(following.start), wall.station(last)
+            if max(lo - wall.length, -hi) <= self.max_opening + self.opening_tolerance:
+                start, end = min(start, lo), max(end, hi)
+        return start, end
 
     def next_corner(self, wall, walls, along):
         turns = []
         for following in walls:
-            turn = cross(wall.direction, following.direction)
-            if turn < .75:
-                continue
-            intersection = cross(following.start - wall.start, following.direction) / turn
-            if intersection > wall.length + .55 or intersection < along - .35:
-                continue
-            corner = wall.position(intersection)
-            if not -.55 < following.station(corner) < .65:
+            corner = self.corner_between(wall, following, walls)
+            if corner is None or wall.station(corner) < along - .35:
                 continue
             if any(math.dist(corner, previous) < 1.0 for previous in self.corners):
                 continue
             bisector = wall.inward + following.inward
             target = corner + self.standoff * bisector / (1 + wall.inward @ following.inward)
             station = wall.station(target)
-            turns.append((station, WallStep(tuple(map(float, target)), following, tuple(map(float, corner)))))
+            direct = wall.inferred or following.inferred
+            turns.append((station, WallStep(tuple(map(float, target)), following, tuple(map(float, corner)), direct=direct)))
         return min(turns, key=lambda pair: pair[0], default=None)
 
     def reached(self, step):
@@ -162,7 +297,7 @@ class WallSurvey:
             self.complete = True
         elif step.next_wall is not None:
             self.corners.append(step.corner)
-            self.wall = step.next_wall
+            self.wall = self.side_reference = step.next_wall
 
     def bounds(self):
         xs, ys = zip(*self.corners)

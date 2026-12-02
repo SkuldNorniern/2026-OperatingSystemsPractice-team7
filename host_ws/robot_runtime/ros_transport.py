@@ -332,7 +332,7 @@ class ROSAdapter:
         if self.interior_process is not None and self.interior_process.poll() is None:
             self.interior_process.terminate()
         return True
-    def navigate(self,goal,pose):
+    def navigate(self,goal,pose,*,direct=False):
         if not self.ready():
             return False
         if goal != self.nav_destination:
@@ -346,7 +346,9 @@ class ROSAdapter:
             if now < self.next_nav_check:
                 return False
             self.next_nav_check = now + 1.0
-            self.nav_step = self.mission.grid.reachable_goal(pose[:2], goal)
+            # The wall survey verifies the straight route before each call.
+            # Keep that goal instead of replacing it with a map-wide detour.
+            self.nav_step = goal if direct else self.mission.grid.reachable_goal(pose[:2], goal)
             if self.nav_step is None:
                 if now >= self.next_nav_notice:
                     self.mission.event('waiting_for_known_map', goal=goal)

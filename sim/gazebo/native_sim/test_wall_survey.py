@@ -1,0 +1,167 @@
+import math
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock
+
+import numpy as np
+
+from mission import Grid, Mission
+from wall_survey import WallStep, WallSurvey, visible_walls
+
+
+def edges(vertices):
+    points = np.array(vertices)
+    return np.stack((points[:-1], points[1:]), axis=1)
+
+
+def chair_legs(start, end):
+    walls = []
+    for i, x in enumerate(np.arange(start, end, .62)):
+        y = (.16 if i % 3 == 1 else -.13) + .06 * math.sin(i)
+        for dx, dy in ((0, 0), (.3, .04), (0, -.36), (.3, -.36)):
+            a, b = x + dx, y + dy
+            walls.extend(edges([(a-.025, b-.025), (a+.025, b-.025), (a+.025, b+.025),
+                                (a-.025, b+.025), (a-.025, b-.025)]))
+    return np.array(walls)
+
+
+def table_legs():
+    legs = []
+    for center in (-1.65, 0., 1.65):
+        for x in (center - .62, center + .62):
+            for y in (0., -.70):
+                d = .035
+                legs.extend(edges([(x-d, y-d), (x+d, y-d), (x+d, y+d),
+                                   (x-d, y+d), (x-d, y-d)]))
+    return np.array(legs)
+
+
+def synthetic_scan(segments, pose):
+    def cross(a, b):
+        return a[..., 0] * b[..., 1] - a[..., 1] * b[..., 0]
+
+    angle_step = math.tau / 360
+    angles = pose[2] - math.pi + angle_step * np.arange(360)
+    rays = np.column_stack((np.cos(angles), np.sin(angles)))[:, None, :]
+    starts, ends = segments.transpose(1, 0, 2)
+    edges = (ends - starts)[None, :, :]
+    delta = (starts - pose[:2])[None, :, :]
+    denominator = cross(rays, edges)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        ranges = cross(delta, edges) / denominator
+        position = cross(delta, rays) / denominator
+    hit = (abs(denominator) > 1e-8) & (ranges > .1) & (position >= 0) & (position <= 1)
+    distances = np.minimum(np.min(np.where(hit, ranges, np.inf), axis=1), 8.)
+    return SimpleNamespace(angle_min=-math.pi, angle_step=angle_step, range_min=.1,
+                           range_max=8., ranges=distances)
+
+
+def trace(segments, count, pose=(-1., 1.2, 0.)):
+    survey = WallSurvey(.8)
+    for _ in range(count):
+        step = survey.step(synthetic_scan(segments, pose), pose)
+        if step is None:
+            break
+        x, y = step.target
+        pose = (x, y, math.atan2(y-pose[1], x-pose[0]))
+        survey.reached(step)
+        yield step
+        if survey.complete:
+            break
+
+
+class WallSurveyTests(unittest.TestCase):
+    def test_follows_chair_legs_continuing_an_established_side(self):
+        scene = np.concatenate((edges([(-12, 0), (-3, 0)]), chair_legs(-2.7, 12)))
+        route = list(trace(scene, 10, (-4., 1.2, 0.)))
+        self.assertEqual(len(route), 10)
+        self.assertTrue(all(step.direct and step.corner is None for step in route[2:]))
+        self.assertGreater(route[-1].target[0], 8.0)
+        self.assertTrue(all(step.target[1] > .65 for step in route))
+
+    def test_waits_for_wall_evidence_and_then_ignores_nearer_tables(self):
+        pose = (0., 1.8, 0.)
+        survey = WallSurvey(.8)
+        tables = table_legs()
+        scan = synthetic_scan(tables, pose)
+        self.assertTrue(any(wall.inferred for wall in visible_walls(scan, pose)))
+        self.assertIsNone(survey.step(scan, pose))
+        self.assertIsNone(survey.wall)
+
+        scene = np.concatenate((tables, edges([(-6., -3.), (6., -3.)])))
+        step = survey.step(synthetic_scan(scene, pose), pose)
+        np.testing.assert_allclose(step.target, (0., -2.2), atol=.10)
+
+    def test_grazing_returns_from_a_row_do_not_seed_the_perimeter(self):
+        self.assertEqual(list(trace(chair_legs(-7.5, 7.5), 1)), [])
+
+    def test_perpendicular_tables_near_the_middle_of_a_wall_do_not_form_a_corner(self):
+        tables = table_legs() @ np.array([[0, 1], [-1, 0]]) + [1., 2.68]
+        scene = np.concatenate((edges([(-12., 0.), (12., 0.)]), tables))
+        route = list(trace(scene, 8, (-2., 1.2, 0.)))
+        self.assertGreater(route[-1].target[0], 8.)
+        self.assertTrue(all(step.corner is None for step in route))
+        np.testing.assert_allclose([step.target[1] for step in route], .8, atol=.10)
+
+    def test_completes_the_lap_with_a_mix_of_chairs_and_solid_walls(self):
+        room = np.concatenate((chair_legs(-7.5, 7.5), edges([(8, 0), (8, 8), (-8, 8), (-8, 0)])))
+        route = list(trace(room, 40))
+        corners = [step.corner for step in route if step.corner is not None]
+        np.testing.assert_allclose(corners, [(8, 0), (8, 8), (-8, 8), (-8, 0)], atol=.35)
+        self.assertTrue(route[-1].closing)
+        self.assertEqual(route[-1].target, route[0].target)
+
+    def test_isolated_obstacles_do_not_become_a_wall(self):
+        clutter = np.array([[[-.1, 0], [.1, 0]], [[-.05, .2], [.1, .2]], [[2, -2.2], [2.2, -2.2]]])
+        self.assertEqual(list(trace(clutter, 1)), [])
+
+    def test_passes_a_recess_along_the_visible_outer_edge(self):
+        recess = edges([(-12, 0), (3, 0), (3, -1.5), (8, -1.5), (8, 0), (16, 0)])
+        route = list(trace(recess, 9))
+        self.assertGreater(route[-1].target[0], 8.0)
+        self.assertTrue(any(step.direct for step in route if 3 < step.target[0] < 8))
+        self.assertTrue(all(step.corner is None for step in route))
+        np.testing.assert_allclose([step.target[1] for step in route], .8, atol=.10)
+
+    def test_ignores_an_opening_without_a_visible_continuation(self):
+        wall_end = edges([(-12, 0), (3, 0), (3, -1.5), (16, -1.5)])
+        route = list(trace(wall_end, 8))
+        self.assertGreater(len(route), 1)
+        self.assertLess(len(route), 8)
+        self.assertTrue(all(step.target[0] <= 3.05 and step.target[1] > .7 for step in route))
+
+    def test_wall_waypoint_does_not_cross_an_unknown_or_occupied_gap(self):
+        grid = Grid()
+        grid.log[:] = -4
+        start, goal = (0., .8), (1.6, .8)
+        self.assertEqual(grid.observed_wall_goal(start, goal), goal)
+        x, y = grid.cell(.8, .8)
+        grid.log[y, x] = 0
+        waypoint = grid.observed_wall_goal(start, goal)
+        self.assertEqual(waypoint[1], .8)
+        self.assertLess(waypoint[0], .8)
+        grid.log[y, x] = 4
+        self.assertLess(grid.observed_wall_goal(start, goal)[0], waypoint[0])
+
+    def test_wall_mission_cancels_when_an_obstruction_appears(self):
+        mission = Mission.__new__(Mission)
+        mission.grid = Grid()
+        mission.grid.log[:] = -4
+        mission.goal = mission.wall_step = None
+        mission.next_wall_plan = 0.
+        mission.wall_survey = Mock()
+        mission.transport = Mock()
+        mission.transport.navigate.return_value = False
+        mission.event = Mock()
+        mission.command = Mock()
+        target, pose = (1.6, .8), (0., .8, 0.)
+        mission.wall_survey.step.return_value = WallStep(target, direct=True)
+        mission.follow_wall(None, pose, 1.)
+        mission.transport.navigate.assert_called_once_with(target, pose, direct=True)
+
+        x, y = mission.grid.cell(.8, .8)
+        mission.grid.log[y, x] = 4
+        mission.follow_wall(None, pose, 1.1)
+        mission.command.assert_called_once_with()
+        self.assertIsNone(mission.goal)
+        self.assertEqual(mission.transport.navigate.call_count, 1)

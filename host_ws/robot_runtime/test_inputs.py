@@ -146,6 +146,18 @@ class InputTests(unittest.TestCase):
         self.assertEqual(adapter.motion.navigate.call_count, 2)
         self.assertEqual([call.args[0] for call in adapter.mission.event.call_args_list],
                          ['waiting_for_known_map', 'nav_goal_retry'])
+
+    def test_wall_navigation_keeps_the_verified_waypoint(self):
+        adapter = self.adapter()
+        adapter.ready = Mock(return_value=True)
+        adapter.motion = Mock()
+        adapter.motion.navigate.return_value = True
+        adapter.mission = NS(grid=Mock())
+        goal, pose = (1.5, .8), (0., .8, 0.)
+        self.assertTrue(adapter.navigate(goal, pose, direct=True))
+        adapter.mission.grid.reachable_goal.assert_not_called()
+        adapter.motion.navigate.assert_called_once_with(goal, pose)
+
     def test_camera_passes_real_calibration_and_tf(self):
         a=self.adapter();frame='camera_optical'
         a.info=NS(width=64,height=48,header=self.header(frame),k=[100.,0,32,0,100,24,0,0,1],d=[0.,0.,0.,0.,0.])

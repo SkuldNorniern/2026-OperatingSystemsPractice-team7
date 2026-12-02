@@ -38,6 +38,10 @@ pub struct ExplorerParams {
     /// s a single abort bans its 1 m zone (no other abort nearby). Short: a lone abort is often a false positive
     /// that would block a good frontier or marker for the whole run. Clustered aborts keep abort_ban_duration.
     pub abort_single_duration: f64,
+    /// camera-view goals closer than this (m) are skipped unless the wall has many unseen cells: each short view
+    /// costs a turn and a short drive (live logs: 97 of 250 view goals were under 0.5 m, the move-rotate-move pattern)
+    pub view_min_distance: f64,
+    pub view_min_cells: usize,
     /// costmap value: an aborted goal bans the region it reaches through cells below this, when that
     /// region does not reach the robot (behind glass or a gap the robot cannot pass), like fog;
     /// 0 = circles only. 95 on the team7 costmap = about 0.26 m clear of obstacles
@@ -95,6 +99,8 @@ impl Default for ExplorerParams {
             abort_ban_duration: 120.0,
             abort_ban_max_radius: 6.0,
             abort_single_duration: 60.0,
+            view_min_distance: 0.5,
+            view_min_cells: 12,
             ban_region_cost: 0,
             ban_region_max_cells: 40_000,
             turn_weight: 0.5,
@@ -747,6 +753,7 @@ impl ExplorerPolicy {
                 .views(m, (robot.x, robot.y), cp)
                 .into_iter()
                 .filter(|v| self.visited_views.iter().all(|t| dist(*t, v.target) > 0.6))
+                .filter(|v| v.distance >= p.view_min_distance || v.cells >= p.view_min_cells)
                 .filter(|v| blacklist.iter().all(|b| dist(*b, (v.x, v.y)) > p.explore.blacklist_radius))
                 // abort zones are for frontiers past glass / gaps; camera views stand inside the room
                 .collect(),

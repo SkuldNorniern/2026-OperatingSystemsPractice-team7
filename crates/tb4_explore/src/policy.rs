@@ -7,6 +7,9 @@ use tb4_core::{DistanceField, Grid, Pose2};
 use crate::approach::{self, Approach, ApproachParams, MarkerHint, Viewpoint};
 use crate::{Coverage, CoverageParams, ExploreParams, Frontier, View, find_frontiers, select_goal_with_heading};
 
+/// a lookahead pick still counts when a frontier this close to it is open when its goal succeeds (m)
+const CHAIN_RADIUS: f64 = 1.0;
+
 #[derive(Debug, Clone)]
 pub struct ExplorerParams {
     /// s of approach-on-sight time allowed for the whole mission (0 = no cap). Once spent, no new
@@ -764,12 +767,22 @@ impl ExplorerPolicy {
             )));
         }
         // lookahead pick still valid: no ban covers it and it is still a frontier (not seen yet)
+        // the frontier it was picked for is often seen on the way, so a frontier within CHAIN_RADIUS of it still counts
         let chained: Option<Frontier> = chain_goal.filter(|_| self.active.is_none()).and_then(|(g, _)| {
             let banned = blacklist.iter().any(|b| dist(*b, g) <= p.explore.blacklist_radius) || in_zone(g);
             if banned {
+                out.push(Action::Info(format!("lookahead dropped: ({:.2}, {:.2}) is banned", g.0, g.1)));
                 return None;
             }
-            frontiers.iter().find(|f| dist(f.goal, g) < p.explore.blacklist_radius).cloned()
+            let near = frontiers
+                .iter()
+                .filter(|f| dist(f.goal, g) < CHAIN_RADIUS)
+                .min_by(|a, b| dist(a.goal, g).total_cmp(&dist(b.goal, g)))
+                .cloned();
+            if near.is_none() {
+                out.push(Action::Info(format!("lookahead dropped: no frontier within {CHAIN_RADIUS} m of ({:.2}, {:.2})", g.0, g.1)));
+            }
+            near
         });
         let pick = || select_goal_with_heading(&pickable, &blacklist, &p.explore, (robot.x, robot.y), robot.yaw, p.turn_weight);
         let need_views = p.view_detour > 0.0

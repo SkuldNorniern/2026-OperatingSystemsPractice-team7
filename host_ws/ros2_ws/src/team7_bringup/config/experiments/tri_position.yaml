@@ -1,0 +1,3 @@
+marker_mapper:
+  ros__parameters:
+    tri_position: true

@@ -2,9 +2,9 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from run_rust_base_v1 import live_ros_environment
+from run_rust_base_v1 import configure_camera_jpeg, live_ros_environment
 
 
 class LiveRosEnvironmentTests(unittest.TestCase):
@@ -25,3 +25,16 @@ class LiveRosEnvironmentTests(unittest.TestCase):
             env = live_ros_environment(Path('/checkout'))
         self.assertEqual(env['TB4_DOMAIN'], '15')
         self.assertEqual(env['ROS_DOMAIN_ID'], '15')
+
+    def test_camera_quality_uses_the_live_robot_ros_environment(self):
+        checkout = Path('/checkout')
+        processes = Mock()
+        env = {'CAMERA_JPEG_QUALITY': '80', 'ROS_DOMAIN_ID': '7',
+               'RMW_IMPLEMENTATION': 'rmw_cyclonedds_cpp'}
+        with patch('builtins.print'):
+            configure_camera_jpeg(processes, checkout, env)
+        processes.run.assert_called_once_with(
+            ['timeout', '--kill-after=2s', '20s', 'ros2', 'param', 'set', '/oakd',
+             'oakd.rgb.preview.image_raw.compressed.jpeg_quality', '80'],
+            cwd=checkout, env=env,
+        )

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+export CAMERA_JPEG_QUALITY="${CAMERA_JPEG_QUALITY:-80}"
 
 if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
   printf '%s\n' 'Run with no arguments to start V1 using the marker settings in this script.' \

@@ -25,6 +25,7 @@ ARGS = [
     ('mission', 'true', 'Start the mission node (timer, stop, map save)'),
     ('output_dir', '~/team7_run', 'Where map.pgm/.yaml and targets.csv are written'),
     ('overlay', '', 'Optional parameter file loaded after team7.yaml for experiments (overlay:=PATH); empty = none'),
+    ('experiment', '', 'Name of a file in config/experiments (experiment:=chain_turn15 loads chain_turn15.yaml), loaded after team7.yaml'),
     ('camera_topic', '/oakd/rgb/preview/image_raw', 'Image topic for ArUco detection'),
     ('marker_dict', 'ARUCO_ORIGINAL', 'ArUco dictionary for both detectors, OpenCV name without DICT_ '
                                       '(task sheet: ARUCO_ORIGINAL, our test prints 10 and 11: 6X6_250)'),
@@ -98,6 +99,8 @@ def setup(context):
     team7_yaml = cfg('team7.yaml')
     # optional experiment overlay (overlay:=PATH), loaded after team7.yaml so its values win
     overlay = [val('overlay')] if val('overlay') else []
+    if val('experiment'):
+        overlay.append(os.path.join(get_package_share_directory('team7_bringup'), 'config', 'experiments', val('experiment') + '.yaml'))
     out_dir = {'output_dir': arg('output_dir')}
     nav, aruco_be, slam_be, explorer = val('nav'), val('aruco'), val('slam_backend'), val('explorer')
     actions = [LogInfo(msg=f'team7: nav={nav} aruco={aruco_be} slam={slam_be} explorer={explorer}')]

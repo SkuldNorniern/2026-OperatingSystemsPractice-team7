@@ -711,7 +711,18 @@ impl ExplorerPolicy {
             }
         };
         let p = self.p.clone();
-        let mut frontiers = find_frontiers(grid, (robot.x, robot.y), &p.explore);
+        // frontiers come from the SLAM map: the planner costmap has no unknown cells, so it removed them (9cf4788).
+        // The costmap still vetoes frontier goals it blocks (bumps, forbidden zones, live scan obstacles).
+        let mut frontiers = match input.map {
+            Some(m) => find_frontiers(m, (robot.x, robot.y), &p.explore)
+                .into_iter()
+                .filter(|f| {
+                    let blocked = grid.world_to_cell(f.goal.0, f.goal.1).is_some_and(|c| grid.get(c) >= p.explore.traversable_threshold);
+                    !blocked
+                })
+                .collect(),
+            None => find_frontiers(grid, (robot.x, robot.y), &p.explore),
+        };
         // revisit penalty: frontiers near a goal already reached score lower, so new places come first
         if p.explore.revisit_radius > 0.0 && p.explore.revisit_penalty > 0.0 && !self.reached.is_empty() {
             for f in frontiers.iter_mut() {

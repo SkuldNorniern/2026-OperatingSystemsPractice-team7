@@ -20,6 +20,12 @@ def prepare_bringup(source, prefix, *, map_frame, map_topic, base_frame='base_li
     guard.update(max_forward=.18, max_turn=.5)
     config.write_text(yaml.safe_dump(params, sort_keys=False))
 
+    slam_path = share / 'config/slam.yaml'
+    slam = yaml.safe_load(slam_path.read_text())
+    # A bootstrap scan may change heading before it can change position.
+    slam['slam_toolbox']['ros__parameters']['check_min_dist_and_heading_precisely'] = True
+    slam_path.write_text(yaml.safe_dump(slam, sort_keys=False))
+
     # The Rust navigator accepts the sentinel "xy_only". Give Nav2 equivalent
     # behavior using a dedicated goal checker and the same forward-only tree.
     nav_path = share / 'config/nav2.yaml'

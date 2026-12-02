@@ -149,6 +149,7 @@ class WallSurveyTests(unittest.TestCase):
         mission.grid.log[:] = -4
         mission.goal = mission.wall_step = None
         mission.next_wall_plan = 0.
+        mission.wall_rescan_active = False
         mission.wall_survey = Mock()
         mission.transport = Mock()
         mission.transport.navigate.return_value = False
@@ -165,3 +166,36 @@ class WallSurveyTests(unittest.TestCase):
         mission.command.assert_called_once_with()
         self.assertIsNone(mission.goal)
         self.assertEqual(mission.transport.navigate.call_count, 1)
+
+    def test_wall_mission_scans_once_when_wall_is_visible_but_path_is_unknown(self):
+        mission = Mission.__new__(Mission)
+        mission.grid = Grid()
+        mission.nav2 = True
+        mission.goal = mission.wall_step = mission.wall_wait_since = mission.wall_rescan_position = None
+        mission.wall_rescan_active = False
+        mission.next_wall_plan = mission.wait_print = 0.
+        mission.wall_survey = Mock()
+        mission.wall_survey.step.return_value = WallStep((1.6, .8), direct=True)
+        mission.transport = Mock()
+        mission.transport.turn.return_value = True
+        mission.transport.navigate.return_value = False
+        mission.event = Mock()
+        pose = (0., .8, 0.)
+        for now in (1., 2., 3., 4., 5., 6., 10.):
+            mission.follow_wall(None, pose, now)
+        mission.transport.turn.assert_called_once_with(math.pi / 2, 'wall_map_refresh')
+        mission.transport.navigate.assert_not_called()
+
+        mission.grid.log[:] = -4
+        mission.follow_wall(None, pose, 11.)
+        mission.transport.navigate.assert_called_once_with((1.6, .8), pose, direct=True)
+
+    def test_wall_can_approach_through_a_short_observed_patch(self):
+        grid = Grid()
+        grid.res, grid.origin = .05, (0., 0.)
+        grid.log[10:30, 10:30] = -4
+        start, goal = (.95, 1.), (3., 1.)
+        self.assertIsNone(grid.reachable_goal(start, goal))
+        step = grid.reachable_goal(start, goal, minimum_progress=.30)
+        self.assertGreater(step[0] - start[0], .30)
+        self.assertEqual(grid.cell_status(step), 'free')

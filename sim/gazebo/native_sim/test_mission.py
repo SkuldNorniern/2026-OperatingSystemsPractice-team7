@@ -102,6 +102,8 @@ class MissionTests(unittest.TestCase):
         mission.pose = (0., -7., 0.)
         mission.goal = mission.wall_step = None
         mission.next_wall_plan = 0.0
+        mission.wall_wait_since = mission.wall_rescan_position = None
+        mission.wall_rescan_active = False
         mission.wall_survey = WallSurvey(.8)
         mission.lock = threading.Lock()
         mission.image = mission.first_sim_time = mission.last_pose = None
@@ -132,7 +134,7 @@ class MissionTests(unittest.TestCase):
         self.assertFalse(visited)
         self.assertEqual(mission.events[-1][0], 'waiting_for_wall_path')
 
-        mission.grid.reachable_goal = lambda _start, goal: goal
+        mission.grid.reachable_goal = lambda _start, goal, **kwargs: goal
         mission.next_wall_plan = 0.0
         for _ in range(100):
             mission.scan = scan()

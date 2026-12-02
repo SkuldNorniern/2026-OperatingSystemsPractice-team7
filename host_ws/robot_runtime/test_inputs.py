@@ -9,6 +9,7 @@ from nav2_motion import Nav2GoalError
 from ros_transport import ROSAdapter
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'sim/gazebo/native_sim'))
 from mission import Grid
+from wall_survey import WallSurvey
 
 class InputTests(unittest.TestCase):
     def adapter(self):
@@ -26,6 +27,24 @@ class InputTests(unittest.TestCase):
         a=self.adapter();a.age=lambda header:5.
         a.scan_cb(NS(header=self.header('laser')))
         self.assertNotIn('scan',a.gate.fresh);self.assertEqual(a.gate.front,0)
+
+    def test_wall_survey_uses_native_beam_continuity_after_transform(self):
+        adapter = self.adapter()
+        tf = np.eye(4)
+        tf[0, 3] = .12
+        adapter.lookup = lambda *args: tf
+        angles = np.linspace(-math.pi, math.pi, 360, endpoint=False)
+        ranges = np.full(len(angles), np.inf)
+        toward_wall = np.cos(angles) > .3
+        ranges[toward_wall] = (2. - .12) / np.cos(angles[toward_wall])
+        scan = NS(header=self.header('laser'), angle_min=-math.pi, angle_increment=math.tau/360,
+                  range_min=.1, range_max=8., ranges=ranges)
+        adapter.scan_cb(scan)
+        survey = WallSurvey(.8)
+        step = survey.step(adapter.latest_scan, (0., 0., 0.))
+        self.assertIsNotNone(step)
+        self.assertFalse(survey.wall.inferred)
+        np.testing.assert_allclose(step.target, (1.2, 0.), atol=.01)
     def test_ros_grid_is_imported_in_map_coordinates(self):
         a=self.adapter();a.mission=NS(grid=None)
         info=NS(width=12,height=8,resolution=.05,origin=NS(position=NS(x=-2.,y=-1.),orientation=NS(x=0.,y=0.,z=0.,w=1.)))

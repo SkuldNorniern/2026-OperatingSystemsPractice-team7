@@ -193,7 +193,8 @@ class ROSAdapter:
             # Unknown/no-return bins stay +inf; direct motion gate only trusts actual returns.
             self.gate.clearance=float(distance.min())
             front=distance[np.abs(angles)<.55];self.gate.front=float(front.min()) if len(front) else 0.
-            self.latest_scan=NS(ranges=output.tolist(),angle_min=-math.pi,angle_step=2*math.pi/n,range_min=.05,range_max=float(m.range_max))
+            self.latest_scan=NS(ranges=output.tolist(),angle_min=-math.pi,angle_step=2*math.pi/n,range_min=.05,range_max=float(m.range_max),
+                                wall_beams=(np.flatnonzero(valid), points[:2].T, len(ranges), m.angle_increment))
             self.gate.fresh['scan']=time.monotonic();self.errors.pop('scan',None)
         except Exception as e:self.gate.front=0.;self.gate.clearance=0.;self.error('scan',e)
     def image_cb(self,m):
@@ -375,7 +376,15 @@ class ROSAdapter:
         self.nav_failures = 0
         return complete
     def turn(self,angle,purpose):
-        return self.ready() and self.motion.turn(angle,purpose)
+        if not self.ready():
+            return False
+        try:
+            return self.motion.turn(angle, purpose)
+        except Nav2GoalError as error:
+            if purpose != 'wall_map_refresh':
+                raise
+            self.mission.event('wall_map_refresh_failed', error=str(error))
+            return True
     def close(self):
         if self.closed:return
         self.closed=True;self.gate.execute=False

@@ -67,7 +67,8 @@ explorer:
     progress_epsilon: 0.1
     blacklist_duration: 45.0
     blacklist_max_duration: 300.0  # s, ban doubles per failure at one spot (183647 replay cycled 3 failing goals)
-    abort_ban_radius: 1.0      # m, a goal the navigator aborts (no path / blocked) bans frontiers and views this close
+    abort_ban_radius: 0.5      # m, a goal the navigator aborts (no path / blocked) bans frontiers and views this close (was 1.0: removed reachable frontiers, FP)
+    abort_single_duration: 20.0  # s, a single abort (not clustered) bans its spot this long (was 60; NoPath is often transient)
     abort_ban_duration: 600.0  # s, the whole run: glass does not move, and after 120 s the robot went back to it
     abort_ban_max_radius: 3.0  # m; a single abort bans 1 m, aborts close together grow the zone (2 m, 3 m) for the whole run: repeated aborts while moving around an area ban that area
                                # glass, each next frontier just past the last 2 m disc

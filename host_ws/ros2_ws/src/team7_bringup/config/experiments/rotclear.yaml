@@ -1,0 +1,3 @@
+navigator:
+  ros__parameters:
+    rotate_min_clearance: 0.35

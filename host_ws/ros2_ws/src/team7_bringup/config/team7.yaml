@@ -69,7 +69,7 @@ explorer:
     blacklist_max_duration: 300.0  # s, ban doubles per failure at one spot (183647 replay cycled 3 failing goals)
     abort_ban_radius: 1.0      # m, a goal the navigator aborts (no path / blocked) bans frontiers and views this close
     abort_ban_duration: 600.0  # s, the whole run: glass does not move, and after 120 s the robot went back to it
-    abort_ban_max_radius: 1.0  # m, no growing abort zones: only the west corridor is banned as a standing area (forbidden_polygons)
+    abort_ban_max_radius: 3.0  # m; a single abort bans 1 m, aborts close together grow the zone (2 m, 3 m) for the whole run: repeated aborts while moving around an area ban that area
                                # glass, each next frontier just past the last 2 m disc
     ban_region_cost: 0        # 0 = off: no region bans (a cut-off search banned 25 000 cells, ~14 % of the map, in replay 06:38). Only spot bans remain; the glass west corridor is the forbidden polygon (navigator).
                                # if that region does not reach the robot: fog over the area behind glass / gaps.

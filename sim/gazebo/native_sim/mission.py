@@ -90,6 +90,30 @@ class Grid:
             return None
         return float(xs[index]), float(ys[index])
 
+    def observed_wall_goal(self, start, goal):
+        """Advance along a straight, observed route on the room side of a wall."""
+        distance = math.dist(start, goal)
+        samples = np.linspace(start, goal, max(2, math.ceil(distance / (.25 * self.res)) + 1))
+        cells = np.floor((samples - self.origin) / self.res).astype(int)
+        cols, rows = cells.T
+        w, h = self.size
+        inside = (cols >= 0) & (cols < w) & (rows >= 0) & (rows < h)
+        clear = np.zeros(len(samples), dtype=bool)
+        x, y = cols[inside], rows[inside]
+        blocked = self.blocked()
+        clear[inside] = (self.log[y, x] < -.4) & ~blocked[y, x]
+        if inside[0] and not blocked[rows[0], cols[0]]:
+            # Allow departure from one chassis cell left unobserved by SLAM.
+            clear[(cols == cols[0]) & (rows == rows[0])] = True
+        if clear.all() and self.cell_status(goal) == 'free':
+            return goal
+        first_blocked = np.flatnonzero(~clear)
+        if len(first_blocked) and first_blocked[0] > 0:
+            last_clear = tuple(map(float, samples[first_blocked[0] - 1]))
+            if math.dist(start, last_clear) >= .35 and self.cell_status(last_clear) == 'free':
+                return last_clear
+        return None
+
     def plan(self,start,goal,bounds,known_only=False):
         a,b=self.cell(*start),self.cell(*goal);occ=self.blocked()
         if known_only:occ |= self.log>=-.4
@@ -157,6 +181,7 @@ class Mission:
         self.interior_exploration = bool(getattr(args, 'interior_explorer', None))
         self.wall_survey = WallSurvey(self.cfg['wall_standoff']) if self.interior_exploration else None
         self.wall_step = None
+        self.wall_direct = False
         self.next_wall_plan = 0.0
         self.state='WAIT_SENSORS';self.bounds=None;self.route=[];self.goal=None;self.path=[]
         self.last_pose=None;self.distance=0.;self.spin_total=0.;self.last_yaw=None;self.after_spin='PATROL'
@@ -325,11 +350,16 @@ class Mission:
             self.next_wall_plan = now + .5
             step = survey.step(scan, pose)
             if step is not None:
-                goal = (step.target if math.dist(pose[:2], step.target) <= .25
-                        else self.grid.reachable_goal(pose[:2], step.target))
+                if math.dist(pose[:2], step.target) <= .25:
+                    goal = step.target
+                elif step.direct:
+                    goal = self.grid.observed_wall_goal(pose[:2], step.target)
+                else:
+                    goal = self.grid.reachable_goal(pose[:2], step.target)
                 if goal is not None:
                     self.goal = goal
                     self.wall_step = step if goal == step.target else None
+                    self.wall_direct = step.direct
                     already_there = math.dist(pose[:2], goal) <= .25
                     self.event('wall_navigation_goal', goal=goal)
             if self.goal is None:
@@ -341,8 +371,16 @@ class Mission:
                     self.wait_print = now
                 return
 
-        if not already_there and not self.transport.navigate(self.goal, pose):
-            return
+        if not already_there:
+            if self.wall_direct:
+                if self.grid.observed_wall_goal(pose[:2], self.goal) != self.goal:
+                    self.command()
+                    self.goal = self.wall_step = None
+                    return
+                if not self.transport.navigate(self.goal, pose, direct=True):
+                    return
+            elif not self.transport.navigate(self.goal, pose):
+                return
         self.command()
         if self.wall_step is not None:
             step = self.wall_step

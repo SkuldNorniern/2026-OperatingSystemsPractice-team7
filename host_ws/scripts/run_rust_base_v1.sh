@@ -11,10 +11,10 @@ if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
   exec "${TEAM7_PYTHON:-python3}" "$HERE/../robot_runtime/run_rust_base_v1.py" --help
 fi
 
-if (( $# == 0 )); then
+if (( $# == 0 )) || [[ $# == 1 && $1 == --no-record ]]; then
   # The marker side length is in metres.
   set -- --execute \
-    --marker-size 0.10 --marker-ids 8 19 29
+    --marker-size 0.10 --marker-ids 8 19 29 "$@"
 fi
 
 if [[ "$(uname -s)" != Linux ]]; then

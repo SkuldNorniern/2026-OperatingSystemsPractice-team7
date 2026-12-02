@@ -197,8 +197,9 @@ def summarize_recording(demo, folder, env):
               file=sys.stderr, flush=True)
 
 
-def save_desktop_recorder_log(log_path):
-    if not log_path.is_file():
+def save_desktop_logs(*paths):
+    logs = [path for path in paths if path.is_file()]
+    if not logs:
         return
     home = Path.home()
     desktop = home / 'Desktop'
@@ -211,19 +212,25 @@ def save_desktop_recorder_log(log_path):
     except (OSError, subprocess.SubprocessError):
         pass
 
-    destination = desktop / 'recorder.log'
     try:
         desktop.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=desktop, prefix='.recorder-', delete_on_close=False) as log:
-            with log_path.open('rb') as source:
-                shutil.copyfileobj(source, log)
-            log.flush()
-            Path(log.name).replace(destination)
     except OSError as exc:
-        print(f'Could not save the Desktop copy of recorder.log ({exc}).',
-              file=sys.stderr, flush=True)
-    else:
-        print(f'Rosbag log saved to {destination}', flush=True)
+        print(f'Could not access the Desktop directory ({exc}).', file=sys.stderr, flush=True)
+        return
+
+    for path in logs:
+        destination = desktop / path.name
+        try:
+            with tempfile.NamedTemporaryFile(dir=desktop, prefix='.team7-log-', delete_on_close=False) as log:
+                with path.open('rb') as source:
+                    shutil.copyfileobj(source, log)
+                log.flush()
+                Path(log.name).replace(destination)
+        except OSError as exc:
+            print(f'Could not save the Desktop copy of {path.name} ({exc}).',
+                  file=sys.stderr, flush=True)
+        else:
+            print(f'Log saved to {destination}', flush=True)
 
 
 def start_rviz_fallback(processes, install, share, folder, env):
@@ -319,6 +326,7 @@ def run_demo(args, cfg, stack_args, mission_args, processes):
     command = ['bash', str(launcher), '--no-prepare']
     stack_output = folder / 'rust_base'
     recorder_log_path = stack_output / 'recorder.log'
+    mission_log_path = folder / 'mission.log'
     # Start the optional native viewer separately so its absence cannot abort the ROS launch.
     command += ['explorer:=none', 'mission:=false', 'viewer:=false',
                 'nav:=nav2', 'slam_backend:=toolbox', 'aruco:=opencv',
@@ -411,7 +419,7 @@ exec "$@"
                 fallback_log = start_rviz_fallback(processes, install, share, folder, env)
                 if fallback_log is not None:
                     log_threads.append(fallback_log)
-        mission, mission_log = start_logged(processes, v1, ROOT, folder / 'mission.log', env)
+        mission, mission_log = start_logged(processes, v1, ROOT, mission_log_path, env)
         log_threads.append(mission_log)
         while mission.poll() is None:
             processes.check()
@@ -434,11 +442,11 @@ exec "$@"
         processes.close(mission_pid=mission.pid if mission is not None else None)
         for thread in log_threads:
             thread.join(timeout=2)
+        save_desktop_logs(mission_log_path, recorder_log_path)
         if args.execute and not stack_args.no_record:
-            save_desktop_recorder_log(recorder_log_path)
             summarize_recording(demo, stack_output, env)
         if mission is not None:
-            print(f'V1 exited with status {mission.returncode}. Mission log: {folder / "mission.log"}', flush=True)
+            print(f'V1 exited with status {mission.returncode}. Mission log: {mission_log_path}', flush=True)
         print(f'Stack log: {folder / "stack.log"}', flush=True)
 
 

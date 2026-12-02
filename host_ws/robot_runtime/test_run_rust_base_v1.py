@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from run_rust_base_v1 import configure_camera_jpeg, live_ros_environment, save_desktop_recorder_log
+from run_rust_base_v1 import configure_camera_jpeg, live_ros_environment, save_desktop_logs
 
 
 class LiveRosEnvironmentTests(unittest.TestCase):
@@ -41,20 +41,23 @@ class LiveRosEnvironmentTests(unittest.TestCase):
         )
 
 
-class RecorderLogTests(unittest.TestCase):
-    def test_latest_recorder_log_is_copied_to_the_configured_desktop(self):
+class DesktopLogsTests(unittest.TestCase):
+    def test_latest_logs_are_copied_to_the_configured_desktop(self):
         with TemporaryDirectory() as folder:
             home = Path(folder)
             desktop = home / '바탕화면'
             desktop.mkdir()
             destination = desktop / 'recorder.log'
             destination.write_text('previous run')
-            source = home / 'recorder.log'
-            source.write_text('MCAP error')
+            recorder = home / 'recorder.log'
+            recorder.write_text('MCAP error')
+            mission = home / 'mission.log'
+            mission.write_text('waiting_for_startup')
             with (patch('run_rust_base_v1.Path.home', return_value=home),
                   patch('run_rust_base_v1.subprocess.run', return_value=SimpleNamespace(stdout=f'{desktop}\n')),
                   patch('builtins.print')):
-                save_desktop_recorder_log(source)
+                save_desktop_logs(mission, recorder, home / 'missing.log')
             self.assertEqual(destination.read_text(), 'MCAP error')
-            self.assertEqual(source.read_text(), 'MCAP error')
-            self.assertEqual(list(desktop.iterdir()), [destination])
+            self.assertEqual(recorder.read_text(), 'MCAP error')
+            self.assertEqual((desktop / 'mission.log').read_text(), 'waiting_for_startup')
+            self.assertEqual(sorted(path.name for path in desktop.iterdir()), ['mission.log', 'recorder.log'])

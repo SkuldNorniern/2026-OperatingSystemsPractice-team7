@@ -15,6 +15,9 @@ pub struct CoverageParams {
     pub max_cluster_cells: usize,
     /// distance from wall to stand when looking at it (m)
     pub standoff: f64,
+    /// no camera view stands closer than this to the wall it looks at (m): nearer than the camera's
+    /// reading distance the marker is out of view and too close to read
+    pub view_min_standoff: f64,
     /// viewpoint must be at least this far from any obstacle (m)
     pub min_clearance: f64,
     /// a wall cell only counts as seen if the camera met it at most this far off its normal (rad);
@@ -43,6 +46,7 @@ impl Default for CoverageParams {
             min_cluster_cells: 6,
             max_cluster_cells: 24,
             standoff: 1.2,
+            view_min_standoff: 0.6,
             min_clearance: 0.35,
             max_incidence: 1.3,
             #[cfg(test)]
@@ -404,6 +408,8 @@ fn viewpoint(
     let meta: GridMeta = g.meta;
     let mut best: Option<View> = None;
     for &ring in rings {
+        // never closer to the wall than the minimum view standoff, whatever the ring asks for
+        let ring = ring.max(p.view_min_standoff);
         for k in 0..24 {
             let a = k as f64 * std::f64::consts::TAU / 24.0;
             if let Some(t) = toward && (a - t).sin().atan2((a - t).cos()).abs() > std::f64::consts::FRAC_PI_4 {
@@ -551,6 +557,21 @@ mod tests {
             cov.update(&g, (3.0, 2.0, k as f64 * std::f64::consts::TAU / 16.0), &far);
         }
         assert!(cov.views(&g, (3.0, 2.0), &p).is_empty(), "{:?}", cov.views(&g, (3.0, 2.0), &p));
+    }
+
+    #[test]
+    fn views_keep_min_standoff_from_wall() {
+        let g = room();
+        let cov = Coverage::new();
+        // a standoff below the minimum (and its 0.75x ring) must still stand back 0.6 m
+        let p = CoverageParams { range: 4.0, standoff: 0.3, min_cluster_cells: 3, ..Default::default() };
+        assert_eq!(p.view_min_standoff, 0.6);
+        let views = cov.views(&g, (3.0, 2.0), &p);
+        assert!(!views.is_empty());
+        for v in &views {
+            let d = (v.x - v.target.0).hypot(v.y - v.target.1);
+            assert!(d >= p.view_min_standoff - 1e-6, "{v:?} stands {d:.3} m from its wall");
+        }
     }
 
     #[test]

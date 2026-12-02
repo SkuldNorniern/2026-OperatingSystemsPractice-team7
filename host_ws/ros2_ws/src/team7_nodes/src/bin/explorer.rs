@@ -86,6 +86,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             half_fov: p.f64("camera_half_fov", 0.52),
             range: p.f64("camera_range", 2.5),
             standoff: p.f64("view_standoff", 1.6),
+            view_min_standoff: p.f64("view_min_standoff", 0.6),
             max_cluster_cells: p.i64("view_max_cells", 32) as usize,
             max_incidence: p.f64("camera_max_incidence", 1.3),
             ..CoverageParams::default()

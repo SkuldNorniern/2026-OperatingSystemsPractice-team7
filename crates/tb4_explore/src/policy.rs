@@ -380,6 +380,11 @@ impl ExplorerPolicy {
         (&self.frontiers, &self.views, self.viz_seq)
     }
 
+    /// the goal picked during the current goal (lookahead), sent as soon as the current one finishes
+    pub fn next_goal(&self) -> Option<(f64, f64)> {
+        self.pending_next.map(|(g, _)| g)
+    }
+
     /// Bans a failed goal. Three goals failing in turn outlasted a fixed 45 s ban and cycled
     /// to the end of the 183647 replay, so each new failure at the same spot doubles the ban.
     fn ban(&mut self, goal: (f64, f64), now: f64) {

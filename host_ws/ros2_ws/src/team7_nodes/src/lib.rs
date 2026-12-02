@@ -204,6 +204,7 @@ pub mod viz {
     use r2r::visualization_msgs::msg::Marker;
 
     pub const ADD: i32 = 0;
+    pub const DELETE: i32 = 2;
     pub const DELETEALL: i32 = 3;
     pub const SPHERE: i32 = 2;
     pub const LINE_LIST: i32 = 5;

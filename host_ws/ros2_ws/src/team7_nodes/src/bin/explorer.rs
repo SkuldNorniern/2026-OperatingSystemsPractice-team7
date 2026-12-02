@@ -59,6 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         abort_ban_radius: p.f64("abort_ban_radius", 2.0),
         abort_ban_duration: p.f64("abort_ban_duration", 120.0),
         abort_ban_max_radius: p.f64("abort_ban_max_radius", 6.0),
+        abort_single_duration: p.f64("abort_single_duration", 60.0),
         ban_region_cost: p.i64("ban_region_cost", 0) as i8,
         ban_region_max_cells: p.i64("ban_region_max_cells", 40_000) as usize,
         turn_weight: p.f64("turn_weight", 0.5),

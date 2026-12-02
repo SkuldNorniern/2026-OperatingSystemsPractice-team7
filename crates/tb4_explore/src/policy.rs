@@ -35,6 +35,9 @@ pub struct ExplorerParams {
     /// m, cap of the abort ban radius: an abort within 2 radii of active zones gets radius x (1 + their
     /// number), so a run of aborts in one area (outside the glass) covers it instead of leaving gaps
     pub abort_ban_max_radius: f64,
+    /// s a single abort bans its 1 m zone (no other abort nearby). Short: a lone abort is often a false positive
+    /// that would block a good frontier or marker for the whole run. Clustered aborts keep abort_ban_duration.
+    pub abort_single_duration: f64,
     /// costmap value: an aborted goal bans the region it reaches through cells below this, when that
     /// region does not reach the robot (behind glass or a gap the robot cannot pass), like fog;
     /// 0 = circles only. 95 on the team7 costmap = about 0.26 m clear of obstacles
@@ -91,6 +94,7 @@ impl Default for ExplorerParams {
             abort_ban_radius: 2.0,
             abort_ban_duration: 120.0,
             abort_ban_max_radius: 6.0,
+            abort_single_duration: 60.0,
             ban_region_cost: 0,
             ban_region_max_cells: 40_000,
             turn_weight: 0.5,
@@ -648,8 +652,9 @@ impl ExplorerPolicy {
                 }
                 NavStatus::Aborted => {
                     self.stats.aborted += 1;
-                    let (base, secs) = (p.abort_ban_radius, p.abort_ban_duration);
+                    let (base, secs0) = (p.abort_ban_radius, p.abort_ban_duration);
                     let near = self.zones.iter().filter(|(c, _, _)| dist(*c, goal) <= 2.0 * base).count();
+                    let secs = if near == 0 { p.abort_single_duration.min(secs0) } else { secs0 };
                     let radius = (base * (1 + near) as f64).min(p.abort_ban_max_radius.max(base));
                     self.ban(goal, now);
                     if base > 0.0 {

@@ -285,6 +285,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // heading error that starts a rotate-in-place, and the error that ends it (was fixed at 1.2 and 0.35 rad)
         rotate_in_place_angle: p.f64("rotate_in_place_angle", 1.2),
         rotate_exit_angle: p.f64("rotate_exit_angle", 0.35),
+        // 0 = off; a rotate-in-place does not start closer than this to an obstacle
+        rotate_min_clearance: p.f64("rotate_min_clearance", 0.0),
         ..MppiParams::default()
     };
     let action_name = p.string("action_name", "/team7/navigate_to_pose");

@@ -100,6 +100,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         idle_fallback: p.bool("idle_fallback", false),
         patrol: p.bool("patrol", false),
         patrol_cooldown: p.f64("patrol_cooldown", 60.0),
+        lookahead: p.bool("lookahead", false),
         approach: p.bool("approach_markers", true).then(|| {
             let d = ApproachParams::default();
             ApproachParams {

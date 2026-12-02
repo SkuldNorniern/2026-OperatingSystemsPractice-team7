@@ -310,6 +310,7 @@ pub struct ExplorerPolicy {
     /// lookahead: the next frontier goal picked while the active one runs, with its heading
     pending_next: Option<((f64, f64), f64)>,
     blocked_logged: std::cell::Cell<usize>,
+    frontier_audit: std::cell::Cell<usize>,
 }
 
 impl ExplorerPolicy {
@@ -340,6 +341,7 @@ impl ExplorerPolicy {
             next_serial: 0,
             pending_next: None,
             blocked_logged: std::cell::Cell::new(0),
+            frontier_audit: std::cell::Cell::new(0),
             p,
         }
     }
@@ -727,6 +729,16 @@ impl ExplorerPolicy {
         // ban audit: how many frontiers the ban zones are removing right now, logged when the number changes,
         // so a replay shows whether a ban removes good frontiers (false positive) or only bad ones
         let blocked_now = frontiers.iter().filter(|f| in_zone(f.goal)).count();
+        // frontier audit: why frontiers are not picked (in a ban zone, blacklisted, or not chosen by the scorer)
+        let in_black = frontiers.iter().filter(|f| blacklist.iter().any(|b| dist(*b, f.goal) <= p.explore.blacklist_radius)).count();
+        let no_pick = select_goal_with_heading(&pickable, &blacklist, &p.explore, (robot.x, robot.y), robot.yaw, p.turn_weight).is_none();
+        if !frontiers.is_empty() && no_pick && self.frontier_audit.get() != frontiers.len() {
+            self.frontier_audit.set(frontiers.len());
+            out.push(Action::Info(format!(
+                "frontier audit: {} frontiers, {blocked_now} in ban zones, {in_black} blacklisted, none picked (scorer)",
+                frontiers.len()
+            )));
+        }
         if blocked_now != self.blocked_logged.get() {
             self.blocked_logged.set(blocked_now);
             out.push(Action::Info(format!(

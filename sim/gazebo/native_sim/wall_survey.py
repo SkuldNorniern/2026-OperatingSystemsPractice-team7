@@ -92,25 +92,38 @@ def sparse_walls(points, position):
 
 
 def visible_walls(scan, pose):
-    ranges = np.asarray(scan.ranges, dtype=float)
-    indices = np.flatnonzero(np.isfinite(ranges) & (ranges > max(.18, scan.range_min))
-                             & (ranges < scan.range_max - .08))
+    wall_beams = getattr(scan, 'wall_beams', None)
+    if wall_beams is None:
+        ranges = np.asarray(scan.ranges, dtype=float)
+        count, angle_step = len(ranges), scan.angle_step
+        indices = np.flatnonzero(np.isfinite(ranges) & (ranges > max(.18, scan.range_min))
+                                 & (ranges < scan.range_max - .08))
+        angles = scan.angle_min + indices * angle_step
+        local = ranges[indices, None] * np.column_stack((np.cos(angles), np.sin(angles)))
+    else:
+        indices, local, count, angle_step = wall_beams
+        distances = np.linalg.norm(local, axis=1)
+        usable = (distances > max(.18, scan.range_min)) & (distances < scan.range_max - .08)
+        indices, local = indices[usable], local[usable]
     if indices.size < 4:
         return []
     position = np.asarray(pose[:2])
-    angles = pose[2] + scan.angle_min + indices * scan.angle_step
-    points = position + ranges[indices, None] * np.column_stack((np.cos(angles), np.sin(angles)))
-    gaps = (np.diff(indices) * scan.angle_step > .09) | (np.linalg.norm(np.diff(points, axis=0), axis=1) > .40)
-    pieces = list(np.split(points, np.flatnonzero(gaps) + 1))
-    wraps = (len(ranges) * scan.angle_step > 2 * math.pi - .10
-             and (len(ranges) + indices[0] - indices[-1]) * scan.angle_step < .09)
+    cosine, sine = math.cos(pose[2]), math.sin(pose[2])
+    points = position + local @ np.array([[cosine, sine], [-sine, cosine]])
+    gaps = (np.diff(indices) * angle_step > .09) | (np.linalg.norm(np.diff(points, axis=0), axis=1) > .40)
+    splits = np.flatnonzero(gaps) + 1
+    pieces = list(zip(np.split(points, splits), np.split(indices, splits)))
+    wraps = (count * angle_step > 2 * math.pi - .10
+             and (count + indices[0] - indices[-1]) * angle_step < .09)
     if len(pieces) > 1 and wraps and np.linalg.norm(points[0] - points[-1]) < .40:
-        pieces[0] = np.concatenate((pieces.pop(), pieces[0]))
+        last, last_beams = pieces.pop()
+        first, first_beams = pieces[0]
+        pieces[0] = np.concatenate((last, first)), np.concatenate((last_beams, first_beams + count))
 
     walls = []
     fragments = []
     while pieces:
-        part = pieces.pop()
+        part, beams = pieces.pop()
         if len(part) < 5:
             fragments.append(part)
             continue
@@ -119,7 +132,7 @@ def visible_walls(scan, pose):
         if span < .70:
             if len(part) >= 10 and np.linalg.norm(np.ptp(part, axis=0)) >= .70:
                 middle = len(part) // 2
-                pieces.extend((part[:middle + 1], part[middle:]))
+                pieces.extend(((part[:middle + 1], beams[:middle + 1]), (part[middle:], beams[middle:])))
             else:
                 fragments.append(part)
             continue
@@ -128,13 +141,11 @@ def visible_walls(scan, pose):
         offsets = np.abs((part - part[0]) @ normal)
         split = int(np.argmax(offsets))
         if offsets[split] > .10:
-            pieces.extend((part[:split + 1], part[split:]))
+            pieces.extend(((part[:split + 1], beams[:split + 1]), (part[split:], beams[split:])))
             continue
         # A line seen at a grazing angle can include widely spaced returns.
         # Use its full extent but require a continuous patch to seed a side.
-        bearings = np.unwrap(np.arctan2(part[:, 1] - position[1], part[:, 0] - position[0]))
-        gaps = ((np.abs(np.diff(bearings)) > 1.5 * scan.angle_step)
-                | (np.linalg.norm(np.diff(part, axis=0), axis=1) > .20))
+        gaps = (np.diff(beams) != 1) | (np.linalg.norm(np.diff(part, axis=0), axis=1) > .20)
         patches = np.split(part, np.flatnonzero(gaps) + 1)
         continuous = any(np.linalg.norm(patch[-1] - patch[0]) >= .70 for patch in patches)
         wall = fit_wall(part, position, inferred=not continuous)

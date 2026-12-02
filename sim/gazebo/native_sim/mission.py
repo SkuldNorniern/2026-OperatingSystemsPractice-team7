@@ -55,7 +55,7 @@ class Grid:
         w, h = self.size
         return [x, y, x + self.res * w, y + self.res * h]
 
-    def reachable_goal(self, start, goal):
+    def reachable_goal(self, start, goal, *, minimum_progress=.40):
         """Pick the destination or a closer waypoint in connected, observed free space."""
         sx, sy = self.cell(*start)
         gx, gy = self.cell(*goal)
@@ -86,7 +86,7 @@ class Grid:
         xs, ys = self.xy((cols, rows))
         distances = np.hypot(xs - goal[0], ys - goal[1])
         index = int(np.argmin(distances))
-        if distances[index] > math.dist(start, goal) - .40:
+        if distances[index] > math.dist(start, goal) - minimum_progress:
             return None
         return float(xs[index]), float(ys[index])
 
@@ -183,6 +183,9 @@ class Mission:
         self.wall_step = None
         self.wall_direct = False
         self.next_wall_plan = 0.0
+        self.wall_wait_since = None
+        self.wall_rescan_position = None
+        self.wall_rescan_active = False
         self.state='WAIT_SENSORS';self.bounds=None;self.route=[];self.goal=None;self.path=[]
         self.last_pose=None;self.distance=0.;self.spin_total=0.;self.last_yaw=None;self.after_spin='PATROL'
         self.last_plan=-100;self.last_map=-100;self.last_save=-100;self.last_image=-100;self.status='running'
@@ -343,6 +346,11 @@ class Mission:
 
     def follow_wall(self, scan, pose, now):
         survey = self.wall_survey
+        if self.wall_rescan_active:
+            if self.transport.turn(math.pi / 2, 'wall_map_refresh'):
+                self.wall_rescan_active = False
+                self.next_wall_plan = now + 1.0
+            return
         already_there = False
         if self.goal is None:
             if now < self.next_wall_plan:
@@ -355,7 +363,7 @@ class Mission:
                 elif step.direct:
                     goal = self.grid.observed_wall_goal(pose[:2], step.target)
                 else:
-                    goal = self.grid.reachable_goal(pose[:2], step.target)
+                    goal = self.grid.reachable_goal(pose[:2], step.target, minimum_progress=.30)
                 if goal is not None:
                     self.goal = goal
                     self.wall_step = step if goal == step.target else None
@@ -363,14 +371,26 @@ class Mission:
                     already_there = math.dist(pose[:2], goal) <= .25
                     self.event('wall_navigation_goal', goal=goal)
             if self.goal is None:
+                if step is None:
+                    self.wall_wait_since = None
+                elif self.nav2 and (self.wall_rescan_position is None
+                                   or math.dist(pose[:2], self.wall_rescan_position) >= .35):
+                    if self.wall_wait_since is None:
+                        self.wall_wait_since = now
+                    elif now - self.wall_wait_since >= 3.0:
+                        self.wall_rescan_position = pose[:2]
+                        self.wall_rescan_active = True
+                        self.event('wall_map_refresh', robot_xy=pose[:2])
                 if now - self.wait_print > 5:
                     self.event('waiting_for_wall_path', wall_step_found=step is not None,
                                robot_xy=pose[:2], map_extent=self.grid.extent(),
                                robot_cell=self.grid.cell_status(pose[:2]),
-                               wall_target=step.target if step is not None else None)
+                               wall_target=step.target if step is not None else None,
+                               wall_target_cell=self.grid.cell_status(step.target) if step is not None else None)
                     self.wait_print = now
                 return
 
+        self.wall_wait_since = None
         if not already_there:
             if self.wall_direct:
                 if self.grid.observed_wall_goal(pose[:2], self.goal) != self.goal:
@@ -449,7 +469,7 @@ class Mission:
                 self.distance += delta
         self.last_pose=p
         if self.state == 'WALL_SURVEY':
-            if self.distance >= self.cfg['scan_every_m']:
+            if not self.wall_rescan_active and self.distance >= self.cfg['scan_every_m']:
                 self.begin_spin('WALL_SURVEY')
                 self.command()
             else:

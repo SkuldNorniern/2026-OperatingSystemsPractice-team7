@@ -8,7 +8,8 @@
 #    2. finds the laptop IP on the route to the robot
 #    3. copies tb4_rpi_timesync.sh to the RPi (scp)
 #    4. runs `setup` on the RPi with that IP (ssh, sudo)
-#    5. checks the RPi sync and the Create3 /odom clock
+#    5. sets the RPi's ROS_DOMAIN_ID to TB4_DOMAIN (default 7) in /etc/turtlebot4/setup.bash (backup .orig)
+#    6. checks the RPi sync and the Create3 /odom clock
 #
 #  Usage:
 #     ./tb4_push_timesync.sh                      default robot ubuntu@192.168.185.3
@@ -26,6 +27,7 @@ TB4_HOST="${TB4_HOST:-192.168.185.3}"
 SUBNET="${TB4_SUBNET:-192.168.185.0/24}"
 REMOTE_DIR="/home/$TB4_USER"
 SSH_OPTS=(-o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new)
+TB4_DOMAIN="${TB4_DOMAIN:-7}"
 MODE="${1:-push}"
 
 die() { echo "error: $*" >&2; exit 1; }
@@ -63,7 +65,13 @@ push() {
   ssh -t "${SSH_OPTS[@]}" "$TB4_USER@$TB4_HOST" \
     "sed -i 's/\r\$//' $REMOTE_DIR/tb4_rpi_timesync.sh && chmod +x $REMOTE_DIR/tb4_rpi_timesync.sh && sudo $REMOTE_DIR/tb4_rpi_timesync.sh setup $ip"
 
-  echo "[5] checking"
+  echo "[5] setting the RPi's ROS_DOMAIN_ID to $TB4_DOMAIN (the team domain; the factory value is 0)"
+  case "$TB4_DOMAIN" in ''|*[!0-9]*) die "TB4_DOMAIN must be a number, got '$TB4_DOMAIN'" ;; esac
+  ssh -t "${SSH_OPTS[@]}" "$TB4_USER@$TB4_HOST" \
+    "sudo cp -n /etc/turtlebot4/setup.bash /etc/turtlebot4/setup.bash.orig; if grep -q '^export ROS_DOMAIN_ID=' /etc/turtlebot4/setup.bash; then sudo sed -i 's/^export ROS_DOMAIN_ID=.*/export ROS_DOMAIN_ID=$TB4_DOMAIN/' /etc/turtlebot4/setup.bash; else echo 'export ROS_DOMAIN_ID=$TB4_DOMAIN' | sudo tee -a /etc/turtlebot4/setup.bash >/dev/null; fi; grep ROS_DOMAIN_ID /etc/turtlebot4/setup.bash" \
+    || echo "warning: could not set ROS_DOMAIN_ID on the RPi; set it by hand in /etc/turtlebot4/setup.bash"
+
+  echo "[6] checking"
   check
 }
 

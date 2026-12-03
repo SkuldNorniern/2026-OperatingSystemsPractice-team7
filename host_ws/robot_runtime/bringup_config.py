@@ -6,10 +6,12 @@ import xml.etree.ElementTree as ET
 import yaml
 
 from visualization import MARKER_TOPIC
+from nav2_motion import RustBaseMotion
 
 
 def prepare_bringup(source, prefix, *, map_frame, map_topic, base_frame='base_link',
-                    compressed_camera=True, camera_info_topic='/oakd/rgb/preview/camera_info'):
+                    compressed_camera=True, camera_info_topic='/oakd/rgb/preview/camera_info',
+                    rust_backend=False):
     package = 'team7_bringup'
     share = prefix / 'share' / package
     shutil.copytree(source, share)
@@ -22,6 +24,12 @@ def prepare_bringup(source, prefix, *, map_frame, map_topic, base_frame='base_li
                     camera_info_topic=camera_info_topic)
     guard = params['velocity_guard']['ros__parameters']
     guard.update(max_forward=.18, max_turn=.5)
+    if rust_backend:
+        navigator = params['navigator']['ros__parameters']
+        # A heading-only goal uses the current XY. Reject a blocked endpoint so
+        # the planner cannot snap that goal to a different position.
+        navigator.update(vx_min=0., vx_max=.18, wz_max=.5, goal_tolerance=0.,
+                         goal_tolerance_yaw=RustBaseMotion.yaw_tolerance)
     config.write_text(yaml.safe_dump(params, sort_keys=False))
 
     slam_path = share / 'config/slam.yaml'

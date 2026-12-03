@@ -1,7 +1,10 @@
-"""Serialize Nav2 movement and spin actions for the V1 mission."""
+"""Serialize movement and rotation actions for the V1 mission."""
 import math
 import threading
 import time
+
+
+RUST_NAV_ACTION = '/team7/navigate_to_pose'
 
 
 class Nav2GoalError(RuntimeError):
@@ -9,15 +12,17 @@ class Nav2GoalError(RuntimeError):
 
 
 class Nav2Motion:
-    def __init__(self, node, map_frame):
+    def __init__(self, node, map_frame, *, navigation_action='/navigate_to_pose', use_spin=True):
         from action_msgs.msg import GoalStatus
         from nav2_msgs.action import NavigateToPose, Spin
         from rclpy.action import ActionClient
 
         self.node = node
         self.frame = map_frame
-        self.navigation = ActionClient(node, NavigateToPose, '/navigate_to_pose')
-        self.spin = ActionClient(node, Spin, '/spin')
+        self.navigation = ActionClient(node, NavigateToPose, navigation_action)
+        self.spin = ActionClient(node, Spin, '/spin') if use_spin else None
+        self.waiting_for = (f'Waiting for {navigation_action} and /spin action servers' if use_spin
+                            else f'Waiting for {navigation_action} action server')
         self.NavigateToPose = NavigateToPose
         self.Spin = Spin
         self.succeeded = GoalStatus.STATUS_SUCCEEDED
@@ -31,17 +36,21 @@ class Nav2Motion:
         self.started = 0.0
 
     def ready(self):
-        return self.navigation.server_is_ready() and self.spin.server_is_ready()
+        return self.navigation.server_is_ready() and (self.spin is None or self.spin.server_is_ready())
 
     def navigate(self, goal, pose):
+        yaw = math.atan2(goal[1] - pose[1], goal[0] - pose[0])
+        command = self.pose_goal(goal, yaw)
+        return self._request(('navigate', *goal), self.navigation, command, 180)
+
+    def pose_goal(self, goal, yaw):
         command = self.NavigateToPose.Goal()
         command.pose.header.frame_id = self.frame
         command.pose.header.stamp = self.node.get_clock().now().to_msg()
         command.pose.pose.position.x, command.pose.pose.position.y = goal
-        yaw = math.atan2(goal[1] - pose[1], goal[0] - pose[0])
         command.pose.pose.orientation.z = math.sin(yaw / 2)
         command.pose.pose.orientation.w = math.cos(yaw / 2)
-        return self._request(('navigate', *goal), self.navigation, command, 180)
+        return command
 
     def turn(self, angle, purpose):
         command = self.Spin.Goal()
@@ -111,3 +120,19 @@ class Nav2Motion:
                     return
             time.sleep(.05)
         self.node.get_logger().error('Nav2 did not confirm goal cancellation; stopping the managed stack')
+
+
+class RustBaseMotion(Nav2Motion):
+    # Keep the tolerance here and in the Rust navigator's per-run config in sync.
+    yaw_tolerance = .10
+
+    def __init__(self, node, map_frame):
+        super().__init__(node, map_frame, navigation_action=RUST_NAV_ACTION, use_spin=False)
+
+    def turn(self, angle, purpose, pose):
+        # A quaternion encodes a heading, so a 360-degree scan needs intermediate headings.
+        # Mission supplies the angular distance still to cover on every tick.
+        if purpose == 'scan':
+            angle = min(angle, math.pi / 2)
+        goal = self.pose_goal(pose[:2], pose[2] + angle)
+        return self._request(('spin', purpose), self.navigation, goal, 65)

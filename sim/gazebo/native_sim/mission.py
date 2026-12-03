@@ -318,7 +318,35 @@ class Mission:
         return True
     def begin_spin(self,after):
         self.after_spin=after;self.state='SCAN_360';self.spin_total=0;self.last_yaw=self.pose[2]
+        self.scan_retries = 0
+        self.next_scan_attempt = 0.
         self.event('scan_begin',distance_m=self.distance);self.distance=0
+
+    def advance_scan(self, yaw_now, now):
+        self.spin_total += wrap(yaw_now - self.last_yaw)
+        self.last_yaw = yaw_now
+        remaining = max(0., TAU - self.spin_total)
+        outcome = 'scan_finished'
+        if remaining > .04:
+            if not self.nav2:
+                self.command(0, .55)
+                return
+            if now < self.next_scan_attempt:
+                return
+            finished = self.transport.turn(min(TAU, remaining), 'scan')
+            if finished is False:
+                return
+            if finished is None:
+                if self.scan_retries < 2:
+                    self.scan_retries += 1
+                    self.next_scan_attempt = now + 2.
+                    self.event('scan_retry', retry=self.scan_retries, remaining_rad=remaining)
+                    return
+                outcome = 'scan_skipped'
+        self.command()
+        self.state = self.after_spin
+        self.path = []
+        self.event(outcome, radians=self.spin_total)
     def begin_marker_visits(self):
         if self.visit_ids is not None:
             return False
@@ -479,11 +507,7 @@ class Mission:
             self.transport.start_exploration()
             return
         if self.state=='SCAN_360':
-            step=wrap(p[2]-self.last_yaw);self.spin_total+=step;self.last_yaw=p[2]
-            spin_finished = self.transport.turn(TAU, 'scan') if self.nav2 else self.spin_total>=TAU-.04
-            if spin_finished:
-                self.command();self.state=self.after_spin;self.path=[];self.event('scan_finished',radians=self.spin_total)
-            elif not self.nav2:self.command(0,.55)
+            self.advance_scan(p[2], now)
             return
         if self.state=='DONE':self.command();return
         if self.state=='FACE_MARKER':

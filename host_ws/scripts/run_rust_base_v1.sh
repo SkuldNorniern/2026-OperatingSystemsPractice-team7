@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-export CAMERA_JPEG_QUALITY="${CAMERA_JPEG_QUALITY:-80}"
 
 if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
   printf '%s\n' 'Run with no arguments to start V1 using the marker settings in this script.' \
-    'Set TB4_DOMAIN to match the robot ROS domain (default: 0).' \
-    'Example connection check: TB4_DOMAIN=7 bash host_ws/scripts/run_rust_base_v1.sh --check'
+    'Set TB4_DOMAIN to match the robot ROS domain (default: 7).' \
+    'Example connection check: bash host_ws/scripts/run_rust_base_v1.sh --check'
   printf '\n'
   exec "${TEAM7_PYTHON:-python3}" "$HERE/../robot_runtime/run_rust_base_v1.py" --help
 fi

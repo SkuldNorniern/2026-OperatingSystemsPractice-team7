@@ -8,7 +8,8 @@ import yaml
 from visualization import MARKER_TOPIC
 
 
-def prepare_bringup(source, prefix, *, map_frame, map_topic, base_frame='base_link'):
+def prepare_bringup(source, prefix, *, map_frame, map_topic, base_frame='base_link',
+                    compressed_camera=True, camera_info_topic='/oakd/rgb/preview/camera_info'):
     package = 'team7_bringup'
     share = prefix / 'share' / package
     shutil.copytree(source, share)
@@ -16,6 +17,9 @@ def prepare_bringup(source, prefix, *, map_frame, map_topic, base_frame='base_li
     params = yaml.safe_load(config.read_text())
     params['marker_mapper']['ros__parameters']['slow_on_tentative'] = False
     params['explorer']['ros__parameters']['approach_markers'] = False
+    detector = params['aruco_detector']['ros__parameters']
+    detector.update(image_transport='compressed' if compressed_camera else 'raw',
+                    camera_info_topic=camera_info_topic)
     guard = params['velocity_guard']['ros__parameters']
     guard.update(max_forward=.18, max_turn=.5)
     config.write_text(yaml.safe_dump(params, sort_keys=False))

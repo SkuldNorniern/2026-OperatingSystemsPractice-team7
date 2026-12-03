@@ -26,6 +26,7 @@ Use one approach or the other. Running the course script turns off chrony on the
 | `tb4_host_timeserver.sh` | Laptop | Makes the laptop an NTP server for the robot subnet |
 | `tb4_rpi_timesync.sh` | RPi | Makes the RPi follow the laptop and keep serving time to the Create3 |
 | `tb4_timecheck.sh` | Laptop | Measures `/odom` and `/scan` stamp offsets (read-only) |
+| `save_tb4_timing_log.sh` | Laptop | Saves the laptop measurements and Pi clock status in one Desktop log |
 
 ## Setup (once)
 
@@ -59,6 +60,14 @@ sudo ./tb4_rpi_timesync.sh sync          # RPi: force an immediate resync
 ```
 
 A clock step while SLAM, Nav2 or RViz is running confuses them, so restart them after a large correction.
+
+From the repository root on the Ubuntu laptop, collect both sets of timing output in the Desktop file `sensor_timing.log`.
+
+```bash
+bash Reference/tb4_timesync/save_tb4_timing_log.sh
+```
+
+The script connects to `ubuntu@192.168.185.3` and uses ROS domain 7 by default. Set `TB4_USER`, `TB4_HOST`, or `TB4_DOMAIN` if the robot uses different settings. When passwordless sudo is available on the Pi, the report also lists whether the Create3 appears as an NTP client.
 
 ## Troubleshooting
 

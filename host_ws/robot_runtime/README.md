@@ -16,25 +16,45 @@ ROS 2 Jazzy와 `rust_base` 빌드 의존성이 설치된 Ubuntu 호스트의 `ma
 bash host_ws/scripts/run_rust_base_v1.sh
 ```
 
-실물 주행을 시작하기 전에 OAK-D의 RGB JPEG 품질을 기본값 80으로 설정합니다. 적용 결과는 터미널에 표시됩니다. 카메라가 설정 요청에 응답하지 않으면 경고가 표시되고 실행이 이어집니다.
+실물 주행에서는 `rust_base`의 `run_demo.sh`가 시작 전 센서 시간을 점검하고 OAK-D의 RGB JPEG 품질을 기본값 80으로 설정합니다. ArUco 검출 노드도 `rust_base`와 같은 `aruco_detector`를 사용합니다. V1은 설정된 대상 ID와 깊이 정보를 사용해 마커 위치를 확인합니다.
 
-rosbag 녹화는 ROS 스택이 뜬 뒤 별도 프로세스로 시작합니다. MCAP 패키지가 없거나 녹화가 실패해도 V1의 준비 점검은 이어집니다. 녹화 없이 기본 마커 설정으로 주행하려면 `bash host_ws/scripts/run_rust_base_v1.sh --no-record`를 실행하세요.
+rosbag은 `rust_base`와 같은 절차로 로봇 준비 전에 MCAP 녹화를 시작합니다. 녹화 시작이 실패하면 `recorder.log`에 오류가 남고 V1은 준비를 계속합니다. 녹화 없이 기본 마커 설정으로 주행하려면 `bash host_ws/scripts/run_rust_base_v1.sh --no-record`를 실행하세요.
 
 실행이 끝나면 `mission.log`와 `rust_base/recorder.log` 중 생성된 로그를 실행한 노트북의 바탕화면에 `mission.log`, `recorder.log`로 복사합니다. 바탕화면에는 각 로그의 최신 사본이 남고, 이전 로그는 실행 폴더에서 확인할 수 있습니다.
 
-실물 실행의 ROS 도메인 기본값은 `rust_base`와 같은 `0`입니다. 도메인 `7`을 사용하려면 TurtleBot 4의 Pi에서 `turtlebot4-setup`을 열고 **ROS Setup → Bash Setup**에서 `ROS_DOMAIN_ID`를 `7`로 설정한 뒤 **Apply Settings**를 선택합니다. 이 설정은 Pi의 로봇 서비스와 Create 3에 적용됩니다. [TurtleBot 4 도메인 설정 안내](https://turtlebot.github.io/turtlebot4-user-manual/tutorials/multiple_robots.html#ros_domain_id)
+녹화가 끝나면 바탕화면에 실행별 `<실행 폴더 이름>-rosbag.zip`도 저장합니다. ZIP에는 닫힌 MCAP 녹화 파일과 `metadata.yaml`, 그리고 생성된 미션·스택·녹화 로그와 녹화 요약이 들어갑니다. 원본 녹화는 실행 폴더에서 그대로 재생할 수 있습니다.
+
+V1 실물 실행의 ROS 도메인 기본값은 `7`입니다. TurtleBot 4의 Pi에서 `turtlebot4-setup`을 열고 **ROS Setup → Bash Setup**에서 `ROS_DOMAIN_ID`를 `7`로 설정한 뒤 **Apply Settings**를 선택합니다. 이 설정은 Pi의 로봇 서비스와 Create 3에 적용됩니다. `rust_base`를 별도로 실행해서 비교할 때는 `TB4_DOMAIN=7 bash host_ws/scripts/run_demo.sh`로 같은 도메인을 사용합니다. [TurtleBot 4 도메인 설정 안내](https://turtlebot.github.io/turtlebot4-user-manual/tutorials/multiple_robots.html#ros_domain_id)
 
 노트북에서는 `TB4_DOMAIN`으로 로봇 도메인을 지정합니다. 아래 명령은 주행 없이 연결을 확인합니다.
 
 ```bash
-TB4_DOMAIN=7 bash host_ws/scripts/run_rust_base_v1.sh --check
+bash host_ws/scripts/run_rust_base_v1.sh --check
 ```
 
-연결이 확인되면 `TB4_DOMAIN=7 bash host_ws/scripts/run_rust_base_v1.sh`로 주행을 시작합니다. 스택, V1 미션, 지도 뷰어에 적용된 도메인과 DDS는 시작 로그의 `V1 ROS environment`에 표시됩니다. `Conflicting /cmd_vel publishers`가 나오면 로그에 표시된 발행 노드 이름을 확인하세요.
+연결이 확인되면 `bash host_ws/scripts/run_rust_base_v1.sh`로 주행을 시작합니다. 스택, V1 미션, 지도 뷰어에 적용된 도메인과 DDS는 시작 로그의 `V1 ROS environment`에 표시됩니다. `Conflicting /cmd_vel publishers`가 나오면 로그에 표시된 발행 노드 이름을 확인하세요.
 
-실행기는 `rust_base` 커밋 `db0d4a8`을 사용합니다. 같은 커밋의 체크아웃을 찾으면 재사용합니다. 경로를 직접 알려주려면 `TEAM7_RUST_BASE`를 설정하세요. 같은 커밋의 체크아웃이 없으면 옆에 `<저장소 이름>-rust_base-db0d4a8` 작업 트리를 만듭니다. 그 작업공간의 첫 실행에서 `colcon`으로 `team7_nodes`와 `team7_bringup`을 빌드합니다. V1 Rust 라이브러리도 처음 필요할 때 빌드합니다. 빌드 도구와 ROS 패키지는 `rust_base` 브랜치의 `host_ws/README.md`에 나온 Ubuntu 준비 절차에 따라 설치합니다. V1에는 아래에 정리된 Python 패키지도 필요합니다.
+### 조이스틱과 V1의 속도 토픽 분리
 
-인자 없이 실행하면 스크립트에 설정된 마커 한 변 0.10 m와 ID 8·19·29를 사용합니다. 실제 값이 다르면 스크립트 상단의 값을 바꾸세요. 실행기는 센서·지도·TF·Nav2와 `velocity_guard`를 확인한 뒤 같은 스택에서 주행을 시작합니다. 데모 실행기는 기본 75초 안에 연결이 준비되지 않으면 주행 없이 종료합니다. 연결만 확인하려면 `--check`를 실행하세요. 명령줄에서 설정을 직접 지정할 때는 `--execute`와 마커 설정을 함께 전달합니다. 지도 뷰어를 끄려면 그 명령에 `--no-rviz`를 추가하세요. 도크에서 꺼낸 로봇을 라이다가 벽을 볼 수 있는 시작 위치에 놓으세요. V1은 자동 언도킹과 odom 초기화를 건너뜁니다.
+`/teleop_twist_joy_node`가 `/velocity_guard`와 함께 `/cmd_vel`을 발행하면 V1이 출발을 대기합니다. 조이스틱 노드를 TurtleBot 4의 기본 bringup에서 띄운 경우, Pi에서 조이스틱 출력만 `cmd_vel_joystick`으로 옮길 수 있습니다. 로봇을 세워둔 상태에서 Ubuntu 노트북의 저장소 루트에서 스크립트를 복사하고 Pi에 접속합니다. 로봇의 계정이나 주소가 다르면 명령에 해당 값을 사용합니다.
+
+```bash
+scp host_ws/scripts/configure_v1_joystick.py ubuntu@192.168.185.3:~/
+ssh ubuntu@192.168.185.3
+```
+
+Pi에 접속한 뒤 설정을 적용하고 bringup을 다시 시작합니다.
+
+```bash
+sudo python3 ~/configure_v1_joystick.py remap
+sudo systemctl restart turtlebot4.service
+```
+
+센서가 다시 뜨면 노트북에서 `bash host_ws/scripts/run_rust_base_v1.sh --check`로 준비 상태를 확인합니다. 이 설정에서는 기본 블루투스 조이스틱으로 주행하려면 Pi에서 `sudo python3 ~/configure_v1_joystick.py restore`를 실행하고 `turtlebot4.service`를 다시 시작합니다. 기본 launch 파일의 백업은 Pi에 보관합니다.
+
+실행기는 `rust_base` 커밋 `e5796fa`를 사용합니다. 같은 커밋의 체크아웃을 찾으면 재사용합니다. 경로를 직접 알려주려면 `TEAM7_RUST_BASE`를 설정하세요. 같은 커밋의 체크아웃이 없으면 옆에 `<저장소 이름>-rust_base-e5796fa` 작업 트리를 만듭니다. 그 작업공간의 첫 실행에서 `colcon`으로 `team7_nodes`와 `team7_bringup`을 빌드합니다. V1 Rust 라이브러리도 처음 필요할 때 빌드합니다. 빌드 도구와 ROS 패키지는 `rust_base` 브랜치의 `host_ws/README.md`에 나온 Ubuntu 준비 절차에 따라 설치합니다. V1에는 아래에 정리된 Python 패키지도 필요합니다.
+
+인자 없이 실행하면 마커 한 변 0.10 m와 `5X5_50`의 ID 8·19·29를 사용합니다. 인쇄한 마커가 ArUco Original이면 `--dictionary ARUCO_ORIGINAL`을 사용하고 실제 크기와 ID를 전달하세요. 실물 시작 절차는 `rust_base`와 같아서 로봇이 도킹 상태면 언도킹을 요청한 뒤 오도메트리를 초기화합니다. 이미 준비한 위치와 오도메트리 상태로 주행하려면 `--execute` 및 마커 설정과 함께 `--no-prepare`를 지정하세요. 이후 V1은 센서·지도·TF·Nav2와 `velocity_guard`를 확인합니다. V1 준비 제한은 기본 75초입니다. `--check`는 연결과 입력만 점검합니다. 지도 뷰어를 끄려면 주행 명령에 `--no-rviz`를 추가하세요.
 
 V1은 라이다에서 벽 한 면이 확인되면 접근한 뒤 약 0.8 m를 띄우고 따라갑니다. 목표까지 경로가 지도에 충분히 잡히지 않으면 확인된 빈 공간에 더 짧은 목표를 잡습니다. 벽은 보이는데 안전한 목표가 3초 이상 없으면 Nav2의 충돌 확인을 거쳐 제자리 90도 회전을 한 번 요청하고, 갱신된 지도로 목표를 다시 계산합니다. 이 요청은 `wall_map_refresh`로 기록됩니다. 벽을 따라 5 m 이동할 때마다 제자리에서 한 바퀴 돌며 마커를 찾고 이어서 둘레를 돕니다. 네 모서리를 지나 처음 벽에 접근한 지점으로 돌아오면 둘레 순회가 끝납니다.
 

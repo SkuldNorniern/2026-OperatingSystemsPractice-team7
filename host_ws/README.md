@@ -68,7 +68,7 @@ check `/etc/turtlebot4/setup.bash` on pi and match it on laptop:
 
 | pi mode (turtlebot4-setup, ROS Setup) | laptop |
 |---|---|
-| simple discovery (factory) | `RMW_IMPLEMENTATION=rmw_fastrtps_cpp`, `ROS_DOMAIN_ID=0`, no `ROS_DISCOVERY_SERVER` |
+| simple discovery (factory) | `RMW_IMPLEMENTATION=rmw_fastrtps_cpp`, `ROS_DOMAIN_ID=7` (team live domain; factory is 0), no `ROS_DISCOVERY_SERVER` |
 | discovery server | turtlebot4_setup `configure_discovery.sh`, or `ROS_DISCOVERY_SERVER="192.168.185.3:11811;"` and `[ -t 0 ] && export ROS_SUPER_CLIENT=True \|\| export ROS_SUPER_CLIENT=False` |
 
 after changing run `ros2 daemon stop; ros2 daemon start`. if `/scan` is missing in `ros2 topic list` its almost always this.

@@ -39,10 +39,10 @@ bash host_ws/scripts/run_rust_base_v1.sh --check
 `/teleop_twist_joy_node`와 `/velocity_guard`가 함께 `/cmd_vel`을 발행하면 V1은 출발을 대기합니다. 조이스틱을 사용하지 않는 로봇에서는 Ubuntu 노트북의 저장소 루트에서 아래 명령으로 기본 bringup의 조이스틱 발행자를 끕니다. 로봇을 세워둔 상태에서 실행하세요.
 
 ```bash
-bash host_ws/scripts/disable_v1_joystick.sh
+bash host_ws/scripts/run_rust_base_v1.sh --disable-joystick
 ```
 
-스크립트는 Pi의 기본 launch 파일을 백업하고 조이스틱 속도 노드만 빼고 `turtlebot4.service`를 재시작합니다. 접속 기본값은 `ubuntu@192.168.185.3`이며 `TB4_USER`와 `TB4_HOST`로 바꿀 수 있습니다. 센서가 다시 뜨면 `bash host_ws/scripts/run_rust_base_v1.sh --check`로 준비 상태를 확인합니다. 조이스틱을 다시 사용하려면 Pi에서 `sudo python3 ~/configure_v1_joystick.py restore`를 실행하고 `turtlebot4.service`를 재시작합니다.
+이 옵션은 Pi의 기본 launch 파일을 백업하고 조이스틱 속도 노드를 뺀 뒤 `turtlebot4.service`를 재시작합니다. 이어서 `--check`로 준비 상태를 확인합니다. Pi의 접속 기본값은 `ubuntu@192.168.185.3`이며 `TB4_USER`와 `TB4_HOST`로 바꿀 수 있습니다. 조이스틱을 다시 사용하려면 Pi에서 `sudo python3 ~/configure_v1_joystick.py restore`를 실행하고 `turtlebot4.service`를 재시작합니다.
 
 실행기는 `rust_base` 커밋 `e5796fa`를 사용합니다. 같은 커밋의 체크아웃을 찾으면 재사용합니다. 경로를 직접 알려주려면 `TEAM7_RUST_BASE`를 설정하세요. 같은 커밋의 체크아웃이 없으면 옆에 `<저장소 이름>-rust_base-e5796fa` 작업 트리를 만듭니다. 그 작업공간의 첫 실행에서 `colcon`으로 `team7_nodes`와 `team7_bringup`을 빌드합니다. V1 Rust 라이브러리도 처음 필요할 때 빌드합니다. 빌드 도구와 ROS 패키지는 `rust_base` 브랜치의 `host_ws/README.md`에 나온 Ubuntu 준비 절차에 따라 설치합니다. V1에는 아래에 정리된 Python 패키지도 필요합니다.
 

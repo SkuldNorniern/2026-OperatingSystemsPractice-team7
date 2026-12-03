@@ -1,4 +1,4 @@
-"""Run the upstream rust_base demo with the V1 mission as its Nav2 client."""
+"""Run the upstream rust_base demo with the V1 mission."""
 import argparse
 import fcntl
 import os
@@ -22,6 +22,7 @@ WORKSPACE = Path('host_ws/ros2_ws')
 RUST_BASE_REF = 'refs/remotes/origin/rust_base'
 RUST_BASE_COMMIT = 'e5796fa15410939908674156e83e4f5dea032641'
 REQUIRED_NODES = ('velocity_guard', 'explorer', 'aruco_detector')
+RUST_NAVIGATION_NODES = ('navigator', 'slam')
 
 
 def has_rust_base_source(checkout):
@@ -38,9 +39,9 @@ def installed_node(checkout, name):
     return None
 
 
-def has_rust_base_build(checkout):
+def has_rust_base_build(checkout, required_nodes):
     return ((checkout / WORKSPACE / 'install/setup.bash').is_file()
-            and all(installed_node(checkout, node) is not None for node in REQUIRED_NODES))
+            and all(installed_node(checkout, node) is not None for node in required_nodes))
 
 
 def rust_base_candidates(root, default, override):
@@ -62,7 +63,7 @@ def rust_base_candidates(root, default, override):
     return list(dict.fromkeys(candidates))
 
 
-def prepare_rust_base(root, default, candidates, processes):
+def prepare_rust_base(root, default, candidates, processes, *, rust_backend=False):
     def matches_revision(path):
         if not has_rust_base_source(path):
             return False
@@ -83,17 +84,18 @@ def prepare_rust_base(root, default, candidates, processes):
         checkout = default
 
     workspace = checkout / WORKSPACE
+    required_nodes = REQUIRED_NODES + RUST_NAVIGATION_NODES if rust_backend else REQUIRED_NODES
     stamp = workspace / 'install/.team7_v1_rust_base_commit'
     print(f'Using rust_base {RUST_BASE_COMMIT[:7]} at {checkout}', flush=True)
-    if has_rust_base_build(checkout) and stamp.is_file() and stamp.read_text().strip() == RUST_BASE_COMMIT:
+    if has_rust_base_build(checkout, required_nodes) and stamp.is_file() and stamp.read_text().strip() == RUST_BASE_COMMIT:
         return checkout
     if shutil.which('colcon') is None:
         raise ValueError('colcon is needed to build rust_base. See the Ubuntu setup in host_ws/robot_runtime/README.md.')
     print(f'Building the rust_base ROS workspace at {workspace}', flush=True)
     processes.run(['colcon', 'build', '--symlink-install', '--packages-select', 'team7_nodes', 'team7_bringup'],
                   cwd=workspace)
-    if not has_rust_base_build(checkout):
-        raise ValueError(f'Build at {workspace} did not produce the ROS setup and {", ".join(REQUIRED_NODES)}.')
+    if not has_rust_base_build(checkout, required_nodes):
+        raise ValueError(f'Build at {workspace} did not produce the ROS setup and {", ".join(required_nodes)}.')
     stamp.write_text(RUST_BASE_COMMIT + '\n')
     return checkout
 
@@ -271,12 +273,15 @@ def main():
     mission_args = ['--timeout', '75', *mission_args]
     robot_parser = mission_parser()
     args = robot_parser.parse_args(mission_args)
+    rust_backend = os.environ.get('TEAM7_V1_RUST_BACKEND') == '1'
+    if rust_backend and (args.map_topic, args.map_frame, args.base_frame) != ('/map', 'map', 'base_link'):
+        ap.error('The rust_base backend uses /map with map and base_link frames.')
     cfg = load_config(robot_parser, args, require_room_size=False)
     processes = RunProcesses()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, processes.request_stop)
     try:
-        status = run_demo(args, cfg, stack_args, mission_args, processes)
+        status = run_demo(args, cfg, stack_args, mission_args, processes, rust_backend=rust_backend)
     except StopRequested:
         status = 130
     finally:
@@ -286,7 +291,13 @@ def main():
     return status or int(bool(processes.remaining))
 
 
-def run_demo(args, cfg, stack_args, mission_args, processes):
+def backend_settings(rust_backend):
+    if rust_backend:
+        return 'rust-base-v1-native', ['nav:=team7', 'slam_backend:=team7'], ['--rust-navigation']
+    return 'rust-base-v1', ['nav:=nav2', 'slam_backend:=toolbox'], []
+
+
+def run_demo(args, cfg, stack_args, mission_args, processes, *, rust_backend=False):
     checkout_env = os.environ.get('TEAM7_RUST_BASE')
     override = stack_args.rust_base or (Path(checkout_env) if checkout_env else None)
     default = ROOT.with_name(f'{ROOT.name}-rust_base-{RUST_BASE_COMMIT[:7]}')
@@ -301,7 +312,7 @@ def run_demo(args, cfg, stack_args, mission_args, processes):
                 except BlockingIOError:
                     time.sleep(.1)
             candidates = rust_base_candidates(ROOT, default, override)
-            checkout = prepare_rust_base(ROOT, default, candidates, processes)
+            checkout = prepare_rust_base(ROOT, default, candidates, processes, rust_backend=rust_backend)
             if args.execute and not (ROOT / 'target/release/libtb4_aruco_gazebo.so').is_file():
                 processes.run(['bash', str(ROOT / 'host_ws/scripts/build_robot.sh')], cwd=ROOT)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
@@ -315,7 +326,8 @@ def run_demo(args, cfg, stack_args, mission_args, processes):
         from rust_detector import RustDetector
         RustDetector(cfg['dictionary']).close()
 
-    folder = args.output_dir.expanduser().resolve() / time.strftime('%Y%m%d-%H%M%S-rust-base-v1')
+    run_label, launch_backend, mission_backend = backend_settings(rust_backend)
+    folder = args.output_dir.expanduser().resolve() / f"{time.strftime('%Y%m%d-%H%M%S')}-{run_label}"
     folder.mkdir(parents=True)
     show_map = args.execute and not stack_args.no_rviz
     viewer = None
@@ -343,7 +355,7 @@ def run_demo(args, cfg, stack_args, mission_args, processes):
     mission_log_path = folder / 'mission.log'
     # Start the optional native viewer separately so its absence cannot abort the ROS launch.
     command += ['explorer:=none', 'mission:=false', 'viewer:=false',
-                'nav:=nav2', 'slam_backend:=toolbox', 'aruco:=team7',
+                *launch_backend, 'aruco:=team7',
                 f'marker_dict:={cfg["dictionary"].removeprefix("DICT_")}',
                 f'output_dir:={stack_output}',
                 f'record:={str(record).lower()}',
@@ -352,7 +364,7 @@ def run_demo(args, cfg, stack_args, mission_args, processes):
     if args.marker_size is not None:
         command.append(f'marker_size:={args.marker_size}')
     v1 = [sys.executable, '-u', str(Path(__file__).with_name('run_robot.py')),
-          *mission_args, '--nav2', '--marker-slowdown', '--output-dir', str(folder / 'mission')]
+          *mission_args, '--nav2', *mission_backend, '--marker-slowdown', '--output-dir', str(folder / 'mission')]
     env = live_ros_environment(checkout)
     if not args.execute:
         env['CAMERA_JPEG_QUALITY'] = '0'
@@ -364,11 +376,12 @@ def run_demo(args, cfg, stack_args, mission_args, processes):
         map_frame=args.map_frame, map_topic=args.map_topic, base_frame=args.base_frame,
         compressed_camera=args.image_topic.endswith('/compressed'),
         camera_info_topic=args.camera_info_topic,
+        rust_backend=rust_backend,
     )
     if args.execute:
         v1 += ['--interior-explorer', str(installed_node(checkout, 'explorer')),
                '--interior-params', str(share / 'config/team7.yaml'),
-               '--interior-xy-tree', str(share / 'config/navigate_forward_xy.xml')]
+               '--interior-xy-tree', 'xy_only' if rust_backend else str(share / 'config/navigate_forward_xy.xml')]
         v1 = sourced_command(install, v1)
     # Source the original install before prepending the generated package share.
     # Check precedence after a second source, as run_demo.sh sources it again.
@@ -388,6 +401,7 @@ exec "$@"
     log_threads = []
     try:
         print(f'Run outputs: {folder}', flush=True)
+        print(f'V1 backend: {", ".join(launch_backend)}', flush=True)
         print(f'V1 ROS environment: ROS_DOMAIN_ID={env["ROS_DOMAIN_ID"]} '
               f'RMW_IMPLEMENTATION={env["RMW_IMPLEMENTATION"]}', flush=True)
         if show_map and viewer is None:

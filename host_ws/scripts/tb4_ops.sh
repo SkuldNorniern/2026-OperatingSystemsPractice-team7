@@ -65,7 +65,7 @@ rssh_in() {
 }
 # run a script (read from stdin) on the Pi with its ROS 2 environment and domain 0
 ros_remote() {
-  rssh_in "bash -lc 'source /opt/ros/jazzy/setup.bash; export ROS_DOMAIN_ID=0 RMW_IMPLEMENTATION=rmw_fastrtps_cpp; bash -s'"
+  rssh_in "bash -lc 'source /opt/ros/jazzy/setup.bash; export ROS_DOMAIN_ID=${TB4_DOMAIN:-7} RMW_IMPLEMENTATION=rmw_fastrtps_cpp; bash -s'"
 }
 # sudo on the Pi: the password goes on stdin, not on the command line
 sudo_remote() {
@@ -73,7 +73,7 @@ sudo_remote() {
 }
 
 ros_local() {
-  bash -c "source /opt/ros/jazzy/setup.bash && export ROS_DOMAIN_ID=0 RMW_IMPLEMENTATION=rmw_fastrtps_cpp && $*"
+  bash -c "source /opt/ros/jazzy/setup.bash && export ROS_DOMAIN_ID=${TB4_DOMAIN:-7} RMW_IMPLEMENTATION=rmw_fastrtps_cpp && $*"
 }
 
 # --- commands ----------------------------------------------------------

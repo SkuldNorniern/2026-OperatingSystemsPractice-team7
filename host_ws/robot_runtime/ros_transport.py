@@ -10,6 +10,7 @@ from visualization import MARKER_TOPIC
 
 MARKER_SLOW_PERCENT = 80.0
 MARKER_SLOW_HOLD = 2.5
+NAV2_RUNNING_ODOM_TIMEOUT = 1.5
 
 class ROSAdapter:
     def __init__(self,args):
@@ -20,6 +21,7 @@ class ROSAdapter:
         self.interior = self.interior_process = None
         self.lock=threading.Lock();self.last_graph_check=0.;self.conflict=False;self.motion=None;self.nav2_ready=False
         self.next_pause_notice = 0.0
+        self.pose_source_time = -math.inf
         self.speed_limit_pub = None
         self.slow_until = self.last_speed_limit = 0.0
         self.marker_slow_active = False
@@ -142,16 +144,32 @@ class ROSAdapter:
         from rclpy.time import Time
         at=Time.from_msg(stamp) if stamp is not None else Time()
         tf=self.tf.lookup_transform(target,source,at)
-        if stamp is None and self.age(tf.header)>2:raise ValueError('TF is stale')
-        return transform_matrix(tf.transform.translation,tf.transform.rotation)
+        matrix = transform_matrix(tf.transform.translation, tf.transform.rotation)
+        if stamp is None:
+            age = self.age(tf.header)
+            if not -.2 <= age <= 2.:
+                raise ValueError('TF is stale or dated in the future')
+            if (target, source) == (self.args.map_frame, self.args.base_frame):
+                self.pose_source_time = time.monotonic() - max(age, 0.)
+        return matrix
     def info_cb(self,m):
         if m.width and m.height and len(m.k)==9 and m.k[0]>0 and np.isfinite(m.k).all() and np.isfinite(m.d).all():
             if m.distortion_model not in ('plumb_bob','rational_polynomial',''):self.error('camera_info','Unsupported distortion model');return
             self.info=m
+    def nav2_running(self):
+        return self.motion is not None and self.mission is not None and self.mission.first_sim_time is not None
+
+    def odom_timeout(self):
+        return NAV2_RUNNING_ODOM_TIMEOUT if self.nav2_running() else .6
+
     def odom_cb(self,m):
         age = self.age(m.header)
-        if -.2 <= age < .6 and np.isfinite([m.pose.pose.position.x, m.pose.pose.position.y]).all():
-            self.gate.fresh['odom']=time.monotonic()
+        if -.2 <= age < self.odom_timeout() and np.isfinite([m.pose.pose.position.x, m.pose.pose.position.y]).all():
+            # Age a Nav2 sample from its stamp, including time spent in transit.
+            received = time.monotonic()
+            if self.motion is not None:
+                received -= max(age, 0.)
+            self.gate.fresh['odom'] = max(received, self.gate.fresh.get('odom', -math.inf))
             self.errors.pop('odom', None)
         else:
             self.error('odom', f'Invalid or out-of-date odometry (message age {age:.3f} s)')
@@ -236,11 +254,14 @@ class ROSAdapter:
     def readiness_blockers(self):
         now = time.monotonic()
         blockers = {}
-        for key, limit in (('scan', .6), ('odom', .6), ('tf', .6), ('map', 15), ('camera', 2)):
+        for key, limit in (('scan', .6), ('odom', self.odom_timeout()), ('tf', .6), ('map', 15), ('camera', 2)):
             last = self.gate.fresh.get(key)
             if last is None:
                 blockers[key] = self.errors.get(key, 'No valid message received')
             elif now - last >= limit:
+                # The mission follows map -> base TF, including when raw odometry is delayed.
+                if key == 'odom' and self.nav2_running() and now - self.pose_source_time < .6:
+                    continue
                 blockers[key] = self.errors.get(key, f'Last valid update was {now - last:.2f} s ago')
         if self.motion is not None and (not self.nav2_ready or self.conflict):
             blockers['nav2'] = self.errors.get('nav2', 'Waiting for Nav2 actions and velocity_guard')
@@ -381,6 +402,9 @@ class ROSAdapter:
         try:
             return self.motion.turn(angle, purpose)
         except Nav2GoalError as error:
+            if purpose == 'scan':
+                self.mission.event('scan_turn_failed', error=str(error))
+                return None  # A finished, unsuccessful action. False means still pending.
             if purpose != 'wall_map_refresh':
                 raise
             self.mission.event('wall_map_refresh_failed', error=str(error))

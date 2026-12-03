@@ -8,7 +8,7 @@ from interior_nav import EXPLORER_ACTION
 from nav2_motion import Nav2GoalError
 from ros_transport import ROSAdapter
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'sim/gazebo/native_sim'))
-from mission import Grid
+from mission import Grid, Mission
 from wall_survey import WallSurvey
 
 class InputTests(unittest.TestCase):
@@ -72,6 +72,58 @@ class InputTests(unittest.TestCase):
             adapter.gate.fresh['odom'] = 10.
             adapter.nav2_ready = True
             self.assertTrue(adapter.ready())
+
+    def test_nav2_running_accepts_brief_odom_lag_but_expires_by_source_time(self):
+        a = self.adapter()
+        a.motion = Mock()
+        a.nav2_ready = True
+        a.mission = NS(first_sim_time=None)
+        a.age = lambda header: 1.05
+        msg = NS(header=self.header('odom'), pose=NS(pose=NS(position=NS(x=0., y=0.))))
+        a.gate.fresh.update(scan=10., tf=10., map=10., camera=10.)
+        with patch('ros_transport.time.monotonic', return_value=10.):
+            a.odom_cb(msg)
+            self.assertIn('odom', a.readiness_blockers())
+            a.mission.first_sim_time = 9.
+            a.odom_cb(msg)
+            self.assertTrue(a.ready())
+        with patch('ros_transport.time.monotonic', return_value=10.5):
+            self.assertIn('odom', a.readiness_blockers())
+        a.age = lambda header: 2.
+        with patch('ros_transport.time.monotonic', return_value=10.51):
+            a.odom_cb(msg)
+            self.assertIn('odom', a.readiness_blockers())
+        with patch('ros_transport.time.monotonic', return_value=10.52):
+            a.pose_source_time = 10.4
+            self.assertTrue(a.ready())
+            a.gate.fresh.pop('scan')
+            self.assertIn('scan', a.readiness_blockers())
+            a.mission.first_sim_time = None
+            self.assertIn('odom', a.readiness_blockers())
+        a.motion = None
+        self.assertEqual(a.odom_timeout(), .6)
+
+    def test_scan_abort_retries_remaining_angle_then_continues_perimeter(self):
+        a = self.adapter()
+        a.ready = lambda: True
+        a.motion = Mock()
+        a.motion.turn.side_effect = Nav2GoalError('TF unavailable for footprint')
+        m = Mission.__new__(Mission)
+        m.event, m.command = Mock(), Mock()
+        m.pose, m.distance, m.nav2, m.transport = (0., 0., 0.), 5., True, a
+        a.mission = m
+        m.begin_spin('WALL_SURVEY')
+        for now, angle in [(1., .5), (1.1, .6), (3., .7), (5., .8)]:
+            m.advance_scan(angle, now)
+        self.assertEqual(a.motion.turn.call_count, 3)
+        self.assertAlmostEqual(a.motion.turn.call_args.args[0], math.tau - .8)
+        self.assertEqual(m.state, 'WALL_SURVEY')
+        self.assertEqual(m.event.call_args.args, ('scan_skipped',))
+        m.begin_spin('WALL_SURVEY')
+        a.motion.turn.side_effect = [Nav2GoalError('TF unavailable'), True]
+        m.advance_scan(1., 6.)
+        m.advance_scan(1.5, 8.)
+        self.assertEqual(m.event.call_args.args, ('scan_finished',))
 
     def test_interior_explorer_uses_v1_camera_and_nav2_gate(self):
         adapter = self.adapter()

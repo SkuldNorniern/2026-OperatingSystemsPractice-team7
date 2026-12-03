@@ -3,42 +3,57 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
+from zipfile import ZipFile
 
-from run_rust_base_v1 import configure_camera_jpeg, live_ros_environment, save_desktop_logs
+from run_rust_base_v1 import archive_recording, live_ros_environment, prepare_live_demo, save_desktop_logs
 
 
 class LiveRosEnvironmentTests(unittest.TestCase):
-    def test_live_domain_defaults_to_zero_after_a_replay(self):
+    def test_live_domain_defaults_to_seven_after_a_replay(self):
         for robot_domain in ({}, {'TB4_DOMAIN': ''}):
             with (self.subTest(robot_domain=robot_domain),
                   patch.dict(os.environ, {'ROS_DOMAIN_ID': '79', **robot_domain}, clear=True),
                   patch('run_rust_base_v1.subprocess.run', return_value=SimpleNamespace(stdout=''))):
                 env = live_ros_environment(Path('/checkout'))
-                self.assertEqual(env['TB4_DOMAIN'], '0')
-                self.assertEqual(env['ROS_DOMAIN_ID'], '0')
+                self.assertEqual(env['TB4_DOMAIN'], '7')
+                self.assertEqual(env['ROS_DOMAIN_ID'], '7')
                 self.assertEqual(env['RMW_IMPLEMENTATION'], 'rmw_fastrtps_cpp')
                 self.assertEqual(os.environ['ROS_DOMAIN_ID'], '79')
 
     def test_explicit_robot_domain_takes_priority(self):
-        with (patch.dict(os.environ, {'ROS_DOMAIN_ID': '79', 'TB4_DOMAIN': '15'}, clear=True),
-              patch('run_rust_base_v1.subprocess.run', return_value=SimpleNamespace(stdout=''))):
-            env = live_ros_environment(Path('/checkout'))
-        self.assertEqual(env['TB4_DOMAIN'], '15')
-        self.assertEqual(env['ROS_DOMAIN_ID'], '15')
+        for domain in ('0', '15'):
+            with (self.subTest(domain=domain),
+                  patch.dict(os.environ, {'ROS_DOMAIN_ID': '79', 'TB4_DOMAIN': domain}, clear=True),
+                  patch('run_rust_base_v1.subprocess.run', return_value=SimpleNamespace(stdout=''))):
+                env = live_ros_environment(Path('/checkout'))
+                self.assertEqual(env['TB4_DOMAIN'], domain)
+                self.assertEqual(env['ROS_DOMAIN_ID'], domain)
 
-    def test_camera_quality_uses_the_live_robot_ros_environment(self):
-        checkout = Path('/checkout')
-        processes = Mock()
-        env = {'CAMERA_JPEG_QUALITY': '80', 'ROS_DOMAIN_ID': '7',
-               'RMW_IMPLEMENTATION': 'rmw_cyclonedds_cpp'}
-        with patch('builtins.print'):
-            configure_camera_jpeg(processes, checkout, env)
-        processes.run.assert_called_once_with(
-            ['timeout', '--kill-after=2s', '20s', 'ros2', 'param', 'set', '/oakd',
-             'oakd.rgb.preview.image_raw.compressed.jpeg_quality', '80'],
-            cwd=checkout, env=env,
-        )
+    def test_demo_keeps_upstream_camera_setup_with_rust_detector_and_optional_recording(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            demo = root / 'run_demo.sh'
+            original = (
+                'HERE=upstream\n'
+                'for package in team7_nodes team7_bringup turtlebot4_navigation '
+                'aruco_opencv rosbag2_transport rosbag2_storage_mcap; do\n'
+                '  ros2 pkg prefix "$package"\n'
+                'done\n'
+                'kill -0 "$RECORDER_PID" 2>/dev/null || {\n'
+                "      echo 'error: recording failed; robot preparation cancelled' >&2\n"
+                '      exit 1\n'
+                '}\n'
+                'ros2 param set /oakd oakd.rgb.preview.image_raw.compressed.jpeg_quality '
+                '"${CAMERA_JPEG_QUALITY:-80}"\n'
+            )
+            demo.write_text(original)
+            patched = prepare_live_demo(demo, root).read_text()
+            self.assertIn('for package in team7_nodes team7_bringup turtlebot4_navigation; do', patched)
+            self.assertIn('Warning: rosbag startup failed. See recorder.log.', patched)
+            self.assertNotIn('exit 1', patched)
+            self.assertEqual(original.splitlines()[-1], patched.splitlines()[-1])
+            self.assertEqual(demo.read_text(), original)
 
 
 class DesktopLogsTests(unittest.TestCase):
@@ -61,3 +76,35 @@ class DesktopLogsTests(unittest.TestCase):
             self.assertEqual(recorder.read_text(), 'MCAP error')
             self.assertEqual((desktop / 'mission.log').read_text(), 'waiting_for_startup')
             self.assertEqual(sorted(path.name for path in desktop.iterdir()), ['mission.log', 'recorder.log'])
+
+    def test_rosbag_zip_contains_finalized_bag_and_logs_in_their_original_folders(self):
+        with TemporaryDirectory() as folder:
+            home = Path(folder)
+            run = home / '20261202-202731-rust-base-v1'
+            stack = run / 'rust_base'
+            bag = stack / 'rosbag_finalized'
+            bag.mkdir(parents=True)
+            expected = {
+                'rust_base/rosbag_finalized/metadata.yaml': 'rosbag2_bagfile_information:',
+                'rust_base/rosbag_finalized/recording_0.mcap': 'segment 0',
+                'rust_base/rosbag_finalized/recording_1.mcap': 'segment 1',
+                'mission.log': 'mission output',
+                'rust_base/recorder.log': 'recorder output',
+            }
+            for name, content in expected.items():
+                (run / name).write_text(content)
+            incomplete = stack / 'rosbag_unfinished'
+            incomplete.mkdir()
+            (incomplete / 'recording_0.mcap').write_text('incomplete recording')
+            desktop = home / '바탕화면'
+            with (patch('run_rust_base_v1.desktop_directory', return_value=desktop),
+                  patch('builtins.print')):
+                archive_recording(run, stack)
+            destination = desktop / f'{run.name}-rosbag.zip'
+            with ZipFile(destination) as archive:
+                self.assertIsNone(archive.testzip())
+                self.assertEqual(set(archive.namelist()), set(expected))
+                for name, content in expected.items():
+                    self.assertEqual(archive.read(name).decode(), content)
+                    self.assertEqual((run / name).read_text(), content)
+            self.assertEqual(list(desktop.iterdir()), [destination])

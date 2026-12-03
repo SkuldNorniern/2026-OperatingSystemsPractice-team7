@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import time
+import zipfile
 
 from run_robot import ROOT, load_config, parser as mission_parser
 from run_processes import RunProcesses, StopRequested
@@ -19,7 +20,8 @@ from visualization import VIEWER_PROFILE, find_native_viewer, prepare_viewer_pro
 DEMO = Path('host_ws/scripts/run_demo.sh')
 WORKSPACE = Path('host_ws/ros2_ws')
 RUST_BASE_REF = 'refs/remotes/origin/rust_base'
-RUST_BASE_COMMIT = 'db0d4a8addab7c8f3c08dca8cfe1f9e01f199c2a'
+RUST_BASE_COMMIT = 'e5796fa15410939908674156e83e4f5dea032641'
+REQUIRED_NODES = ('velocity_guard', 'explorer', 'aruco_detector')
 
 
 def has_rust_base_source(checkout):
@@ -38,7 +40,7 @@ def installed_node(checkout, name):
 
 def has_rust_base_build(checkout):
     return ((checkout / WORKSPACE / 'install/setup.bash').is_file()
-            and all(installed_node(checkout, node) is not None for node in ('velocity_guard', 'explorer')))
+            and all(installed_node(checkout, node) is not None for node in REQUIRED_NODES))
 
 
 def rust_base_candidates(root, default, override):
@@ -91,7 +93,7 @@ def prepare_rust_base(root, default, candidates, processes):
     processes.run(['colcon', 'build', '--symlink-install', '--packages-select', 'team7_nodes', 'team7_bringup'],
                   cwd=workspace)
     if not has_rust_base_build(checkout):
-        raise ValueError(f'Build at {workspace} did not produce the ROS setup, velocity_guard and explorer.')
+        raise ValueError(f'Build at {workspace} did not produce the ROS setup and {", ".join(REQUIRED_NODES)}.')
     stamp.write_text(RUST_BASE_COMMIT + '\n')
     return checkout
 
@@ -127,37 +129,30 @@ def sourced_command(install, command):
 
 
 def prepare_live_demo(demo, folder):
-    """Use the pinned live launcher with the recorder dependencies checked separately."""
+    """Use the pinned launch sequence and keep recording errors local to rosbag."""
     source = demo.read_text()
     scripts_dir = next((line for line in source.splitlines() if line.startswith('HERE=')), None)
-    bag_packages = ' rosbag2_transport rosbag2_storage_mcap; do'
-    if scripts_dir is None or source.count(bag_packages) != 1:
+    optional_packages = ' aruco_opencv rosbag2_transport rosbag2_storage_mcap; do'
+    recording_failure = "echo 'error: recording failed; robot preparation cancelled' >&2\n      exit 1"
+    if (scripts_dir is None or source.count(optional_packages) != 1
+            or source.count(recording_failure) != 1):
         raise ValueError('The pinned rust_base launcher has an unexpected layout.')
     source = source.replace(scripts_dir, f'HERE={shlex.quote(str(demo.parent))}', 1)
-    source = source.replace(bag_packages, '; do', 1)
+    source = source.replace(optional_packages, '; do', 1)
+    source = source.replace(recording_failure, (
+        "echo 'Warning: rosbag startup failed. See recorder.log.' >&2\n"
+        '      wait "$RECORDER_PID" || true\n'
+        '      RECORDER_PID=""'
+    ), 1)
     launcher = folder / 'run_demo_live.sh'
     launcher.write_text(source)
     return launcher
 
 
-def recording_command(install, demo, output):
-    check_packages = """
-for package in rosbag2_transport rosbag2_storage_mcap; do
-    if ! ros2 pkg prefix "$package" >/dev/null 2>&1; then
-        echo "Cannot record MCAP because $package is unavailable in the sourced ROS workspace." >&2
-        exit 2
-    fi
-done
-exec bash "$1" "$2" false
-"""
-    return sourced_command(install, ['bash', '-ec', check_packages, 'team7-recorder',
-                                     str(demo.with_name('record_run.sh')), str(output)])
-
-
 def live_ros_environment(checkout):
     env = os.environ.copy()
-    # Match run_demo.sh's live-domain rule, even after running a replay in this shell.
-    env['TB4_DOMAIN'] = env.get('TB4_DOMAIN') or '0'
+    # Pass the V1 live default to run_demo.sh, even after a replay in this shell.
+    env['TB4_DOMAIN'] = env.get('TB4_DOMAIN') or '7'
     env['ROS_DOMAIN_ID'] = env['TB4_DOMAIN']
     env['RMW_IMPLEMENTATION'] = env.get('RMW_IMPLEMENTATION') or 'rmw_fastrtps_cpp'
     # Match the DDS transport used by the demo when the robot cable is connected.
@@ -169,23 +164,8 @@ def live_ros_environment(checkout):
     return env
 
 
-def configure_camera_jpeg(processes, checkout, env):
-    quality = env.get('CAMERA_JPEG_QUALITY')
-    if not quality or quality == '0':
-        return
-    try:
-        processes.run(['timeout', '--kill-after=2s', '20s', 'ros2', 'param', 'set', '/oakd',
-                       'oakd.rgb.preview.image_raw.compressed.jpeg_quality', quality],
-                      cwd=checkout, env=env)
-    except (OSError, subprocess.CalledProcessError) as exc:
-        print(f'Could not set OAK-D JPEG quality to {quality} ({exc})',
-              file=sys.stderr, flush=True)
-    else:
-        print(f'OAK-D JPEG quality set to {quality}', flush=True)
-
-
 def summarize_recording(demo, folder, env):
-    if not any(folder.glob('rosbag_*/metadata.yaml')):
+    if (folder / 'summary.json').is_file() or not any(folder.glob('rosbag_*/metadata.yaml')):
         return
     command = [sys.executable, str(demo.with_name('summarize_run.py')), str(folder)]
     try:
@@ -197,10 +177,7 @@ def summarize_recording(demo, folder, env):
               file=sys.stderr, flush=True)
 
 
-def save_desktop_logs(*paths):
-    logs = [path for path in paths if path.is_file()]
-    if not logs:
-        return
+def desktop_directory():
     home = Path.home()
     desktop = home / 'Desktop'
     try:
@@ -211,7 +188,14 @@ def save_desktop_logs(*paths):
             desktop = location
     except (OSError, subprocess.SubprocessError):
         pass
+    return desktop
 
+
+def save_desktop_logs(*paths):
+    logs = [path for path in paths if path.is_file()]
+    if not logs:
+        return
+    desktop = desktop_directory()
     try:
         desktop.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
@@ -233,6 +217,33 @@ def save_desktop_logs(*paths):
             print(f'Log saved to {destination}', flush=True)
 
 
+def archive_recording(folder, stack_output):
+    bags = sorted(path.parent for path in stack_output.glob('rosbag_*/metadata.yaml')
+                  if any(path.parent.glob('*.mcap')))
+    if not bags:
+        return
+    files = [path for bag in bags for path in sorted(bag.rglob('*')) if path.is_file()]
+    diagnostics = (folder / 'mission.log', folder / 'stack.log',
+                   stack_output / 'recorder.log', stack_output / 'summary.json')
+    files.extend(path for path in diagnostics if path.is_file())
+
+    desktop = desktop_directory()
+    destination = desktop / f'{folder.name}-rosbag.zip'
+    try:
+        desktop.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=desktop, prefix='.team7-bag-', delete_on_close=False) as temp:
+            with zipfile.ZipFile(temp, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
+                for path in files:
+                    archive.write(path, path.relative_to(folder))
+            temp.flush()
+            Path(temp.name).replace(destination)
+    except (OSError, zipfile.LargeZipFile) as exc:
+        print(f'Could not create the rosbag ZIP ({exc}). Original recording is at {stack_output}.',
+              file=sys.stderr, flush=True)
+    else:
+        print(f'Rosbag ZIP saved to {destination}', flush=True)
+
+
 def start_rviz_fallback(processes, install, share, folder, env):
     command = sourced_command(install, ['ros2', 'run', 'rviz2', 'rviz2', '-d', str(share / 'rviz/stock.rviz')])
     print('Opening RViz after team7_viz failed. See team7_viz.log.', flush=True)
@@ -248,7 +259,7 @@ def start_rviz_fallback(processes, install, share, folder, env):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, add_help=False)
     ap.add_argument('--rust-base', type=Path, help='Use this rust_base checkout (overrides TEAM7_RUST_BASE)')
-    ap.add_argument('--no-prepare', action='store_true', help='Compatibility option. V1 always skips upstream robot preparation.')
+    ap.add_argument('--no-prepare', action='store_true', help='Skip undocking and odometry reset')
     ap.add_argument('--no-record', action='store_true', help='Run without rosbag recording')
     ap.add_argument('--no-rviz', action='store_true', help='Run without a map viewer')
     if '-h' in sys.argv[1:] or '--help' in sys.argv[1:]:
@@ -322,17 +333,20 @@ def run_demo(args, cfg, stack_args, mission_args, processes):
     except (OSError, ValueError) as exc:
         print(f'Could not prepare the rust_base live launcher ({exc}).', file=sys.stderr)
         return 2
-    # Dock actions can move the base independently of the forward-only velocity guard.
-    command = ['bash', str(launcher), '--no-prepare']
+    prepare = args.execute and not stack_args.no_prepare
+    record = args.execute and not stack_args.no_record
+    command = ['bash', str(launcher)]
+    if not prepare:
+        command.append('--no-prepare')
     stack_output = folder / 'rust_base'
     recorder_log_path = stack_output / 'recorder.log'
     mission_log_path = folder / 'mission.log'
     # Start the optional native viewer separately so its absence cannot abort the ROS launch.
     command += ['explorer:=none', 'mission:=false', 'viewer:=false',
-                'nav:=nav2', 'slam_backend:=toolbox', 'aruco:=opencv',
+                'nav:=nav2', 'slam_backend:=toolbox', 'aruco:=team7',
                 f'marker_dict:={cfg["dictionary"].removeprefix("DICT_")}',
                 f'output_dir:={stack_output}',
-                'record:=false',
+                f'record:={str(record).lower()}',
                 f'rviz:={str(show_map and viewer is None).lower()}']
     command.append(f'camera_topic:={args.image_topic.removesuffix("/compressed")}')
     if args.marker_size is not None:
@@ -340,12 +354,16 @@ def run_demo(args, cfg, stack_args, mission_args, processes):
     v1 = [sys.executable, '-u', str(Path(__file__).with_name('run_robot.py')),
           *mission_args, '--nav2', '--marker-slowdown', '--output-dir', str(folder / 'mission')]
     env = live_ros_environment(checkout)
+    if not args.execute:
+        env['CAMERA_JPEG_QUALITY'] = '0'
 
     from bringup_config import prepare_bringup
     overlay = folder / 'bringup_overlay'
     share = prepare_bringup(
         checkout / 'host_ws/ros2_ws/src/team7_bringup', overlay,
         map_frame=args.map_frame, map_topic=args.map_topic, base_frame=args.base_frame,
+        compressed_camera=args.image_topic.endswith('/compressed'),
+        camera_info_topic=args.camera_info_topic,
     )
     if args.execute:
         v1 += ['--interior-explorer', str(installed_node(checkout, 'explorer')),
@@ -366,7 +384,7 @@ shift 3
 exec "$@"
 """
     command = ['bash', '-ec', bootstrap, 'team7-bringup', str(install), str(overlay), str(share), *command]
-    stack = mission = viewer_process = recorder = None
+    stack = mission = viewer_process = None
     log_threads = []
     try:
         print(f'Run outputs: {folder}', flush=True)
@@ -377,7 +395,8 @@ exec "$@"
         stack, stack_log = start_logged(processes, command, checkout, folder / 'stack.log', env)
         log_threads.append(stack_log)
         # run_demo.sh opens console.log in the launch pipeline after preparation.
-        deadline = time.monotonic() + 120
+        # Live preparation can spend up to 60 seconds waiting for the robot to undock.
+        deadline = time.monotonic() + (180 if prepare else 120)
         while not (stack_output / 'console.log').is_file():
             processes.check()
             if stack.poll() is not None:
@@ -387,24 +406,9 @@ exec "$@"
                 print('Timed out waiting for rust_base to start its ROS launch', file=sys.stderr)
                 return 1
             time.sleep(.2)
-        if args.execute and stack.poll() is None:
-            configure_camera_jpeg(processes, checkout, env)
         if stack.poll() is not None:
             print(f'rust_base demo stopped with status {stack.returncode}', file=sys.stderr)
             return 1
-        if args.execute and not stack_args.no_record:
-            record = recording_command(install, demo, stack_output)
-            try:
-                recorder, recorder_log = start_logged(processes, record, checkout, recorder_log_path,
-                                                       dict(env, ROS_LOG_DIR=str(stack_output / 'ros_logs')))
-                log_threads.append(recorder_log)
-            except OSError as exc:
-                message = f'Could not start rosbag recording ({exc}). Continuing V1.'
-                print(message, file=sys.stderr, flush=True)
-                try:
-                    recorder_log_path.write_text(message + '\n', encoding='utf-8')
-                except OSError:
-                    pass
         if viewer is not None:
             print(f'Opening team7_viz from {viewer}', flush=True)
             viewer_env = dict(env, XDG_CONFIG_HOME=str(folder / 'viewer_config'))
@@ -423,10 +427,6 @@ exec "$@"
         log_threads.append(mission_log)
         while mission.poll() is None:
             processes.check()
-            if recorder is not None and recorder.poll() is not None:
-                print(f'Rosbag stopped with status {recorder.returncode}. See rust_base/recorder.log.',
-                      file=sys.stderr, flush=True)
-                recorder = None
             if stack.poll() is not None:
                 print(f'rust_base demo stopped with status {stack.returncode}', file=sys.stderr)
                 return 1
@@ -443,8 +443,9 @@ exec "$@"
         for thread in log_threads:
             thread.join(timeout=2)
         save_desktop_logs(mission_log_path, recorder_log_path)
-        if args.execute and not stack_args.no_record:
+        if record and not processes.remaining:
             summarize_recording(demo, stack_output, env)
+            archive_recording(folder, stack_output)
         if mission is not None:
             print(f'V1 exited with status {mission.returncode}. Mission log: {mission_log_path}', flush=True)
         print(f'Stack log: {folder / "stack.log"}', flush=True)

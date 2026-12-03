@@ -5,6 +5,7 @@ HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
   printf '%s\n' 'Run with no arguments to start V1 using the marker settings in this script.' \
     'Set TB4_DOMAIN to match the robot ROS domain (default: 7).' \
+    'Use --disable-joystick to update the Pi and check the connection without driving.' \
     'Example connection check: bash host_ws/scripts/run_rust_base_v1.sh --check'
   printf '\n'
   exec "${TEAM7_PYTHON:-python3}" "$HERE/../robot_runtime/run_rust_base_v1.py" --help
@@ -25,4 +26,14 @@ ros_setup=/opt/ros/jazzy/setup.bash
 set +u
 source "$ros_setup"
 set -u
+
+if [[ "${1:-}" == --disable-joystick ]]; then
+  if (( $# != 1 )); then
+    echo 'Run --disable-joystick on its own. It applies the change and checks the connection.' >&2
+    exit 2
+  fi
+  bash "$HERE/disable_v1_joystick.sh"
+  set -- --check
+fi
+
 exec "${TEAM7_PYTHON:-/usr/bin/python3}" -u "$HERE/../robot_runtime/run_rust_base_v1.py" "$@"

@@ -4,7 +4,9 @@
 #
 #  Usage:
 #    tb4_ops.sh status              clocks (laptop, Pi, Create3 stamps), key topic rates, dock state
-#    tb4_ops.sh topics              list ROS topics on the robot (domain 0)
+#    tb4_ops.sh topics              list ROS topics on the robot (domain TB4_DOMAIN, default 7)
+#    tb4_ops.sh set-domain          put the Pi's ROS_DOMAIN_ID in /etc/turtlebot4/setup.bash (TB4_DOMAIN, default 7),
+#                                   restart the bringup and check /scan on that domain. Backup .orig kept.
 #    tb4_ops.sh ssh [cmd ...]       ssh to the Pi (no cmd = interactive shell)
 #    tb4_ops.sh restart-bringup     restart the Pi's turtlebot4.service (ROS bringup)
 #    tb4_ops.sh logs [N]            last N bringup log lines from the Pi (default 60)
@@ -63,7 +65,7 @@ rssh_in() {
   TB4_PW_INTERNAL="$PW" SSH_ASKPASS="$TMP/askpass.sh" SSH_ASKPASS_REQUIRE=force \
     setsid ssh "${SSH_OPTS[@]}" "$TB4_USER@$TB4_HOST" "$@" 2>/dev/null
 }
-# run a script (read from stdin) on the Pi with its ROS 2 environment and domain 0
+# run a script (read from stdin) on the Pi with its ROS 2 environment and the team domain (TB4_DOMAIN, default 7)
 ros_remote() {
   rssh_in "bash -lc 'source /opt/ros/jazzy/setup.bash; export ROS_DOMAIN_ID=${TB4_DOMAIN:-7} RMW_IMPLEMENTATION=rmw_fastrtps_cpp; bash -s'"
 }
@@ -88,11 +90,27 @@ timeout 8 ros2 topic echo /dock_status --once 2>/dev/null | grep -m1 is_docked |
 if timeout 3 bash -c 'echo > /dev/tcp/192.168.186.2/80' 2>/dev/null; then echo 'create3 web: up'; else echo 'create3 web: down'; fi
 exit 0
 EOS
-  echo "laptop topic rates (robot on domain 0):"
+  echo "laptop topic rates (robot on domain ${TB4_DOMAIN:-7}):"
   for t in /odom /scan /team7/aruco/debug /global_costmap/costmap; do
     printf '  %-28s ' "$t"; ros_local "timeout 12 ros2 topic hz $t --window 5 2>&1 | head -1" || true
     echo
   done
+}
+
+cmd_set_domain() {
+  local dom="${TB4_DOMAIN:-7}"
+  case "$dom" in ''|*[!0-9]*) die "TB4_DOMAIN must be a number, got '$dom'" ;; esac
+  [ "$dom" -le 232 ] || die "TB4_DOMAIN $dom is out of range"
+  echo "setting the Pi's ROS_DOMAIN_ID to $dom (file /etc/turtlebot4/setup.bash, backup .orig)"
+  sudo_remote "cp -n /etc/turtlebot4/setup.bash /etc/turtlebot4/setup.bash.orig; if grep -q ^export.ROS_DOMAIN_ID= /etc/turtlebot4/setup.bash; then sed -i \"s/^export ROS_DOMAIN_ID=.*/export ROS_DOMAIN_ID=$dom/\" /etc/turtlebot4/setup.bash; else echo export ROS_DOMAIN_ID=$dom >> /etc/turtlebot4/setup.bash; fi; grep ROS_DOMAIN_ID /etc/turtlebot4/setup.bash" \
+    || die "could not edit /etc/turtlebot4/setup.bash on the Pi"
+  cmd_restart_bringup
+  echo "checking /scan on domain $dom (the Create 3 domain is not set by this script: check its web UI or its config)"
+  if ros_local "timeout 25 ros2 topic hz /scan --window 5 2>&1 | head -1" | grep -q 'average rate'; then
+    echo "ok: /scan is published on domain $dom"
+  else
+    echo "warning: /scan not seen on domain $dom yet; wait for the bringup, then run: tb4_ops.sh status" >&2
+  fi
 }
 
 cmd_topics() {
@@ -256,5 +274,6 @@ case "${1:-}" in
   sensors)          shift; cmd_sensors "$@" ;;
   camera-preview)   shift; cmd_camera_preview "$@" ;;
   create3-off)      cmd_create3_off ;;
+  set-domain)       cmd_set_domain ;;
   *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

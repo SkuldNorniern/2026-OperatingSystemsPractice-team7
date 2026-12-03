@@ -34,6 +34,17 @@ bash host_ws/scripts/run_rust_base_v1.sh --check
 
 연결이 확인되면 `bash host_ws/scripts/run_rust_base_v1.sh`로 주행을 시작합니다. 스택, V1 미션, 지도 뷰어에 적용된 도메인과 DDS는 시작 로그의 `V1 ROS environment`에 표시됩니다. `Conflicting /cmd_vel publishers`가 나오면 로그에 표시된 발행 노드 이름을 확인하세요.
 
+### Rust 주행기와 SLAM으로 비교
+
+Ubuntu의 저장소 루트에서 같은 코스와 마커로 아래 명령을 한 번에 하나씩 실행하세요.
+
+| 실행 명령 | 탐색 순서 | 주행과 매핑 |
+| --- | --- | --- |
+| `bash host_ws/scripts/run_rust_base_v1.sh` | V1 | Nav2와 SLAM Toolbox |
+| `bash host_ws/scripts/run_v1_on_rust_base.sh` | V1 | rust_base의 Lazy Theta*, MPPI 및 Rust SLAM |
+
+두 실행 모두 벽 둘레 순회, 5 m 스캔, 내부 탐색, 마커 정면 접근에 같은 V1 미션을 사용합니다. 두 실행에서 전진과 회전 속도 상한, 센서 점검, 녹화 절차를 맞췄으며 각 주행기는 자기 구성의 충돌 감시를 거칩니다. Rust 구성은 제자리 회전을 현재 좌표의 방향 목표로 요청하고 360도 스캔은 여러 방향 목표로 나눕니다. 회전할 좌표가 장애물로 막히면 주행기는 목표를 거부합니다. Rust 실행에는 `--check`도 사용할 수 있습니다. 로그와 rosbag은 `*-rust-base-v1-native` 실행 이름으로 저장됩니다.
+
 ### 사용하지 않는 조이스틱 발행자 끄기
 
 `/teleop_twist_joy_node`와 `/velocity_guard`가 함께 `/cmd_vel`을 발행하면 V1은 출발을 대기합니다. 조이스틱을 사용하지 않는 로봇에서는 Ubuntu 노트북의 저장소 루트에서 아래 명령으로 기본 bringup의 조이스틱 발행자를 끕니다. 로봇을 세워둔 상태에서 실행하세요.

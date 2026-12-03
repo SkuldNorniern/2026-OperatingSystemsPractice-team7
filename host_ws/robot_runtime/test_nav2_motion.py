@@ -1,11 +1,12 @@
 """Verify that an in-flight Nav2 goal cannot overlap the next V1 action."""
 from concurrent.futures import Future
+import math
 import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 
-from nav2_motion import Nav2GoalError, Nav2Motion
+from nav2_motion import Nav2GoalError, Nav2Motion, RustBaseMotion
 
 
 class GoalHandle:
@@ -79,3 +80,12 @@ class MotionTests(unittest.TestCase):
         self.nav.requests[-1][1].set_result(SimpleNamespace(accepted=False))
         with self.assertRaisesRegex(Nav2GoalError, 'rejected'):
             self.motion._request('waypoint', self.nav, 'go', 30)
+
+    def test_rust_scan_sends_a_quarter_turn_at_the_current_position(self):
+        motion = RustBaseMotion.__new__(RustBaseMotion)
+        motion._request = Mock(return_value=False)
+        motion.pose_goal = Mock()
+        motion.navigation = self.nav
+        self.assertFalse(motion.turn(math.tau, 'scan', (2., 3., .25)))
+        motion.pose_goal.assert_called_once_with((2., 3.), .25 + math.pi / 2)
+        motion._request.assert_called_once_with(('spin', 'scan'), self.nav, motion.pose_goal.return_value, 65)

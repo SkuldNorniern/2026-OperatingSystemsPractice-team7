@@ -5,7 +5,7 @@ import cv2,numpy as np
 from control import CommandGate,transform_matrix
 from depth_input import DepthFrames, select_depth_topic
 from interior_nav import EXPLORER_ACTION, InteriorNav
-from nav2_motion import Nav2GoalError, Nav2Motion
+from nav2_motion import Nav2GoalError, Nav2Motion, RustBaseMotion
 from visualization import MARKER_TOPIC
 
 MARKER_SLOW_PERCENT = 80.0
@@ -41,7 +41,8 @@ class ROSAdapter:
         self.rclpy=rclpy;self.mission=mission;self.node=Node('team7_robot_mission')
         self.tf=Buffer();self.listener=TransformListener(self.tf,self.node)
         if getattr(self.args,'nav2',False):
-            self.motion=Nav2Motion(self.node,self.args.map_frame)
+            motion_type = RustBaseMotion if self.args.rust_navigation else Nav2Motion
+            self.motion = motion_type(self.node, self.args.map_frame)
             if mission is not None and self.args.interior_explorer:
                 self.interior = InteriorNav(self.node, self.motion, self.ready, self.args.interior_xy_tree)
         self.Twist=Twist;self.TwistStamped=TwistStamped
@@ -293,7 +294,7 @@ class ROSAdapter:
                     elif not guards:
                         self.error('nav2', 'No velocity_guard publisher on /cmd_vel')
                     elif not self.nav2_ready:
-                        self.error('nav2', 'Waiting for /navigate_to_pose and /spin action servers')
+                        self.error('nav2', self.motion.waiting_for)
                     else:
                         self.errors.pop('nav2',None)
                 else:
@@ -400,6 +401,10 @@ class ROSAdapter:
         if not self.ready():
             return False
         try:
+            if isinstance(self.motion, RustBaseMotion):
+                reached = self.motion.turn(angle, purpose, self.latest_pose)
+                # A completed intermediate heading is not the end of the full sweep.
+                return reached and (purpose != 'scan' or angle <= self.motion.yaw_tolerance)
             return self.motion.turn(angle, purpose)
         except Nav2GoalError as error:
             if purpose == 'scan':

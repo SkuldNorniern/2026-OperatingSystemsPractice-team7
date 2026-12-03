@@ -24,6 +24,7 @@ def parser():
     ap.add_argument('--optical-frame',default='')
     ap.add_argument('--map-frame',default='map');ap.add_argument('--base-frame',default='base_link')
     ap.add_argument('--nav2',action='store_true',help='Use the existing Nav2 actions for navigation and rotation')
+    ap.add_argument('--rust-navigation', action='store_true', help=argparse.SUPPRESS)
     ap.add_argument('--marker-slowdown', action='store_true', help=argparse.SUPPRESS)
     ap.add_argument('--interior-explorer', type=Path, help=argparse.SUPPRESS)
     ap.add_argument('--interior-params', type=Path, help=argparse.SUPPRESS)
@@ -61,7 +62,7 @@ def wait_for_inputs(adapter, args, mission=None):
         if not blockers:
             inputs = ['scan', 'odom', 'camera', 'camera_info', 'map', 'TF']
             if args.nav2:
-                inputs += ['Nav2', 'velocity_guard']
+                inputs += ['Rust navigator' if args.rust_navigation else 'Nav2', 'velocity_guard']
             print(json.dumps({'ready': True, 'motion_enabled': mission is not None,
                               'inputs': inputs, 'version': args.version}), flush=True)
             return True

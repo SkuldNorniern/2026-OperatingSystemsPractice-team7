@@ -5,7 +5,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 import cv2,numpy as np
 from interior_nav import EXPLORER_ACTION
-from nav2_motion import Nav2GoalError
+from nav2_motion import Nav2GoalError, RustBaseMotion
 from ros_transport import ROSAdapter
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'sim/gazebo/native_sim'))
 from mission import Grid, Mission
@@ -124,6 +124,18 @@ class InputTests(unittest.TestCase):
         m.advance_scan(1., 6.)
         m.advance_scan(1.5, 8.)
         self.assertEqual(m.event.call_args.args, ('scan_finished',))
+
+    def test_rust_scan_continues_after_an_intermediate_heading(self):
+        a = self.adapter()
+        a.ready = lambda: True
+        a.motion = Mock(spec=RustBaseMotion)
+        a.motion.yaw_tolerance = RustBaseMotion.yaw_tolerance
+        a.motion.turn.return_value = True
+        a.latest_pose = (1., 2., 0.)
+        self.assertFalse(a.turn(4., 'scan'))
+        a.motion.turn.assert_called_with(4., 'scan', a.latest_pose)
+        self.assertTrue(a.turn(.08, 'scan'))
+        self.assertTrue(a.turn(-1., 'face_marker'))
 
     def test_interior_explorer_uses_v1_camera_and_nav2_gate(self):
         adapter = self.adapter()

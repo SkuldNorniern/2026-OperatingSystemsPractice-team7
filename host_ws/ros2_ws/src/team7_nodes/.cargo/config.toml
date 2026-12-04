@@ -1,3 +1,9 @@
 [env]
 # r2r only makes bindings for these, add new msg pkg here
 IDL_PACKAGE_FILTER = "irobot_create_msgs;rosgraph_msgs;std_msgs;geometry_msgs;nav_msgs;sensor_msgs;visualization_msgs;tf2_msgs;action_msgs;unique_identifier_msgs;builtin_interfaces;rcl_interfaces;geographic_msgs;nav2_msgs;aruco_opencv_msgs"
+
+# Host nodes use AVX2 + FMA (x86-64-v3: any x86 laptop from about 2015 on). On the team laptop (Ryzen 5 PRO
+# 4650U) the ArUco detector ran 12 % faster with identical markers (2026-12-04, 200 recorded frames).
+# x86_64 only: the Raspberry Pi (aarch64) build is unchanged.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "target-cpu=x86-64-v3"]

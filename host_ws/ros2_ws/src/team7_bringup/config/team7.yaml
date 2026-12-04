@@ -102,6 +102,9 @@ explorer:
                               # Calibrated on 3 live bags 2026-12-03 (527 decodes stayed inside the limit). 0 = off
     camera_min_depth: 0.25    # m along the camera axis: closer wall is not readable (nearest decode 0.24 m; the marker
                               # leaves the image vertically). 0 = off
+    camera_max_turn_rate: 0.3 # rad/s, = marker_mapper max_turn_rate: frames turning faster are dropped, so no wall counts as
+                              # seen then, and a reached view holds (<= 1.5 s) for one slower frame. Sim 1.3 rad/s, 20 seeds:
+                              # 18/20 confirmed (17/20 without the turn limit; 11/20 with it but without the hold)
     view_standoff: 0.6        # m from the wall when looking at it; must be inside camera_range
     view_standoff_ratio: 0.75 # standoff = 0.75 x the camera range once camera_info is in (250 px: 0.6 m, 500 px: 1.2 m)
     view_max_cells: 40        # wall piece per view (cells): 1.6 m at 0.04 m cells (was 32 at 0.05)

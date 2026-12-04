@@ -685,7 +685,7 @@ impl Tracker {
             out.push(format!("wall {wall}/{need_wall}"));
         }
         if !self.share_ok(id) {
-            out.push(if p.strict_ids.contains(&id) && p.min_cluster_share <= 0.0 {
+            out.push(if p.strict_ids.contains(&id) && (p.cluster_radius <= 0.0 || p.min_cluster_share <= 0.0) {
                 "strict id".to_owned()
             } else {
                 format!("cluster share {:.2}/{:.2}", self.cluster_share(id), p.min_cluster_share)

@@ -85,9 +85,14 @@ pub fn detect(
     mk: &Marker,
     cam: &CameraParams,
     vp: &VisionParams,
+    turn_rate: f64,
     rng: &mut Rng,
 ) -> Option<(MarkerView, Observation)> {
     let v = view_marker_px(world, truth, mk, cam, cam.detect_min_side_px).ok()?;
+    // motion blur while turning: the smear must stay under a fraction of one module (7 per side)
+    if cam.exposure > 0.0 && turn_rate.abs() * cam.exposure * cam.fx > cam.max_blur_modules * v.side_px / 7.0 {
+        return None;
+    }
     let p = if v.side_px >= cam.min_side_px {
         vp.p_detect
     } else {
@@ -123,7 +128,7 @@ mod tests {
         let truth = Pose2::new(4.0, 2.0, 0.0);
         // estimate 0.5 m off in y and turned by 0.1 rad: the observation carries the estimate's error
         let est = Pose2::new(4.0, 2.5, 0.1);
-        let (v, o) = detect(&w, truth, est, &w.markers[0], &cam, &vp, &mut Rng::new(1)).unwrap();
+        let (v, o) = detect(&w, truth, est, &w.markers[0], &cam, &vp, 0.0, &mut Rng::new(1)).unwrap();
         assert!((v.range - 1.9).abs() < 1e-9);
         assert!((o.camera.0 - (4.0 + 0.1 * 0.1f64.cos())).abs() < 1e-9 && (o.camera.1 - (2.5 + 0.1 * 0.1f64.sin())).abs() < 1e-9);
         assert!((o.bearing.1.atan2(o.bearing.0) - 0.1).abs() < 1e-9 && o.bearing.2.abs() < 1e-9);
@@ -133,7 +138,7 @@ mod tests {
         let far = Pose2::new(2.0, 2.0, 0.0);
         let vp = VisionParams { bearing_sigma: 0.0, pnp_sigma: 0.0, ..Default::default() };
         let mut rng = Rng::new(3);
-        let n = (0..1000).filter(|_| detect(&w, far, far, &w.markers[0], &cam, &vp, &mut rng).is_some()).count();
+        let n = (0..1000).filter(|_| detect(&w, far, far, &w.markers[0], &cam, &vp, 0.0, &mut rng).is_some()).count();
         assert!((300..800).contains(&n), "{n}");
     }
 
@@ -147,7 +152,7 @@ mod tests {
             let robot = Pose2::new(at.0, at.1, (-d.normal.1).atan2(-d.normal.0));
             let r = view_marker_px(&w, robot, d, &cam, cam.detect_min_side_px);
             assert!(r.is_ok(), "decoy {}: {r:?}", d.id);
-            assert!(detect(&w, robot, robot, d, &cam, &vp, &mut Rng::new(1)).is_some());
+            assert!(detect(&w, robot, robot, d, &cam, &vp, 0.0, &mut Rng::new(1)).is_some());
         }
     }
 }

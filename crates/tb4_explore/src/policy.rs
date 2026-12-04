@@ -9,12 +9,6 @@ use crate::{Coverage, CoverageParams, ExploreParams, Frontier, View, find_fronti
 
 /// a lookahead pick still counts when a frontier this close to it is open when its goal succeeds (m)
 const CHAIN_RADIUS: f64 = 1.0;
-/// m: view targets this close count as the same wall patch
-const VIEW_SAME: f64 = 0.6;
-/// s after a reached view before a view of the same patch can be sent again
-const VIEW_RETRY_AFTER: f64 = 60.0;
-/// reached views of one patch after which it is not tried again
-const VIEW_MAX_VISITS: u32 = 2;
 
 #[derive(Debug, Clone)]
 pub struct ExplorerParams {
@@ -290,10 +284,8 @@ pub struct ActiveGoal {
 pub struct ExplorerPolicy {
     p: ExplorerParams,
     coverage: Coverage,
-    /// targets of view goals reached: (target, time of the last visit, visits). A view near one waits
-    /// VIEW_RETRY_AFTER after a visit and is dropped for good after VIEW_MAX_VISITS (its wall stays unseen:
-    /// the camera cannot read it from there)
-    visited_views: Vec<((f64, f64), f64, u32)>,
+    /// targets of view goals reached: a view of the same patch is not sent again
+    visited_views: Vec<(f64, f64)>,
     /// wall cells sent on a patrol goal, with the time their cooldown ends
     patrolled: Vec<((f64, f64), f64)>,
     /// goals that were reached (for the revisit penalty)
@@ -656,14 +648,13 @@ impl ExplorerPolicy {
             }
             // only a reached view counts: one cancelled as "wall seen" only lost its view in the list (the wall
             // re-split as coverage grew), and counting it hid that wall for the rest of the run (sim seed 7: a
-            // marker never seen, 237 s with no goal)
+            // marker never seen, 237 s with no goal). 30 sim seeds against counting every finished view: no
+            // goal 174 -> 104 s (median), all-confirmed 23 -> 24 of 30, mean 387 -> 391 s (no clear change).
+            // Retrying reached views after 60 s was slower.
             if status == NavStatus::Succeeded
                 && let Some(t) = finished.as_ref().and_then(|a| a.view_target)
             {
-                match self.visited_views.iter_mut().find(|(v, _, _)| dist(*v, t) <= VIEW_SAME) {
-                    Some(e) => *e = (t, now, e.2 + 1),
-                    None => self.visited_views.push((t, now, 1)),
-                }
+                self.visited_views.push(t);
             }
             if let Some((key, slot)) = finished.and_then(|a| a.approach) {
                 self.approach_result(key, slot, status, cancel_ok, now, out);
@@ -825,11 +816,7 @@ impl ExplorerPolicy {
                 .coverage
                 .views(m, (robot.x, robot.y), cp)
                 .into_iter()
-                .filter(|v| {
-                    self.visited_views.iter().all(|&(t, at, n)| {
-                        dist(t, v.target) > VIEW_SAME || (n < VIEW_MAX_VISITS && now - at >= VIEW_RETRY_AFTER)
-                    })
-                })
+                .filter(|v| self.visited_views.iter().all(|t| dist(*t, v.target) > 0.6))
                 .filter(|v| v.distance >= p.view_min_distance || v.cells >= p.view_min_cells)
                 .filter(|v| blacklist.iter().all(|b| dist(*b, (v.x, v.y)) > p.explore.blacklist_radius))
                 // abort zones are for frontiers past glass / gaps; camera views stand inside the room

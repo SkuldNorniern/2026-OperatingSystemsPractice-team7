@@ -99,6 +99,12 @@ pub struct CameraParams {
     pub min_side_px: f64,
     /// smallest apparent side (px) the detector still finds, with a lower probability
     pub detect_min_side_px: f64,
+    /// s exposure: turning at w rad/s smears the image by w * exposure * fx px, and a marker smeared by more than
+    /// `max_blur_modules` of one module (side / 7) does not decode. Same rule as the explorer's coverage
+    /// (`CoverageParams::exposure`); 0 = no blur. 10 ms is an estimate, the field runs never turned fast enough
+    /// to measure it (real decode rate stayed ~95 % up to 0.7 rad/s)
+    pub exposure: f64,
+    pub max_blur_modules: f64,
 }
 
 impl Default for CameraParams {
@@ -113,6 +119,8 @@ impl Default for CameraParams {
             max_incidence: 75f64.to_radians(),
             min_side_px: 12.0,
             detect_min_side_px: 8.0,
+            exposure: 0.01,
+            max_blur_modules: 0.5,
         }
     }
 }

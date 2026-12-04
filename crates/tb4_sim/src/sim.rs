@@ -85,7 +85,8 @@ pub struct SimConfig {
 
 /// explorer section of team7.yaml (working tree values of 2026-11-19)
 pub fn team7_explorer_params() -> ExplorerParams {
-    let cov = CoverageParams { half_fov: 0.52, range: 1.5, max_incidence: 1.3, standoff: 1.0, max_cluster_cells: 32, ..Default::default() };
+    // exposure as the sim camera (CameraParams::exposure): the coverage counts what blur still lets it read
+    let cov = CoverageParams { half_fov: 0.52, range: 1.5, max_incidence: 1.3, standoff: 1.0, max_cluster_cells: 32, exposure: 0.01, ..Default::default() };
     ExplorerParams {
         abort_single_duration: 20.0,
         view_min_distance: 0.5,
@@ -163,7 +164,9 @@ impl SimConfig {
             odom: OdomParams::default(),
             slam: SlamParams { resolution: 0.05, min_travel_dist: 0.1, min_travel_yaw: 0.1, max_range: 8.0, loop_prefer_oldest: false,
                 // inline: sim time runs ~10x wall time, a background redraw would land seconds of sim time late
-                background_redraw: false, ..SlamParams::default() },
+                background_redraw: false,
+                // as team7.yaml: loop matches odometry cannot explain are aliasing
+                loop_max_unexplained: 0.2, loop_unexplained_per_m: 0.02, ..SlamParams::default() },
             nav: NavParams::team7(),
             chain: ChainParams::default(),
             explorer: team7_explorer_params(),
@@ -211,6 +214,8 @@ impl SimConfig {
                 "prior_weight_ang" => self.slam.prior_weight_ang = x,
                 "prior_weight_lin" => self.slam.prior_weight_lin = x,
                 "search_ang" => self.slam.search_ang = x,
+                "loop_max_unexplained" => self.slam.loop_max_unexplained = x,
+                "loop_unexplained_per_m" => self.slam.loop_unexplained_per_m = x,
                 _ => return Err(format!("--set {kv}: unknown slam parameter")),
             }
             return Ok(());
@@ -231,7 +236,11 @@ impl SimConfig {
             "blacklist_radius" => e.explore.blacklist_radius = x,
             "camera_range" => e.coverage.iter_mut().for_each(|c| c.range = x),
             "view_standoff" => e.coverage.iter_mut().for_each(|c| c.standoff = x),
-            "camera_exposure" => e.coverage.iter_mut().for_each(|c| c.exposure = x),
+            // the camera's blur and the coverage's model of it move together
+            "camera_exposure" => {
+                e.coverage.iter_mut().for_each(|c| c.exposure = x);
+                self.camera.exposure = x;
+            }
             "view_detour" => e.view_detour = x,
             "preempt_distance" => e.preempt_distance = x,
             "switch_cooldown" => e.switch_cooldown = x,
@@ -652,7 +661,7 @@ impl Sim {
         let n = self.cfg.world.markers.len();
         let mut detected = Vec::new();
         for (i, mk) in self.cfg.world.markers.iter().chain(&self.cfg.world.decoys).enumerate() {
-            let Some((_, obs)) = detect(&self.cfg.world, truth, est, mk, &self.cfg.camera, &self.cfg.vision, &mut self.vision_rng)
+            let Some((_, obs)) = detect(&self.cfg.world, truth, est, mk, &self.cfg.camera, &self.cfg.vision, self.robot.w, &mut self.vision_rng)
             else {
                 continue;
             };

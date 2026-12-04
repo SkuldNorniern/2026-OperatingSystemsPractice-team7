@@ -303,6 +303,12 @@ pub struct TrackParams {
     /// report the bearing intersection (where the rays cross) as the marker position instead of the weighted
     /// median of the views; off by default until the offline residual test says it is better
     pub tri_position: bool,
+    /// m: an id is judged on its largest group of views within this distance of the group centre, not on all
+    /// of them. One id can be read at several places: barcode-like ids decode from labels anywhere (run
+    /// 20261203_202144: 1023 in 28 places, the real one 24 of 70 views), and id 7 was seen at two spots 0.5 m
+    /// apart (run 200023: bearings 25 deg apart from one camera spot). Fusing them all failed every rule.
+    /// 0 = all views.
+    pub cluster_radius: f64,
 }
 
 impl Default for TrackParams {
@@ -319,6 +325,7 @@ impl Default for TrackParams {
             ray_agree_m: 0.0,
             ray_resid_m: 0.0,
             tri_position: false,
+            cluster_radius: 0.0,
             strict_ids: Vec::new(),
             require_scale_all: false,
             max_spread: 0.08,
@@ -547,8 +554,19 @@ impl Tracker {
         }
     }
 
-    pub fn target(&self, id: i64) -> Option<Target> {
+    /// the views an id is judged on: its dominant group (see TrackParams::cluster_radius), or all of them
+    fn judged(&self, id: i64) -> Option<std::borrow::Cow<'_, [Estimate]>> {
         let v = self.estimates.get(&id)?;
+        Some(if self.params.cluster_radius > 0.0 {
+            std::borrow::Cow::Owned(dominant(v, self.params.cluster_radius))
+        } else {
+            std::borrow::Cow::Borrowed(v.as_slice())
+        })
+    }
+
+    pub fn target(&self, id: i64) -> Option<Target> {
+        let v = self.judged(id)?;
+        let v: &[Estimate] = &v;
         let f = fuse(v);
         // once confirmed, keep it unless views clearly fall apart (mission already counted it)
         let loose = if self.sticky.contains(&id) { 2.0 } else { 1.0 };
@@ -605,7 +623,8 @@ impl Tracker {
     /// Empty when confirmed or unknown. Shown with candidates so a real marker that never
     /// confirms can be told apart from a rejected decoy.
     pub fn pending(&self, id: i64) -> Vec<String> {
-        let Some(v) = self.estimates.get(&id) else { return Vec::new() };
+        let Some(v) = self.judged(id) else { return Vec::new() };
+        let v: &[Estimate] = &v;
         if self.target(id).is_some_and(|t| t.confirmed) {
             return Vec::new();
         }
@@ -763,6 +782,21 @@ pub fn triangulate_robust(v: &[Estimate], max_resid: f64) -> Option<Triangulated
         }
         keep.remove(worst);
     }
+}
+
+/// The largest group of views that lie within `r` m of their centre: seeded at the view with the most others
+/// within `r`, re-centred once on that group. Views of the same id from other places are left out.
+pub fn dominant(v: &[Estimate], r: f64) -> Vec<Estimate> {
+    if v.len() < 2 {
+        return v.to_vec();
+    }
+    let near = |c: (f64, f64)| v.iter().filter(move |e| (e.x - c.0).hypot(e.y - c.1) <= r);
+    let seed = v.iter().max_by_key(|s| near((s.x, s.y)).count()).unwrap();
+    let group: Vec<&Estimate> = near((seed.x, seed.y)).collect();
+    let n = group.len() as f64;
+    let c = (group.iter().map(|e| e.x).sum::<f64>() / n, group.iter().map(|e| e.y).sum::<f64>() / n);
+    let out: Vec<Estimate> = near(c).copied().collect();
+    if out.is_empty() { group.into_iter().copied().collect() } else { out }
 }
 
 pub fn triangulate(v: &[Estimate]) -> Option<Triangulated> {
@@ -1065,6 +1099,27 @@ mod tests {
             v.push(Estimate::point(3.0 + 0.8 * k as f64, 3.9, Source::PnpRange));
         }
         assert!(triangulate_robust(&v, 0.1).is_none(), "keeping only 5 of 8 views must not count as a fit");
+    }
+
+    #[test]
+    fn an_id_read_in_two_places_is_judged_on_the_larger_group() {
+        // 8 views of the real marker at (2, 0), 4 decodes of the same id 3 m away (run 202144: 1023 in 28 places)
+        let mut v: Vec<Estimate> = (0..8).map(|i| Estimate::point(2.0 + 0.02 * i as f64, 0.01 * i as f64, Source::Raycast)).collect();
+        v.extend((0..4).map(|i| Estimate::point(5.0, 0.05 * i as f64, Source::PnpRange)));
+        let d = dominant(&v, 0.5);
+        assert_eq!(d.len(), 8);
+        assert!(d.iter().all(|e| e.x < 3.0));
+        // off: everything is judged together, and the far decodes pull the fused spot away
+        let mut t = Tracker::new(TrackParams { min_views: 3, min_triangulation_spread: 0.0, ..Default::default() });
+        for e in &v {
+            t.add(1023, e);
+        }
+        let all = t.target(1023).unwrap();
+        t.params.cluster_radius = 0.5;
+        let one = t.target(1023).unwrap();
+        // the rules count the group's views only (the fuser's reweighting alone does not drop them from the counts)
+        assert_eq!((all.views, one.views), (12, 8));
+        assert_eq!(t.pending(1023).iter().filter(|r| r.starts_with("wall")).count(), 0, "{:?}", t.pending(1023));
     }
 
     #[test]

@@ -187,12 +187,12 @@ impl SimConfig {
 }
 
 /// names `SimConfig::set` accepts
-pub const SET_NAMES: [&str; 49] = [
+pub const SET_NAMES: [&str; 51] = [
     "closing_timeout",
     "min_triangulation_spread",
     "min_free_fraction",
     "require_scale_all",
-    "max_consistency", "scale_tolerance", "scale_min_samples",
+    "max_consistency", "scale_tolerance", "scale_min_samples", "min_cluster_share", "strict_min_views",
     "goal_timeout", "progress_timeout", "retry_delay", "blacklist_duration", "blacklist_max_duration", "turn_weight", "distance_weight",
     "size_weight", "min_goal_distance", "goal_standoff", "blacklist_radius", "camera_range", "view_standoff",
     "view_detour", "preempt_distance", "switch_cooldown", "min_unknown_area", "revisit_radius", "revisit_penalty", "approach_budget", "gain_weight", "gain_radius", "idle_fallback", "min_frontier_cells", "plan_with_scan", "look_around_turns", "camera_coverage", "vx_max", "wz_max",
@@ -289,6 +289,8 @@ impl SimConfig {
             "bearing_sigma_deg" => self.vision.bearing_sigma = x.to_radians(),
             "require_scale_all" => self.track.require_scale_all = x != 0.0,
             "max_consistency" => self.track.max_consistency = x,
+            "min_cluster_share" => self.track.min_cluster_share = x,
+            "strict_min_views" => self.track.strict_min_views = x as usize,
             "scale_tolerance" => self.track.scale_tolerance = x,
             "scale_min_samples" => self.track.scale_min_samples = x as usize,
             "min_triangulation_spread" => self.track.min_triangulation_spread = x,

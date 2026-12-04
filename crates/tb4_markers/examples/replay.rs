@@ -80,28 +80,16 @@ fn main() {
         println!("dbg id {} ang {:.1} pnp {:.2} hit {:?} flat {:?} wall {:?}", o.id, ang.to_degrees(), o.pnp_range * h,
             hit.map(|h| (h.range * 1000.0).round() / 1000.0), flat, wall);
     }
-    // TRACK=robot: the marker_mapper values from team7.yaml (the robot's config); default: TrackParams::default()
-    let tp = if std::env::var("TRACK").as_deref() == Ok("robot") {
-        TrackParams {
-            min_views: 5,
-            min_wall_views: 3,
-            min_wall_fraction: 0.25,
-            min_triangulation_spread: 0.2,
-            max_triangulation_gap: 0.3,
-            strict_ids: tb4_aruco::Dictionary::by_name("ARUCO_ORIGINAL").map(|d| d.barcode_ids(1)).unwrap_or_default(),
-            require_scale_all: true,
-            max_spread: 0.08,
-            max_consistency: 12.0,
-            pnp_only_spread: 0.35,
-            glass_max_resid: 0.0,
-            scale_tolerance: 0.4,
-            scale_min_samples: 2,
-            min_view_move: 0.05,
-            min_view_turn: 0.05,
-            ..TrackParams::default()
+    // TRACK=robot: marker_mapper's section of the repo's team7.yaml; TRACK=<file>: of that yaml (a run's saved
+    // config/team7.yaml); unset: TrackParams::default()
+    let tp = match std::env::var("TRACK").ok() {
+        Some(t) => {
+            let path = if t == "robot" { "host_ws/ros2_ws/src/team7_bringup/config/team7.yaml".to_owned() } else { t };
+            TrackParams::from_mapper_yaml(&std::fs::read_to_string(&path).expect("TRACK yaml"), |dict, flips| {
+                tb4_aruco::Dictionary::by_name(dict).map(|d| d.barcode_ids(flips)).unwrap_or_default()
+            })
         }
-    } else {
-        TrackParams::default()
+        None => TrackParams::default(),
     };
     // one-off overrides for testing: TP_<field>=value (floats; min_views/min_wall_views are usize)
     let mut tp = tp;
@@ -122,6 +110,8 @@ fn main() {
     if let Some(v) = env("pnp_only_max_consistency").and_then(|v| v.parse().ok()) { tp.pnp_only_max_consistency = v; }
     if let Some(v) = env("ray_agree_m").and_then(|v| v.parse().ok()) { tp.ray_agree_m = v; }
     if let Some(v) = env("cluster_radius").and_then(|v| v.parse().ok()) { tp.cluster_radius = v; }
+    if let Some(v) = env("min_cluster_share").and_then(|v| v.parse().ok()) { tp.min_cluster_share = v; }
+    if let Some(v) = env("strict_min_views").and_then(|v| v.parse().ok()) { tp.strict_min_views = v; }
     if let Some(v) = env("ray_resid_m").and_then(|v| v.parse().ok()) { tp.ray_resid_m = v; }
     if let Some(v) = env("tri_position").and_then(|v| v.parse::<i32>().ok()) { tp.tri_position = v != 0; }
     if let Some(v) = env("strict_ids").map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect::<Vec<i64>>()) { tp.strict_ids = v; }
@@ -131,7 +121,8 @@ fn main() {
     for (k, o) in obs.iter().enumerate() {
         *per_id.entry(o.id).or_default() += 1;
         tr.observe(Some(&grid), o, &lp);
-        if tr.target(o.id).is_some_and(|t| t.confirmed) {
+        if let Some(t) = tr.target(o.id).filter(|t| t.confirmed) && !first_confirm.contains_key(&o.id) {
+            println!("confirm id {} at obs {k}: ({:.2}, {:.2}) {} views, share {:.2} of {}", o.id, t.x, t.y, t.views, tr.cluster_share(o.id), tr.estimates(o.id).len());
             first_confirm.entry(o.id).or_insert(k);
         }
     }

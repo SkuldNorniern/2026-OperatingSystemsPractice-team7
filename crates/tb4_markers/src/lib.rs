@@ -309,6 +309,15 @@ pub struct TrackParams {
     /// apart (run 200023: bearings 25 deg apart from one camera spot). Fusing them all failed every rule.
     /// 0 = all views.
     pub cluster_radius: f64,
+    /// with cluster_radius: an id confirms only if its largest group holds at least this share of its views.
+    /// A real marker is read mostly in one place, a false decode all over (2026-12-03 runs: the real 1023
+    /// 24 of 70 views = 0.34; false 1023s 0.07-0.14; ids 7 and 8 0.78-1.0). It also lets strict ids confirm:
+    /// with it 0 they never do. 0 = off
+    pub min_cluster_share: f64,
+    /// views a strict (barcode-like) id needs in its group before the share check may confirm it; below
+    /// min_views it is min_views. A false 1023 read along a wall had 10 views at a 0.33 share before it
+    /// spread out (run 195150); the real one had 15 at 0.42 (run 202144)
+    pub strict_min_views: usize,
 }
 
 impl Default for TrackParams {
@@ -326,6 +335,8 @@ impl Default for TrackParams {
             ray_resid_m: 0.0,
             tri_position: false,
             cluster_radius: 0.0,
+            min_cluster_share: 0.0,
+            strict_min_views: 0,
             strict_ids: Vec::new(),
             require_scale_all: false,
             max_spread: 0.08,
@@ -554,6 +565,36 @@ impl Tracker {
         }
     }
 
+    /// share of id's views in the group it is judged on (1 without cluster_radius)
+    pub fn cluster_share(&self, id: i64) -> f64 {
+        let all = self.estimates.get(&id).map_or(0, |v| v.len());
+        match self.judged(id) {
+            Some(v) if all > 0 => v.len() as f64 / all as f64,
+            _ => 0.0,
+        }
+    }
+
+    /// share check on: every id needs min_cluster_share, and strict ids may confirm (they never do without it)
+    fn share_ok(&self, id: i64) -> bool {
+        let p = &self.params;
+        if p.cluster_radius > 0.0 && p.min_cluster_share > 0.0 {
+            self.cluster_share(id) >= p.min_cluster_share
+        } else {
+            !p.strict_ids.contains(&id)
+        }
+    }
+
+    fn min_views(&self, id: i64) -> usize {
+        let p = &self.params;
+        if p.strict_ids.contains(&id) { p.min_views.max(p.strict_min_views) } else { p.min_views }
+    }
+
+    /// strict ids are held to the camera-only and glass rules only when the share check guards them
+    fn strict_blocked(&self, id: i64) -> bool {
+        let p = &self.params;
+        p.strict_ids.contains(&id) && !(p.cluster_radius > 0.0 && p.min_cluster_share > 0.0)
+    }
+
     /// the views an id is judged on: its dominant group (see TrackParams::cluster_radius), or all of them
     fn judged(&self, id: i64) -> Option<std::borrow::Cow<'_, [Estimate]>> {
         let v = self.estimates.get(&id)?;
@@ -578,7 +619,7 @@ impl Tracker {
         let glass = raw.filter(|t| {
             p.glass_max_resid > 0.0
                 && p.pnp_only_spread > 0.0
-                && !p.strict_ids.contains(&id)
+                && !self.strict_blocked(id)
                 && t.spread >= p.pnp_only_spread
                 && (t.x - f.x).hypot(t.y - f.y) > p.max_triangulation_gap
                 && v.len() >= p.min_views
@@ -591,8 +632,9 @@ impl Tracker {
         let wall_ok = wall >= p.min_wall_views && wall as f64 >= p.min_wall_fraction * v.len() as f64
             && (!p.strict_ids.contains(&id) || self.scale(id).is_some())
             && (!p.require_scale_all || self.scale_consistent(id));
-        // camera-only: no wall support, but the bearings of many views cross wide apart (not for strict ids)
-        let cam_ok = p.pnp_only_spread > 0.0 && !p.strict_ids.contains(&id)
+        // camera-only: no wall support, but the bearings of many views cross wide apart (strict ids only under
+        // the cluster share check: the real 1023 of run 202144 stood on something the lidar does not see)
+        let cam_ok = p.pnp_only_spread > 0.0 && !self.strict_blocked(id)
             && tri.is_some_and(|t| t.spread >= p.pnp_only_spread);
         // confirmed: refine the position from the views whose bearing points at the fused spot
         let shown = if p.tri_position && tri.is_some() {
@@ -610,8 +652,10 @@ impl Tracker {
             y: shown.y,
             views: v.len(),
             spread: shown.sigma,
-            // barcode-like ids (strict) never confirm: a wall-learned size still let decoy 1023 through
-            confirmed: !p.strict_ids.contains(&id) && (self.sticky.contains(&id) || v.len() >= p.min_views
+            // barcode-like ids (strict) confirm only under the cluster share check: a wall-learned size alone
+            // let decoy 1023 through, but a real 1023 exists too (run 202144). Latched like every confirmation
+            // (a real 1023 among false decodes elsewhere ends near the share limit)
+            confirmed: self.sticky.contains(&id) || self.share_ok(id) && (v.len() >= self.min_views(id)
                 && (wall_ok || cam_ok)
                 && (p.min_triangulation_spread <= 0.0 || tri.is_some_and(|t| t.spread >= p.min_triangulation_spread))
                 && f.sigma <= loose * p.max_spread
@@ -634,11 +678,18 @@ impl Tracker {
         let wall = v.iter().filter(|e| e.source == Source::Raycast).count();
         let need_wall = p.min_wall_views.max((p.min_wall_fraction * n as f64).ceil() as usize);
         let mut out = Vec::new();
-        if n < p.min_views {
-            out.push(format!("views {n}/{}", p.min_views));
+        if n < self.min_views(id) {
+            out.push(format!("views {n}/{}", self.min_views(id)));
         }
         if wall < need_wall {
             out.push(format!("wall {wall}/{need_wall}"));
+        }
+        if !self.share_ok(id) {
+            out.push(if p.strict_ids.contains(&id) && p.min_cluster_share <= 0.0 {
+                "strict id".to_owned()
+            } else {
+                format!("cluster share {:.2}/{:.2}", self.cluster_share(id), p.min_cluster_share)
+            });
         }
         if p.strict_ids.contains(&id) && self.scale(id).is_none() {
             out.push("size unknown".to_owned());
@@ -959,6 +1010,73 @@ pub fn to_csv(targets: &[Target]) -> String {
     s
 }
 
+/// marker_mapper's `key: value` lines (scalars and [lists]) from a yaml's marker_mapper section
+pub fn mapper_section(yaml: &str) -> std::collections::BTreeMap<String, String> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut inside = false;
+    for l in yaml.lines() {
+        if !l.starts_with(' ') && !l.trim().is_empty() && !l.starts_with('#') {
+            inside = l.trim_end() == "marker_mapper:";
+            continue;
+        }
+        let t = l.split('#').next().unwrap_or("").trim();
+        if inside && let Some((k, v)) = t.split_once(':') && !v.trim().is_empty() {
+            out.insert(k.trim().to_owned(), v.trim().to_owned());
+        }
+    }
+    out
+}
+
+impl TrackParams {
+    /// TrackParams as marker_mapper.rs builds them from team7.yaml (same keys, same defaults), so offline
+    /// replays and the sim judge markers like the robot. `barcode_ids(dict, max_flips)`: the dictionary's
+    /// barcode-like ids, the strict ids when the yaml lists none
+    pub fn from_mapper_yaml(yaml: &str, barcode_ids: impl Fn(&str, u32) -> Vec<i64>) -> TrackParams {
+        let m = mapper_section(yaml);
+        let f = |k: &str, d: f64| m.get(k).and_then(|v| v.parse().ok()).unwrap_or(d);
+        let b = |k: &str, d: bool| m.get(k).map_or(d, |v| v == "true");
+        let listed: Vec<i64> = m
+            .get("strict_ids")
+            .map(|v| v.trim_matches(|c| c == '[' || c == ']').split(',').filter_map(|x| x.trim().parse().ok()).collect())
+            .unwrap_or_default();
+        let strict_ids = if listed.is_empty() {
+            barcode_ids(m.get("marker_dict").map_or("ARUCO_ORIGINAL", |s| s.trim_matches('"')), f("barcode_max_flips", 1.0) as u32)
+        } else {
+            listed
+        };
+        TrackParams {
+            min_views: f("min_views", 5.0) as usize,
+            min_wall_views: f("min_wall_views", 3.0) as usize,
+            min_wall_fraction: f("min_wall_fraction", 0.25),
+            min_triangulation_spread: f("min_triangulation_spread", 0.2),
+            max_triangulation_gap: f("max_triangulation_gap", 0.3),
+            strict_ids,
+            require_scale_all: b("require_scale_all", true),
+            max_spread: f("max_spread", 0.08),
+            max_consistency: f("max_consistency", 3.0),
+            max_history: f("max_history", 200.0) as usize,
+            scale_tolerance: f("scale_tolerance", 0.25),
+            scale_min_samples: f("scale_min_samples", 3.0) as usize,
+            min_view_move: f("min_view_move", 0.05),
+            min_view_turn: f("min_view_turn", 0.05),
+            bearing_sigma: f("bearing_sigma", 0.012),
+            wall_sigma: f("wall_sigma", 0.03),
+            pnp_sigma: f("pnp_sigma", 0.08),
+            edge_ratio_gate: f("edge_ratio_gate", 1.5),
+            edge_triangulation_gap: f("edge_triangulation_gap", 0.15),
+            pnp_only_spread: f("pnp_only_spread", 0.0),
+            pnp_only_max_consistency: f("pnp_only_max_consistency", 14.0),
+            glass_max_resid: f("glass_max_resid", 0.0),
+            ray_agree_m: f("ray_agree_m", 0.0),
+            ray_resid_m: f("ray_resid_m", 0.0),
+            tri_position: b("tri_position", false),
+            cluster_radius: f("cluster_radius", 0.0),
+            min_cluster_share: f("min_cluster_share", 0.0),
+            strict_min_views: f("strict_min_views", 0.0) as usize,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1189,6 +1307,87 @@ mod tests {
         views(&mut t, 7);
         assert!(!t.target(1023).unwrap().confirmed, "stripe id without a learned size");
         assert!(t.target(7).unwrap().confirmed, "same views, ordinary id");
+    }
+
+    #[test]
+    fn a_strict_id_read_mostly_in_one_place_confirms_under_the_share_check() {
+        // run 202144: a real 1023 on something the lidar does not see (camera-only views from many spots),
+        // while 1023 also decodes off labels elsewhere
+        let m = (2.0, -1.5);
+        let alt = |k: usize| 0.02 * if k % 2 == 0 { 1.0 } else { -1.0 };
+        let real = |t: &mut Tracker, n: usize| {
+            for k in 0..n {
+                let a = -0.6 + 1.2 * k as f64 / n as f64;
+                t.add(1023, &view_at((m.0 - 1.5 * a.cos(), m.1 - 1.5 * a.sin()), m, alt(k), Source::PnpRange));
+            }
+        };
+        let elsewhere = |t: &mut Tracker, places: usize| {
+            for i in 0..places {
+                let p = (8.0 + 1.5 * i as f64, 4.0 + (i % 3) as f64 * 2.0);
+                for k in 0..4 {
+                    t.add(1023, &view_at((p.0 - 1.0, p.1 - 0.3 * k as f64), p, 0.0, Source::PnpRange));
+                }
+            }
+        };
+        let p = TrackParams {
+            strict_ids: vec![1023],
+            pnp_only_spread: 0.35,
+            cluster_radius: 0.5,
+            min_cluster_share: 0.25,
+            strict_min_views: 15,
+            ..Default::default()
+        };
+        // 16 views at the marker, 12 decodes in 3 other places: share 0.57
+        let mut t = Tracker::new(p.clone());
+        elsewhere(&mut t, 3);
+        real(&mut t, 16);
+        assert!(t.cluster_share(1023) > 0.5);
+        assert!(t.target(1023).unwrap().confirmed, "{:?}", t.pending(1023));
+        // without the share check a strict id never confirms
+        let mut off = Tracker::new(TrackParams { min_cluster_share: 0.0, ..p.clone() });
+        elsewhere(&mut off, 3);
+        real(&mut off, 16);
+        assert!(!off.target(1023).unwrap().confirmed);
+        assert!(off.pending(1023).contains(&"strict id".to_owned()), "{:?}", off.pending(1023));
+        // decoded all over (16 of 76 views here): not a marker
+        let mut spread = Tracker::new(p.clone());
+        elsewhere(&mut spread, 15);
+        real(&mut spread, 16);
+        assert!(!spread.target(1023).unwrap().confirmed);
+        assert!(spread.pending(1023).iter().any(|r| r.starts_with("cluster share")), "{:?}", spread.pending(1023));
+        // too few views for a barcode-like id yet; an ordinary id confirms on the same views
+        let mut few = Tracker::new(p.clone());
+        real(&mut few, 10);
+        assert!(!few.target(1023).unwrap().confirmed);
+        assert!(few.pending(1023).contains(&"views 10/15".to_owned()), "{:?}", few.pending(1023));
+        let mut ordinary = Tracker::new(p);
+        for k in 0..10 {
+            let a = -0.6 + 1.2 * k as f64 / 10.0;
+            ordinary.add(7, &view_at((m.0 - 1.5 * a.cos(), m.1 - 1.5 * a.sin()), m, alt(k), Source::PnpRange));
+        }
+        assert!(ordinary.target(7).unwrap().confirmed, "{:?}", ordinary.pending(7));
+    }
+
+    #[test]
+    fn mapper_yaml_gives_the_node_params() {
+        let yaml = "slam:
+  ros__parameters:
+    min_views: 9
+marker_mapper:
+  ros__parameters:
+    min_views: 6   # c
+    strict_ids: []
+    cluster_radius: 0.5
+    min_cluster_share: 0.25
+    tri_position: true
+explorer:
+  ros__parameters:
+    max_spread: 9.0
+";
+        let p = TrackParams::from_mapper_yaml(yaml, |d, f| if d == "ARUCO_ORIGINAL" && f == 1 { vec![0, 1023] } else { vec![] });
+        assert_eq!((p.min_views, p.cluster_radius, p.min_cluster_share, p.tri_position), (6, 0.5, 0.25, true));
+        assert_eq!(p.strict_ids, vec![0, 1023]);
+        assert_eq!(p.max_spread, 0.08, "other sections ignored, node default kept");
     }
 
     #[test]

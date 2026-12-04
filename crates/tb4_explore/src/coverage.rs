@@ -62,6 +62,9 @@ pub struct CoverageParams {
     /// pixels wide: a wall cell only counts as seen while the smear stays under `max_blur_modules` of a module,
     /// so the readable depth is max_blur_modules * module / (w * exposure)
     pub exposure: f64,
+    /// rad/s: turning faster, no wall counts as seen; marker_mapper drops detections from frames taken while
+    /// the camera turned faster than its max_turn_rate (team7.yaml 0.3), so set them equal. 0 = off
+    pub max_turn_rate: f64,
     /// marker side in modules, border included (5x5 ArUco + border: 7)
     pub marker_modules: f64,
     pub max_blur_modules: f64,
@@ -95,6 +98,7 @@ impl Default for CoverageParams {
             marker_half_width: 0.05,
             min_view_depth: 0.0,
             exposure: 0.0,
+            max_turn_rate: 0.0,
             marker_modules: 7.0,
             max_blur_modules: 0.5,
             #[cfg(test)]
@@ -203,6 +207,9 @@ impl Coverage {
     /// readable depth (m) while turning at `turn_rate` rad/s, see `CoverageParams::exposure`
     pub fn blur_depth(turn_rate: f64, p: &CoverageParams) -> f64 {
         let w = turn_rate.abs();
+        if p.max_turn_rate > 0.0 && w > p.max_turn_rate {
+            return 0.0;
+        }
         if p.exposure <= 0.0 || w <= 0.0 || p.marker_half_width <= 0.0 {
             return f64::INFINITY;
         }
@@ -617,6 +624,14 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_turn_faster_than_the_mapper_keeps_reads_nothing() {
+        let p = CoverageParams { max_turn_rate: 0.3, marker_half_width: 0.05, ..Default::default() };
+        assert_eq!(Coverage::blur_depth(0.31, &p), 0.0);
+        assert_eq!(Coverage::blur_depth(-0.5, &p), 0.0);
+        assert!(Coverage::blur_depth(0.29, &p).is_infinite());
     }
 
     #[test]

@@ -48,6 +48,12 @@ marker_mapper:
     cluster_radius: 0.5       # m: an id is judged on its largest group of views. Replays of 4 runs 2026-12-03: the real 1023
                               # at the start is 24 of 70 views (the rest decodes in 27 other places); no new confirmations.
                               # 0 = all views fused (old)
+    min_cluster_share: 0.25   # an id confirms only if its largest group holds this share of its views; barcode-like ids
+                              # (strict, e.g. 1023) may then confirm. 2026-12-03 bags hold a real 1023 (share 0.34,
+                              # on something the lidar does not see) and false 1023s (0.07-0.14); ids 7, 8: 0.78-1.0
+    strict_min_views: 15      # views a barcode-like id needs: a false 1023 reached 10 views at a 0.33 share before it
+                              # spread along the wall (run 195150); the real one 15 at 0.42. Replays of 5 runs: only
+                              # change is the real 1023 confirmed (run 202144)
     pnp_only_spread: 0.35
     glass_max_resid: 0.0      # off: no real marker is on glass, so a marker the lidar sees through can only be a false one
     max_turn_rate: 0.3        # rad/s, detections from frames taken while the camera turned faster are skipped

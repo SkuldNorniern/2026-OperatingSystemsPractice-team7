@@ -116,6 +116,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             tri_position: p.bool("tri_position", false),
             // m: judge an id on its largest group of views, not on every place it was read; 0 = all views
             cluster_radius: p.f64("cluster_radius", 0.0),
+            // share of an id's views its largest group must hold; also lets barcode-like ids confirm. 0 = off
+            min_cluster_share: p.f64("min_cluster_share", 0.0),
+            // views a barcode-like id needs before the share check may confirm it
+            strict_min_views: p.i64("strict_min_views", 0) as usize,
         };
         let out_dir = team7_nodes::expand_home(&p.string("output_dir", "~/team7_run"));
         let state = State {

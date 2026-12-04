@@ -263,21 +263,26 @@ impl Coverage {
         let mut out = Vec::with_capacity((w * h) as usize);
         for y in 0..h {
             for x in 0..w {
-                let c = Cell { x, y };
-                let v = g.get(c);
-                out.push(if v < 0 {
-                    -1
-                } else if self.res <= 0.0 {
-                    100
-                } else {
-                    let (px, py) = g.cell_to_world(c);
-                    let k = self.key(px, py);
-                    let seen = if v >= occupied_threshold { self.seen.contains(&k) } else { self.floor.contains(&k) };
-                    if seen { 0 } else { 100 }
-                });
+                out.push(self.fog_at(g, Cell { x, y }, occupied_threshold));
             }
         }
         out
+    }
+
+    /// `fog` at one cell: for callers that only need a few cells (the node's lattice of unseen-floor dots
+    /// computed the whole map's fog, 490k cells, every decision tick for ~3000 of them)
+    pub fn fog_at(&self, g: &Grid, c: Cell, occupied_threshold: i8) -> i8 {
+        let v = g.get(c);
+        if v < 0 {
+            return -1;
+        }
+        if self.res <= 0.0 {
+            return 100;
+        }
+        let (px, py) = g.cell_to_world(c);
+        let k = self.key(px, py);
+        let seen = if v >= occupied_threshold { self.seen.contains(&k) } else { self.floor.contains(&k) };
+        if seen { 0 } else { 100 }
     }
 
     /// wall cells of `g` (occupied, next to free space), as (seen, not seen) by the camera, world xy

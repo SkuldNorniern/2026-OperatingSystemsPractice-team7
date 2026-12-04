@@ -1,8 +1,34 @@
-use std::collections::HashMap;
+use std::collections::HashMap as StdHashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 
 use tb4_core::Pose2;
 
 use crate::se2::wrap;
+
+/// Fixed FxHash-style hasher: the default hasher's random seed made `acc.values()` come out in a different
+/// order every process, so ICP sums ran in a different order and the same input gave different poses (the sim
+/// was not repeatable: seed 3 confirmed at 285, 328 and 401 s). Also cheaper than SipHash.
+#[derive(Default, Clone, Copy)]
+struct FixedHasher(u64);
+
+impl Hasher for FixedHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(b as u64);
+        }
+    }
+    fn write_u64(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+    fn write_i32(&mut self, v: i32) {
+        self.write_u64(v as u32 as u64);
+    }
+}
+
+type HashMap<K, V> = StdHashMap<K, V, BuildHasherDefault<FixedHasher>>;
 
 /// points with normals, hashed for nearest neighbour. built from raw keyframe scans so it keeps
 /// sub-cell detail the occupancy grid throws away
@@ -16,7 +42,7 @@ impl PointMap {
     /// `voxel`: one point kept per voxel (averaged). normals from neighbours within `normal_r`,
     /// only where the neighbourhood is line-like: minor / major eigenvalue <= `max_flatness`
     pub fn new(points: impl Iterator<Item = (f64, f64)>, voxel: f64, normal_r: f64, max_flatness: f64) -> Self {
-        let mut acc: HashMap<(i32, i32), (f64, f64, u32)> = HashMap::new();
+        let mut acc: HashMap<(i32, i32), (f64, f64, u32)> = HashMap::default();
         for (x, y) in points {
             let e = acc.entry(((x / voxel).floor() as i32, (y / voxel).floor() as i32)).or_insert((0.0, 0.0, 0));
             e.0 += x;
@@ -26,7 +52,7 @@ impl PointMap {
         let centers: Vec<(f64, f64)> = acc.values().map(|&(x, y, n)| (x / n as f64, y / n as f64)).collect();
         let cell = normal_r;
         let key = |x: f64, y: f64| ((x / cell).floor() as i32, (y / cell).floor() as i32);
-        let mut grid: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
+        let mut grid: HashMap<(i32, i32), Vec<u32>> = HashMap::default();
         for (i, &(x, y)) in centers.iter().enumerate() {
             grid.entry(key(x, y)).or_default().push(i as u32);
         }
@@ -64,7 +90,7 @@ impl PointMap {
             let ang = 0.5 * (2.0 * cxy).atan2(cxx - cyy);
             pts.push((x, y, -ang.sin(), ang.cos()));
         }
-        let mut index: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
+        let mut index: HashMap<(i32, i32), Vec<u32>> = HashMap::default();
         for (i, p) in pts.iter().enumerate() {
             index.entry(key(p.0, p.1)).or_default().push(i as u32);
         }

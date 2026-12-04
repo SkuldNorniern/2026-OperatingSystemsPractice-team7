@@ -65,6 +65,10 @@ pub struct SlamParams {
     pub loop_sigma_lin: f64,
     pub loop_sigma_ang: f64,
     pub loop_max_chi2: f64,
+    /// m: a loop match may move the robot by its rotation correction x the path since the anchor plus this
+    /// plus `loop_unexplained_per_m` x path; more is not odometry drift but an aliased match. 0 = off
+    pub loop_max_unexplained: f64,
+    pub loop_unexplained_per_m: f64,
     pub opt_iterations: usize,
     /// after a loop closure the map is redrawn only if a keyframe moved more than this (m) or
     /// turned more than redraw_min_turn (rad) from the pose it is drawn at
@@ -123,6 +127,8 @@ impl Default for SlamParams {
             loop_sigma_lin: 0.05,
             loop_sigma_ang: 0.02,
             loop_max_chi2: 30.0,
+            loop_max_unexplained: 0.0,
+            loop_unexplained_per_m: 0.02,
             opt_iterations: 15,
             redraw_min_shift: 0.05,
             redraw_min_turn: 0.015,
@@ -144,6 +150,8 @@ pub struct SlamStats {
     pub keyframes: usize,
     pub loop_closures: u64,
     pub loop_rejections: u64,
+    /// loop matches dropped because odometry drift cannot explain them (`loop_max_unexplained`)
+    pub loop_implausible: u64,
     pub last_score: f64,
     pub last_match_ms: f64,
     /// icp refinement incl. rebuilding its point map, 0 when skipped
@@ -552,6 +560,22 @@ impl Slam {
             self.pending = None;
             return;
         };
+        // drift check: odometry since the anchor must be able to explain the correction. A heading error carried
+        // along the path explains up to |rotation| x path of it; the rest must stay under
+        // loop_max_unexplained + loop_unexplained_per_m x path. Repeating geometry (chair legs, box rows) gave
+        // sim loops of 0.5 m pure translation after 3 m of travel (1.3 rad/s, seeds 7, 9, 14: 0.46 m pose error
+        // for 100-200 s); the real bags' largest matches have at most 0.20 m unexplained (0.91 m with 0.09 rad
+        // over 8.5 m, 0.85 m with 0.29 rad over 2.8 m)
+        if p.loop_max_unexplained > 0.0 {
+            let path: f64 = self.kfs[anchor..=c].windows(2).map(|w| w[0].pose.distance_to(w[1].pose.x, w[1].pose.y)).sum();
+            let lin = m.pose.distance_to(cur.x, cur.y);
+            let rot = wrap(m.pose.yaw - cur.yaw).abs();
+            if lin - rot * path > p.loop_max_unexplained + p.loop_unexplained_per_m * path {
+                self.stats.loop_implausible += 1;
+                self.pending = None;
+                return;
+            }
+        }
         let cand = LoopCand {
             kf: c,
             anchor,

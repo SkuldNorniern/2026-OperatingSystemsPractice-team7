@@ -70,6 +70,9 @@ pub struct SlamParams {
     /// turned more than redraw_min_turn (rad) from the pose it is drawn at
     pub redraw_min_shift: f64,
     pub redraw_min_turn: f64,
+    /// redraw the map after a loop closure on a background thread: tracking goes on against the old map in
+    /// the old frame meanwhile, and the corrected poses and new map take effect together when it is done
+    pub background_redraw: bool,
     /// point-to-line icp after grid match, against raw keyframe points
     pub icp: bool,
     pub icp_voxel: f64,
@@ -123,6 +126,7 @@ impl Default for SlamParams {
             opt_iterations: 15,
             redraw_min_shift: 0.05,
             redraw_min_turn: 0.015,
+            background_redraw: true,
             icp: true,
             icp_voxel: 0.025,
             icp_normal_radius: 0.12,
@@ -197,6 +201,16 @@ pub struct Slam {
     points: Option<((Vec<usize>, u64), PointMap)>,
     /// last grid handed out by `published_map`, the hysteresis state
     published: Option<Grid>,
+    redraw: Option<Redraw>,
+}
+
+/// a map being redrawn after a loop closure, for the optimized poses of the first `poses.len()` keyframes
+struct Redraw {
+    handle: std::thread::JoinHandle<LogOddsMap>,
+    poses: Vec<Pose2>,
+    /// scans the last of those keyframes had when the redraw started; later ones are added on top
+    last_scans: usize,
+    started: Instant,
 }
 
 fn ms(t: Instant) -> f64 {
@@ -232,6 +246,7 @@ impl Slam {
             update_ms_sum: 0.0,
             points: None,
             published: None,
+            redraw: None,
         }
     }
 
@@ -261,6 +276,7 @@ impl Slam {
 
     /// Grid for publishing: like `occupancy`, with occupied-cell hysteresis against the previous call.
     pub fn published_map(&mut self) -> Grid {
+        self.finish_redraw(false);
         let p = &self.p;
         let g = self.map.to_grid_hysteresis(
             p.publish_occupied_on,
@@ -280,6 +296,7 @@ impl Slam {
 
     pub fn update(&mut self, odom: Pose2, points: &[(f64, f64)]) -> Option<Pose2> {
         let t0 = Instant::now();
+        self.finish_redraw(false);
         self.stats.last_icp_ms = 0.0;
         self.stats.last_loop_search_ms = 0.0;
         let pose = match self.last_odom {
@@ -448,7 +465,7 @@ impl Slam {
     fn try_loop_closure(&mut self) {
         let p = &self.p;
         let c = self.kfs.len() - 1;
-        if c < p.loop_min_gap || self.last_loop_kf.is_some_and(|l| c < l + p.loop_cooldown) {
+        if self.redraw.is_some() || c < p.loop_min_gap || self.last_loop_kf.is_some_and(|l| c < l + p.loop_cooldown) {
             return;
         }
         let cur = self.kfs[c].pose;
@@ -583,14 +600,36 @@ impl Slam {
         // redraw only when some keyframe is now further than the tolerance from where the map has it:
         // redrawing for sub-cell moves shifts walls by a cell here and there on every loop
         let (mut moved, mut turned) = (0.0f64, 0.0f64);
-        for (k, &np) in self.kfs.iter_mut().zip(&poses) {
+        for (k, &np) in self.kfs.iter().zip(&poses) {
             moved = moved.max(k.drawn.distance_to(np.x, np.y));
             turned = turned.max(wrap(k.drawn.yaw - np.yaw).abs());
+        }
+        let redraw = moved > self.p.redraw_min_shift || turned > self.p.redraw_min_turn;
+        self.stats.loop_closures += 1;
+        self.stats.last_loop_correction = correction;
+        self.last_loop_kf = Some(self.kfs.len() - 1);
+        if redraw && self.p.background_redraw {
+            let jobs: Vec<(Pose2, Vec<(f32, f32)>)> = self
+                .kfs
+                .iter()
+                .zip(&poses)
+                .flat_map(|(k, &np)| k.scans.iter().map(move |s| (compose(np, s.rel), s.points.clone())))
+                .collect();
+            let p = self.p.clone();
+            let handle = std::thread::spawn(move || {
+                let refs: Vec<(Pose2, &[(f32, f32)])> = jobs.iter().map(|(t, v)| (*t, v.as_slice())).collect();
+                build_map(&p, &refs)
+            });
+            let last_scans = self.kfs.last().expect("keyframes exist").scans.len();
+            self.redraw = Some(Redraw { handle, poses, last_scans, started: Instant::now() });
+            return;
+        }
+        for (k, &np) in self.kfs.iter_mut().zip(&poses) {
             k.pose = np;
         }
         let last = self.kfs.last().expect("keyframes exist");
         self.pose = compose(last.pose, last.scans.last().expect("keyframe has a scan").rel);
-        if moved > self.p.redraw_min_shift || turned > self.p.redraw_min_turn {
+        if redraw {
             let t = Instant::now();
             self.rebuild_map();
             for k in &mut self.kfs {
@@ -599,44 +638,78 @@ impl Slam {
             self.stats.last_rebuild_ms = ms(t);
             self.stats.map_redraws += 1;
         }
-        self.stats.loop_closures += 1;
-        self.stats.last_loop_correction = correction;
-        self.last_loop_kf = Some(self.kfs.len() - 1);
+    }
+
+    /// Takes in a finished background redraw (`wait`: block until it is done): moves the keyframes to their
+    /// optimized poses, those added since by the same correction, draws their scans into the new map and
+    /// swaps it in. Returns true when it did.
+    pub fn finish_redraw(&mut self, wait: bool) -> bool {
+        if !self.redraw.as_ref().is_some_and(|r| wait || r.handle.is_finished()) {
+            return false;
+        }
+        let r = self.redraw.take().expect("checked above");
+        let mut map = r.handle.join().expect("redraw thread");
+        let n = r.poses.len();
+        let corr = compose(r.poses[n - 1], inverse(self.kfs[n - 1].pose));
+        let (min_r, max_r) = (self.p.min_range, self.p.max_range);
+        for (i, k) in self.kfs.iter_mut().enumerate() {
+            k.pose = if i < n { r.poses[i] } else { compose(corr, k.pose) };
+            k.drawn = k.pose;
+            let from = match i.cmp(&(n - 1)) {
+                std::cmp::Ordering::Less => continue,
+                std::cmp::Ordering::Equal => r.last_scans,
+                std::cmp::Ordering::Greater => 0,
+            };
+            for s in &k.scans[from..] {
+                map.insert_scan(compose(k.pose, s.rel), &s.points, min_r, max_r);
+            }
+        }
+        self.map = map;
+        self.pose = compose(corr, self.pose);
+        if let Some(o) = self.last_odom {
+            self.map_to_odom = compose(self.pose, inverse(o));
+        }
+        self.points = None;
+        self.stats.last_rebuild_ms = ms(r.started);
+        self.stats.map_redraws += 1;
+        true
     }
 
     fn rebuild_map(&mut self) {
-        let p = &self.p;
         let jobs: Vec<(Pose2, &[(f32, f32)])> = self
             .kfs
             .iter()
             .flat_map(|k| k.scans.iter().map(|s| (compose(k.pose, s.rel), s.points.as_slice())))
             .collect();
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
-        let chunk = jobs.len().div_ceil(threads).max(64);
-        let empty = || LogOddsMap::new(p.resolution, p.log_odds_hit, p.log_odds_miss, p.log_odds_clamp);
-        let insert = |m: &mut LogOddsMap, part: &[(Pose2, &[(f32, f32)])]| {
-            for (pose, pts) in part {
-                m.insert_scan(*pose, pts, p.min_range, p.max_range);
-            }
-        };
-        let parts: Vec<LogOddsMap> = std::thread::scope(|sc| {
-            let handles: Vec<_> = jobs
-                .chunks(chunk)
-                .map(|part| {
-                    sc.spawn(move || {
-                        let mut m = empty();
-                        insert(&mut m, part);
-                        m
-                    })
-                })
-                .collect();
-            handles.into_iter().map(|h| h.join().expect("rebuild worker")).collect()
-        });
-        self.map.clear();
-        for part in &parts {
-            self.map.merge_add(part);
-        }
+        self.map = build_map(&self.p, &jobs);
     }
+}
+
+/// the log-odds map of `jobs` (scan pose, points), the scans split over threads and the parts summed
+fn build_map(p: &SlamParams, jobs: &[(Pose2, &[(f32, f32)])]) -> LogOddsMap {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+    let chunk = jobs.len().div_ceil(threads).max(64);
+    let empty = || LogOddsMap::new(p.resolution, p.log_odds_hit, p.log_odds_miss, p.log_odds_clamp);
+    let parts: Vec<LogOddsMap> = std::thread::scope(|sc| {
+        let handles: Vec<_> = jobs
+            .chunks(chunk)
+            .map(|part| {
+                sc.spawn(move || {
+                    let mut m = empty();
+                    for (pose, pts) in part {
+                        m.insert_scan(*pose, pts, p.min_range, p.max_range);
+                    }
+                    m
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().expect("rebuild worker")).collect()
+    });
+    let mut map = empty();
+    for part in &parts {
+        map.merge_add(part);
+    }
+    map
 }
 
 #[cfg(test)]

@@ -94,6 +94,10 @@ fn set_param(p: &mut SlamParams, key: &str, val: &str) -> bool {
     let b = || matches!(val, "1" | "true");
     match key {
         "resolution" => p.resolution = f().unwrap(),
+        "prior_weight_ang" => p.prior_weight_ang = f().unwrap(),
+        "prior_weight_lin" => p.prior_weight_lin = f().unwrap(),
+        "search_ang" => p.search_ang = f().unwrap(),
+        "search_lin" => p.search_lin = f().unwrap(),
         "min_travel_dist" => p.min_travel_dist = f().unwrap(),
         "min_travel_yaw" => p.min_travel_yaw = f().unwrap(),
         "max_range" => p.max_range = f().unwrap(),
@@ -246,6 +250,9 @@ fn main() {
     let mut smoother = PoseSmoother::new(tau, jump_lin, jump_ang);
     let (mut next_tick, mut last_odom, mut published) = (None::<f64>, Pose2::default(), None::<Pose2>);
     let (mut hop, mut hop_yaw, mut lag, mut lag_yaw) = (Dist::default(), Dist::default(), Dist::default(), Dist::default());
+    // the robot's own map pose correction at each update (what the viewer shows as a jump), by motion:
+    // [still, driving straight, turning slowly, turning fast]; loop closures left out
+    let mut corr = [(); 4].map(|_| (Dist::default(), Dist::default()));
 
     for e in &events[start..] {
         let (stamp, raw) = match e {
@@ -314,6 +321,12 @@ fn main() {
             win_parts[1] += st.last_icp_ms;
             win_parts[2] += st.last_loop_search_ms;
             let m2o = slam.map_to_odom();
+            let (rb, ra) = (compose(m2o_before, f.odom), compose(m2o, f.odom));
+            if st.loop_closures == last_closures {
+                let k = if w.abs() > 0.4 { 3 } else if w.abs() > 0.1 { 2 } else if v.abs() > 0.03 { 1 } else { 0 };
+                corr[k].0.add(ra.distance_to(rb.x, rb.y));
+                corr[k].1.add(wrap(ra.yaw - rb.yaw).abs());
+            }
             let jump = m2o.distance_to(m2o_before.x, m2o_before.y);
             let jump_yaw = wrap(m2o.yaw - m2o_before.yaw).abs();
             let kfs = slam.keyframes();
@@ -434,6 +447,9 @@ fn main() {
     );
     println!("  m2o jump loop   {m2o_loop} m | yaw {yaw_loop} rad");
     println!("  m2o jump other  {m2o_other} m | yaw {yaw_other} rad");
+    for (name, (d, y)) in ["still", "driving", "turn <0.4", "turn >0.4"].iter().zip(&corr) {
+        println!("  robot correction {name:9} {d} m | yaw {y} rad");
+    }
     println!("  m2o per scan    {m2o_d} m | yaw {yaw_d} rad");
     let visible = hop.0.iter().zip(&hop_yaw.0).filter(|(p, y)| **p > 0.01 || **y > 0.005).count();
     println!("  published hop   {hop} m | yaw {hop_yaw} rad (per {TF_PERIOD} s tick, robot map pose), {visible} ticks > 1 cm or 0.005 rad");

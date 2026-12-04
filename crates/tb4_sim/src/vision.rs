@@ -48,31 +48,12 @@ pub fn team7_locate_params() -> LocateParams {
     }
 }
 
-/// marker_mapper tracker parameters from team7.yaml
+/// marker_mapper tracker parameters, read from team7.yaml itself (as the node builds them) so the sim never
+/// drifts from the robot's config
 pub fn team7_track_params() -> TrackParams {
-    TrackParams {
-        min_views: 5,
-        min_wall_views: 3,
-        min_wall_fraction: 0.25,
-        min_triangulation_spread: 0.2,
-        max_triangulation_gap: 0.3,
-        // barcode-like ids of the marker dictionary, computed from the codes
-        strict_ids: tb4_aruco::Dictionary::by_name("ARUCO_ORIGINAL").map(|d| d.barcode_ids(1)).unwrap_or_default(),
-        require_scale_all: true,
-        max_spread: 0.08,
-        max_consistency: 3.0,
-        max_history: 200,
-        scale_tolerance: 0.25,
-        scale_min_samples: 3,
-        min_view_move: 0.05,
-        min_view_turn: 0.05,
-        bearing_sigma: 0.012,
-        wall_sigma: 0.03,
-        pnp_sigma: 0.08,
-        edge_ratio_gate: 1.5,
-        edge_triangulation_gap: 0.15,
-        ..TrackParams::default()
-    }
+    TrackParams::from_mapper_yaml(include_str!("../../../host_ws/ros2_ws/src/team7_bringup/config/team7.yaml"), |dict, flips| {
+        tb4_aruco::Dictionary::by_name(dict).map(|d| d.barcode_ids(flips)).unwrap_or_default()
+    })
 }
 
 /// approach poses sit this far in front of a tentative marker (team7.yaml approach_standoff)

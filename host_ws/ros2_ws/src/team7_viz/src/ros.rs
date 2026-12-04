@@ -126,8 +126,10 @@ pub fn image_rgba(m: &Image) -> Option<(u32, u32, Vec<u8>)> {
     Some((m.width, m.height, out))
 }
 
-/// a dynamic TF stamp this much older than the newest one means the clock went back (a replay restarted)
-const JUMP_BACK_NS: i64 = 1_000_000_000;
+/// a dynamic TF stamp this much older than its own frame's newest one means the clock went back (a replay
+/// restarted, which jumps back by the bag's length). The robot's wheel transforms arrive up to 4.4 s late
+/// and out of order (bag 192924), so less than that is not a restart
+const JUMP_BACK_NS: i64 = 10_000_000_000;
 
 /// frame -> map through TF, as a 3D isometry (the laser may be mounted rolled)
 struct Tf {
@@ -156,7 +158,11 @@ impl Tf {
             self.buf.insert(parent, child, stamp, t, true);
             return false;
         }
-        let jumped = self.newest.0 > 0 && stamp.0 + JUMP_BACK_NS < self.newest.0;
+        // a restart sends every frame back in time, so compare with this frame's own newest stamp. Against the
+        // newest stamp of any frame, the robot's wheel transforms (published up to 4.4 s late, bag 192924)
+        // reset the whole tree 20 times per replay and the robot flickered
+        let own = self.edges.iter().find(|(c, ..)| c == child).map(|e| e.2);
+        let jumped = own.is_some_and(|o| stamp.0 + JUMP_BACK_NS < o.0);
         if jumped {
             self.buf = TfBuffer::new(10.0, 0.1);
             for (c, p, s, t) in &self.statics {
@@ -763,6 +769,18 @@ mod tests {
         assert!((tf.to_map("base_link").unwrap().translation.x - 1.0).abs() < 1e-9);
         assert!((tf.to_map("laser").unwrap().translation.x - 1.1).abs() < 1e-9);
         assert!(!tf.insert("map", "base_link", Stamp(10 * S - S / 2), t(0.9, 0.0), false));
+    }
+
+    #[test]
+    fn a_late_frame_does_not_reset_the_tree() {
+        let mut tf = Tf::new();
+        assert!(!tf.insert("map", "base_link", Stamp(100 * S), t(5.0, 0.0), false));
+        assert!(!tf.insert("base_link", "wheel", Stamp(100 * S), t(0.1, 0.0), false));
+        // the wheel transform 4 s late (the robot publishes it late): base_link's newer pose stays
+        assert!(!tf.insert("base_link", "wheel", Stamp(96 * S), t(0.1, 0.0), false));
+        assert!((tf.to_map("base_link").unwrap().translation.x - 5.0).abs() < 1e-9);
+        // a restart takes base_link itself back: reset
+        assert!(tf.insert("map", "base_link", Stamp(10 * S), t(1.0, 0.0), false));
     }
 
     #[test]

@@ -59,6 +59,8 @@ pub struct Mppi {
     path_idx: Option<usize>,
     xy_reached: bool,
     rotating: bool,
+    /// turn rate of the last returned command; a direct turn's acceleration limit counts from it (see `direct_turn`)
+    last_w: f64,
     step: u64,
     u: Vec<Control>,
     ctrl: Vec<Control>,
@@ -195,6 +197,7 @@ impl Mppi {
             path_idx: None,
             xy_reached: false,
             rotating: false,
+            last_w: 0.0,
             step: 0,
             u: Vec::new(),
             ctrl: Vec::new(),
@@ -239,6 +242,7 @@ impl Mppi {
         self.path_idx = None;
         self.xy_reached = false;
         self.rotating = false;
+        self.last_w = 0.0;
         self.step = 0;
         self.timing = Timing::default();
     }
@@ -267,6 +271,7 @@ impl Mppi {
     pub fn compute(&mut self, state: &RobotState, obstacles: Option<&DistanceField>) -> Command {
         let t0 = Instant::now();
         let cmd = self.compute_inner(state, obstacles);
+        self.last_w = cmd.w;
         self.step += 1;
         self.timing.record(t0.elapsed().as_secs_f64() * 1e3);
         cmd
@@ -303,6 +308,34 @@ impl Mppi {
             self.path.truncate(i + 1);
             self.path_idx = self.path_idx.map(|j| j.min(i));
         }
+    }
+
+    /// Turn in place toward a signed heading error (rad): the short way round, at up to wz_max, slowing as
+    /// the error closes, within the angular acceleration limit. A round base turning in place sweeps
+    /// nothing, so no samples are needed. Near +-180 deg both ways are equally short, and the error's sign
+    /// flips with noise: the direction the robot already turns is kept there. The warm start is set to the
+    /// same turn, so MPPI goes on smoothly once the error is small.
+    ///
+    /// The acceleration limit counts from the last command, not the measured rate: the Create 3 turns any
+    /// command under ~0.26 rad/s at 0.26, so a limit from the measured -0.26 capped every command at -0.10
+    /// and the turn could never reverse (live 20261203_192924: 25 s of -0.07..-0.11 commands, turns the long
+    /// way round). The velocity smoother still limits what reaches the base.
+    fn direct_turn(&mut self, state: &RobotState, err: f64) -> Command {
+        /// rad: past this the current turning direction is kept
+        const KEEP: f64 = 2.8;
+        let p = &self.params;
+        let dir = if err.abs() > KEEP && state.w.abs() > 0.05 { state.w.signum() } else { err.signum() };
+        let speed = (p.direct_turn_gain * err.abs()).clamp(p.direct_turn_min.min(p.wz_max), p.wz_max);
+        let dw = p.aw_max * p.dt;
+        let w = (dir * speed).clamp(self.last_w - dw, self.last_w + dw);
+        self.u.fill(Control::new(0.0, w));
+        self.traj.clear();
+        let mut pose = state.pose;
+        for _ in 0..self.u.len() {
+            pose = step(&pose, 0.0, w, p.dt);
+            self.traj.push(pose);
+        }
+        Command { v: 0.0, w, goal_reached: false, best_cost: 0.0, collision_free: true }
     }
 
     fn halt(&mut self, cmd: Command) -> Command {
@@ -358,12 +391,16 @@ impl Mppi {
         let follow = path.pts[fi];
 
         let align = self.xy_reached;
+        // signed heading error a direct turn works off (rotate-in-place toward the path, or the final heading)
+        let mut turn_err = None;
         if align {
             self.rotating = false;
+            turn_err = self.goal_yaw.map(|gy| wrap_angle(gy - pose.yaw));
         } else {
             let a = if blocked { follow } else { path.pts[path.ahead[idx]] };
             let (dx, dy) = (a.0 - pose.x, a.1 - pose.y);
-            let err = if dx * dx + dy * dy > 0.0025 { wrap_angle(dy.atan2(dx) - pose.yaw).abs() } else { 0.0 };
+            let signed = if dx * dx + dy * dy > 0.0025 { wrap_angle(dy.atan2(dx) - pose.yaw) } else { 0.0 };
+            let err = signed.abs();
             // turning in place does not move the round base, so it is safe even on a blocked path or
             // with an obstacle already inside the footprint. Reverse stays off (vendor: it can damage the motors).
             // next to a wall the round base still sweeps the footprint into it on a turn: keep creeping
@@ -375,7 +412,17 @@ impl Mppi {
             } else if err < p.rotate_exit_angle {
                 self.rotating = false;
             }
+            if self.rotating {
+                turn_err = Some(signed);
+            }
         }
+        if p.direct_turn_gain > 0.0
+            && let Some(e) = turn_err
+        {
+            return self.direct_turn(state, e);
+        }
+        let p = &self.params;
+        let path = &self.path;
         let (v_lo, v_hi) = if align || self.rotating { (0.0, 0.0) } else { (p.vx_min, p.vx_max) };
         let heading_active = self.goal_yaw.is_some() && (align || dgoal < p.goal_heading_activate);
         let start = *state;

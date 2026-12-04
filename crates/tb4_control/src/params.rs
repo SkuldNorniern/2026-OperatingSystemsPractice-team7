@@ -46,6 +46,12 @@ pub struct MppiParams {
     /// a rotate-in-place does not start while the robot is closer than this to an obstacle (it then
     /// turns while creeping forward, with the obstacle cost); 0 = off
     pub rotate_min_clearance: f64,
+    /// rad/s per rad of heading error: rotate-in-place and the final heading turn are commanded directly,
+    /// the short way round, instead of sampled; 0 = sampled by MPPI (live 20261203_192924: the sampled turn
+    /// kept its old direction and crept the long way at 0.26 rad/s, 210-345 deg turns of 10-16 s)
+    pub direct_turn_gain: f64,
+    /// rad/s, least turn rate of a direct turn, so the last degrees do not crawl
+    pub direct_turn_min: f64,
     pub smoothing: bool,
     pub v_deadband: f64,
     pub w_deadband: f64,
@@ -99,6 +105,8 @@ impl Default for MppiParams {
             rotate_in_place_angle: 1.2,
             rotate_exit_angle: 0.35,
             rotate_min_clearance: 0.0,
+            direct_turn_gain: 1.5,
+            direct_turn_min: 0.3,
             smoothing: true,
             v_deadband: 0.005,
             w_deadband: 0.01,
@@ -164,6 +172,8 @@ impl MppiParams {
             "rotate_in_place_angle" => &mut self.rotate_in_place_angle,
             "rotate_exit_angle" => &mut self.rotate_exit_angle,
             "rotate_min_clearance" => &mut self.rotate_min_clearance,
+            "direct_turn_gain" => &mut self.direct_turn_gain,
+            "direct_turn_min" => &mut self.direct_turn_min,
             "goal_tolerance_xy" => &mut self.goal_tolerance_xy,
             "goal_tolerance_yaw" => &mut self.goal_tolerance_yaw,
             _ => return Err(format!("unknown MPPI parameter {name}")),

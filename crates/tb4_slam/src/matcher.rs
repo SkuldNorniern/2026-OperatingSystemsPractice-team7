@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU32, Ordering};
 use tb4_core::{DistanceField, Grid, Pose2};
 
 use crate::se2::wrap;
@@ -233,14 +234,17 @@ impl Search<'_> {
         }
     }
 
-    fn search(&self, mut cands: Vec<Cand>, level: usize, best: &mut Cand) {
+    /// `bound`: the best score any thread has found so far (f32 bits; scores are >= 0, so the bit order is the
+    /// number order). A branch that cannot beat it is cut, whichever thread found it.
+    fn search(&self, mut cands: Vec<Cand>, level: usize, best: &mut Cand, bound: &AtomicU32) {
         cands.sort_unstable_by(|a, b| b.score.total_cmp(&a.score));
         for c in cands {
-            if c.score <= best.score {
+            if c.score <= best.score || c.score < f32::from_bits(bound.load(Ordering::Relaxed)) {
                 break;
             }
             if level == 0 {
                 *best = c;
+                bound.fetch_max(c.score.to_bits(), Ordering::Relaxed);
                 break;
             }
             let s = 1i32 << (level - 1);
@@ -249,12 +253,19 @@ impl Search<'_> {
                 .filter(|&(dx, dy)| c.ox + dx <= self.n_lin && c.oy + dy <= self.n_lin)
                 .map(|(dx, dy)| self.cand(c.rot, c.ox + dx, c.oy + dy, level - 1))
                 .collect();
-            self.search(kids, level - 1, best);
+            self.search(kids, level - 1, best, bound);
         }
     }
 }
 
 /// Branch-and-bound correlative search around `prior`, then sub-cell refinement.
+/// rotations x points from which match_scan splits its search over threads
+const PARALLEL_WORK: usize = 40_000;
+
+fn worker_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 4)
+}
+
 pub fn match_scan(
     f: &MatchField,
     pts: &[(f64, f64)],
@@ -297,21 +308,49 @@ pub fn match_scan(
         win: *win,
     };
     let step = 1usize << top;
-    let mut cands = Vec::new();
-    for r in 0..search.rots.len() {
-        for ox in (-n_lin..=n_lin).step_by(step) {
-            for oy in (-n_lin..=n_lin).step_by(step) {
-                cands.push(search.cand(r, ox, oy, top));
+    let roots = |rs: std::ops::Range<usize>| {
+        let mut cands = Vec::new();
+        for r in rs {
+            for ox in (-n_lin..=n_lin).step_by(step) {
+                for oy in (-n_lin..=n_lin).step_by(step) {
+                    cands.push(search.cand(r, ox, oy, top));
+                }
             }
         }
-    }
-    let mut best = Cand {
-        rot: usize::MAX,
-        ox: 0,
-        oy: 0,
-        score: min_score as f32,
+        cands
     };
-    search.search(cands, top, &mut best);
+    let none = Cand { rot: usize::MAX, ox: 0, oy: 0, score: min_score as f32 };
+    let bound = AtomicU32::new(none.score.max(0.0).to_bits());
+    // wide searches (loop closure: 161 rotations x 1300 points, 50-230 ms on one thread) are split over
+    // threads by rotation; small front-end windows stay on this thread
+    let n_rot_total = search.rots.len();
+    let threads = if n_rot_total * pts.len() >= PARALLEL_WORK { worker_threads().min(n_rot_total) } else { 1 };
+    let best = if threads <= 1 {
+        let mut best = none;
+        search.search(roots(0..n_rot_total), top, &mut best, &bound);
+        best
+    } else {
+        let per = n_rot_total.div_ceil(threads);
+        let found: Vec<Cand> = std::thread::scope(|sc| {
+            let hs: Vec<_> = (0..threads)
+                .map(|t| {
+                    let (search, bound, roots) = (&search, &bound, &roots);
+                    sc.spawn(move || {
+                        let mut best = none;
+                        search.search(roots(t * per..((t + 1) * per).min(n_rot_total)), top, &mut best, bound);
+                        best
+                    })
+                })
+                .collect();
+            hs.into_iter().map(|h| h.join().expect("match thread")).collect()
+        });
+        // highest score; on a tie the lowest rotation, then offset, so the answer does not depend on timing
+        found.into_iter().fold(none, |a, c| {
+            let better = c.rot != usize::MAX
+                && (a.rot == usize::MAX || c.score > a.score || (c.score == a.score && (c.rot, c.ox, c.oy) < (a.rot, a.ox, a.oy)));
+            if better { c } else { a }
+        })
+    };
     if best.rot == usize::MAX {
         return None;
     }

@@ -50,11 +50,6 @@ impl LogOddsMap {
         self.bbox
     }
 
-    pub fn clear(&mut self) {
-        self.data.fill(0.0);
-        self.bbox = None;
-    }
-
     #[inline]
     fn idx(&self, cx: i32, cy: i32) -> Option<usize> {
         let (x, y) = (cx - self.x0, cy - self.y0);

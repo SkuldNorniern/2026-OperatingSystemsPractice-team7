@@ -191,6 +191,8 @@ slam:
     publish_occupied_on: 0.6
     publish_occupied_keep: 0.3
     icp_max_flatness: 0.1  # 0.3-0.6 makes icp engage on A1 data but was not better offline
+    loop_max_unexplained: 0.2    # m, loop match translation odometry drift cannot explain (beyond rotation x path): aliasing, dropped.
+    loop_unexplained_per_m: 0.02 # plus this per m of path since the anchor. Real bags' largest matches: <= 0.20 m; sim false loops 0.31-0.55 m
     prior_weight_ang: 1.0  # match score lost per rad away from odometry (was 1.0). The Create 3 gyro holds heading in
                            # turns; at 1.0 a wrong match could pull the heading 17-20 deg in one update during fast turns.
                            # Offline on 3 bags of 2026-12-03 (192924, 200023, 202144): worst fast-turn heading jump

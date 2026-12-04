@@ -387,15 +387,15 @@ fn tick(io: &Io, state: &Rc<RefCell<State>>, tf: &TfBuffer) {
     // spread through the unexplored part like frontier goals and stay off the walls and the fog edge
     let unseen: Vec<(f64, f64)> = match s.map.as_ref() {
         Some(m) => {
-            let fog = Grid::new(m.meta, s.policy.coverage().fog(m, 65));
+            let cov = s.policy.coverage();
             let (w, h) = (m.meta.width, m.meta.height);
             let step = ((0.5 / m.meta.resolution).round() as u32).max(1);
             let mut pts = Vec::new();
             for y in (0..h).step_by(step as usize) {
                 for x in (0..w).step_by(step as usize) {
                     let c = tb4_core::grid::Cell { x, y };
-                    if fog.get(c) == 100 && m.get(c) < 65 {
-                        pts.push(fog.cell_to_world(c));
+                    if m.get(c) < 65 && cov.fog_at(m, c, 65) == 100 {
+                        pts.push(m.cell_to_world(c));
                     }
                 }
             }

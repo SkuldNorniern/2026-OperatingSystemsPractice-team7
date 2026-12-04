@@ -107,6 +107,8 @@ fn set_param(p: &mut SlamParams, key: &str, val: &str) -> bool {
         "loop_min_gap" => p.loop_min_gap = f().unwrap() as usize,
         "loop_cooldown" => p.loop_cooldown = f().unwrap() as usize,
         "loop_min_score" => p.loop_min_score = f().unwrap(),
+        "loop_max_unexplained" => p.loop_max_unexplained = f().unwrap(),
+        "loop_unexplained_per_m" => p.loop_unexplained_per_m = f().unwrap(),
         "icp" => p.icp = b(),
         "icp_max_flatness" => p.icp_max_flatness = f().unwrap(),
         "occupied_threshold" => p.occupied_threshold = f().unwrap() as f32,

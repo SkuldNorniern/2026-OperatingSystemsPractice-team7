@@ -746,7 +746,9 @@ mod tests {
 
     #[test]
     fn map_is_redrawn_only_for_large_corrections() {
-        let always = run_room(SlamParams { redraw_min_shift: 0.0, redraw_min_turn: 0.0, ..SlamParams::default() }, |_| ());
+        let mut always = run_room(SlamParams { redraw_min_shift: 0.0, redraw_min_turn: 0.0, ..SlamParams::default() }, |_| ());
+        // the last redraw may still be running on its thread
+        always.finish_redraw(true);
         let st = always.stats();
         assert!(st.loop_closures >= 2, "{st:?}");
         assert_eq!(st.map_redraws, st.loop_closures);

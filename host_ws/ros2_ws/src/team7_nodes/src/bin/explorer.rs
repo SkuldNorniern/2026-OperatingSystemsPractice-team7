@@ -33,6 +33,11 @@ struct State {
     viz_seq: u64,
     /// tentative markers from marker_mapper (/team7/marker_approach)
     markers: Vec<MarkerHint>,
+    /// decide tick and coverage update run times, logged every 10 s
+    timing: [Timing; 2],
+    /// yaw and time of the last coverage update, for the turn rate (motion blur)
+    cov_yaw: Option<(f64, Instant)>,
+    timing_logged: Instant,
 }
 
 impl State {
@@ -83,6 +88,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             gain_radius: p.f64("gain_radius", 2.0),
             goal_max_unknown: p.f64("goal_max_unknown", 0.15),
             min_free_fraction: p.f64("min_free_fraction", 0.5),
+            // m from obstacles a frontier goal and its way must keep (the planner's robot_radius); 0 = off
+            clearance: p.f64("frontier_clearance", 0.0),
         },
         // after frontiers: go look at walls the camera has not seen, markers can be on any of them
         coverage: p.bool("camera_coverage", true).then(|| CoverageParams {
@@ -92,12 +99,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             view_min_standoff: p.f64("view_min_standoff", 0.6),
             max_cluster_cells: p.i64("view_max_cells", 32) as usize,
             max_incidence: p.f64("camera_max_incidence", 1.3),
+            // near-wall rule: a marker must fit in the image (image half fov from camera_info); 0 = off
+            marker_half_width: p.f64("camera_marker_half_width", 0.0),
+            min_view_depth: p.f64("camera_min_depth", 0.0),
+            exposure: p.f64("camera_exposure", 0.0),
             ..CoverageParams::default()
         }),
         view_detour: p.f64("view_detour", 0.0),
         look_around_turns: p.i64("look_around_turns", 3).max(0) as u32,
         preempt_distance: p.f64("preempt_distance", 0.5),
         switch_cooldown: p.f64("switch_cooldown", 20.0),
+        // rad: a mid-drive switch only takes a goal this close to the heading; PI = off
+        switch_max_turn: p.f64("switch_max_turn", std::f64::consts::PI),
         // approach on sight: views of unconfirmed markers from close by and from three angles
         approach_budget: p.f64("approach_budget", 0.0),
         idle_fallback: p.bool("idle_fallback", false),
@@ -147,6 +160,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         result: None,
         viz_seq: 0,
         markers: Vec::new(),
+        timing: [Timing::default(); 2],
+        timing_logged: Instant::now(),
+        cov_yaw: None,
     }));
 
     // marker_mapper's tentative markers (MarkerArray, ns "tentative", id = aruco id, pose = fused
@@ -216,8 +232,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 last = i.width;
                 let r = base_range * f64::from(i.width) / base_width;
                 st.borrow_mut().policy.set_camera_range(r, standoff_ratio);
+                // image half fov from the focal length: the near-wall readability limit (coverage)
+                let half = if i.k[0] > 0.0 { (f64::from(i.width) / 2.0 / i.k[0]).atan() } else { 0.0 };
+                st.borrow_mut().policy.set_image_half_fov(half);
                 let so = st.borrow().policy.params().coverage.as_ref().map_or(0.0, |c| c.standoff);
-                log_info!(&lg, "camera {}x{}: coverage reads markers to {r:.2} m, views {so:.2} m from the wall", i.width, i.height);
+                log_info!(
+                    &lg,
+                    "camera {}x{}: coverage reads markers to {r:.2} m, views {so:.2} m from the wall, image half fov {:.1} deg",
+                    i.width,
+                    i.height,
+                    half.to_degrees()
+                );
             }
         }
     })?;
@@ -255,7 +280,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut s = st.borrow_mut();
             let s = &mut *s;
             if let Some(m) = s.map.as_ref() {
-                s.policy.update_coverage(m, (r.x, r.y, r.yaw));
+                let t = Instant::now();
+                let rate = s.cov_yaw.map_or(0.0, |(y, at)| {
+                    let dt = at.elapsed().as_secs_f64();
+                    let d = (r.yaw - y + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+                    if dt > 1e-3 { d / dt } else { 0.0 }
+                });
+                s.cov_yaw = Some((r.yaw, t));
+                s.policy.update_coverage(m, (r.x, r.y, r.yaw), rate);
+                s.timing[1].add(t);
             }
         }
     })?;
@@ -273,12 +306,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if timer.tick().await.is_err() {
                 return;
             }
+            let t = Instant::now();
             tick(&io, &state, &tf.borrow());
+            let mut s = state.borrow_mut();
+            s.timing[0].add(t);
+            if s.timing_logged.elapsed() >= Duration::from_secs(10) {
+                let [d, c] = s.timing;
+                if d.n > 0 || c.n > 0 {
+                    log_info!(&log, "timing: decide {}x mean {:.1} max {:.1} ms, coverage {}x mean {:.1} max {:.1} ms",
+                        d.n, d.mean(), d.max_ms, c.n, c.mean(), c.max_ms);
+                }
+                s.timing = [Timing::default(); 2];
+                s.timing_logged = Instant::now();
+            }
         }
     })?;
 
     team7_nodes::run(node, pool, || false);
     Ok(())
+}
+
+/// run time of one stage over the last log period
+#[derive(Default, Clone, Copy)]
+struct Timing {
+    n: u32,
+    sum_ms: f64,
+    max_ms: f64,
+}
+
+impl Timing {
+    fn add(&mut self, since: Instant) {
+        let ms = since.elapsed().as_secs_f64() * 1e3;
+        self.n += 1;
+        self.sum_ms += ms;
+        self.max_ms = self.max_ms.max(ms);
+    }
+
+    fn mean(&self) -> f64 {
+        if self.n == 0 { 0.0 } else { self.sum_ms / self.n as f64 }
+    }
 }
 
 struct Pubs {

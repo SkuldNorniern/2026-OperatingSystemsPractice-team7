@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
@@ -17,13 +18,22 @@ use tb4_slam::smooth::PoseSmoother;
 use tb4_slam::{Slam, SlamParams};
 use team7_nodes::{Params, pose_msg, spawn_tf_listener, stamp, viz};
 
-struct State {
-    slam: Slam,
+/// What the SLAM worker thread hands to the publishers. The worker owns the scan queue and updates the
+/// Slam (13 ms mean, 127 ms on a loop closure, replay 20261203_192924); before, that ran on the same thread
+/// as the 20 Hz map->odom publisher, which then stalled for the whole update.
+#[derive(Default)]
+struct Shared {
+    map_to_odom: Pose2,
     map_dirty: bool,
+    last_stamp: r2r::builtin_interfaces::msg::Time,
+}
+
+struct State {
     last_map: Instant,
     /// last published grid, sent again when nothing changed so consumers see map is alive
     grid: Option<OccupancyGrid>,
-    last_stamp: r2r::builtin_interfaces::msg::Time,
+    /// latest scan stamp (s) and when it arrived: the replay clock for map->odom
+    scan_clock: Option<(f64, Instant)>,
     tf_failures: u64,
     /// published map->odom, blended towards the estimate
     smoother: PoseSmoother,
@@ -50,6 +60,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         publish_occupied_on: p.f64("publish_occupied_on", d.publish_occupied_on as f64) as f32,
         publish_occupied_keep: p.f64("publish_occupied_keep", d.publish_occupied_keep as f64) as f32,
         loop_min_score: p.f64("loop_min_score", d.loop_min_score),
+        prior_weight_ang: p.f64("prior_weight_ang", d.prior_weight_ang),
+        prior_weight_lin: p.f64("prior_weight_lin", d.prior_weight_lin),
         ..d
     };
     let scan_topic = p.string("scan_topic", "/scan");
@@ -60,6 +72,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // off: stamp map->odom slightly ahead of the clock (current live behaviour)
     // on: stamp it with the latest scan time, so it lines up with the odometry
     let scan_stamp_tf = p.f64("map_odom_scan_stamp", 0.0) > 0.5;
+    // Replays (use_sim_time): stamp map->odom on the bag's clock, as the latest scan stamp plus the time
+    // since it came. The node's ROS clock gave wall time there (2026-12-04: map->odom 19 h after the bag's
+    // odom->base, the viewer reset its TF about 6x a second and the robot flickered). Live: unchanged.
+    let replay_clock = p.bool("use_sim_time", false);
     let tf_period = Duration::from_secs_f64(p.f64("transform_publish_period", 0.05));
     // odometry is looked up at scan stamp + this (s); negative when scan stamps run ahead of odom
     // published map->odom: correction time constant (s, 0 = off) and jump limits (m, rad)
@@ -77,23 +93,55 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tf = Rc::new(RefCell::new(TfBuffer::new(10.0, 0.1)));
     spawn_tf_listener(&mut node, &spawner, tf.clone(), "/tf", "/tf_static")?;
 
+    let slam = Arc::new(Mutex::new(Slam::new(sp)));
+    let shared = Arc::new(Mutex::new(Shared::default()));
     let state = Rc::new(RefCell::new(State {
-        slam: Slam::new(sp),
-        map_dirty: false,
         last_map: Instant::now(),
         grid: None,
-        last_stamp: Default::default(),
+        scan_clock: None,
         tf_failures: 0,
         smoother,
         last_tick: Instant::now(),
     }));
 
     let scans = node.subscribe::<LaserScan>(&scan_topic, QosProfile::sensor_data())?;
+    // the worker: every scan in order (none dropped), so the result is the same as updating inline
+    let (scan_tx, scan_rx) = mpsc::channel::<(Pose2, Vec<(f64, f64)>, r2r::builtin_interfaces::msg::Time)>();
+    {
+        let (slam, shared, log2) = (slam.clone(), shared.clone(), log.clone());
+        std::thread::spawn(move || {
+            for (odom, pts, stamp) in scan_rx {
+                let mut sl = slam.lock().unwrap();
+                let before = sl.stats().loop_closures;
+                if sl.update(odom, &pts).is_none() {
+                    continue;
+                }
+                {
+                    let mut sh = shared.lock().unwrap();
+                    sh.map_to_odom = sl.map_to_odom();
+                    sh.map_dirty = true;
+                    sh.last_stamp = stamp;
+                }
+                let stats = sl.stats();
+                if stats.loop_closures > before {
+                    let (lin, ang) = stats.last_loop_correction;
+                    log_info!(&log2, "loop closure #{} ({} keyframes, moved {:.3} m {:.3} rad, {} map redraws)",
+                        stats.loop_closures, stats.keyframes, lin, ang, stats.map_redraws);
+                }
+                if stats.scans_processed % 200 == 0 {
+                    log_info!(&log2, "{} scans, mean {:.1} ms, max {:.1} ms, {} fallbacks, icp {}/{}, {} loops, {} map redraws",
+                        stats.scans_processed, stats.mean_update_ms, stats.max_update_ms, stats.match_fallbacks,
+                        stats.icp_used, stats.icp_used + stats.icp_rejected, stats.loop_closures, stats.map_redraws);
+                }
+            }
+        });
+    }
     let st = state.clone();
     let tfb = tf.clone();
     let (log2, of, bf) = (log.clone(), odom_frame.clone(), base_frame.clone());
     spawner.spawn_local(scans.for_each(move |m| {
         let t = stamp(&m.header.stamp);
+        st.borrow_mut().scan_clock = Some((m.header.stamp.sec as f64 + m.header.stamp.nanosec as f64 * 1e-9, Instant::now()));
         let b = tfb.borrow();
         let t_odom = Stamp(t.0 + scan_time_offset_ns);
         let (odom, base_t_laser) = match (b.lookup(&of, &bf, t_odom), b.lookup(&bf, &m.header.frame_id, t)) {
@@ -119,23 +167,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 (q.x, q.y)
             })
             .collect();
-        let mut s = st.borrow_mut();
-        let before = s.slam.stats().loop_closures;
-        if s.slam.update(odom, &pts).is_some() {
-            s.map_dirty = true;
-            s.last_stamp = m.header.stamp.clone();
-            let stats = s.slam.stats();
-            if stats.loop_closures > before {
-                let (lin, ang) = stats.last_loop_correction;
-                log_info!(&log2, "loop closure #{} ({} keyframes, moved {:.3} m {:.3} rad, {} map redraws)",
-                    stats.loop_closures, stats.keyframes, lin, ang, stats.map_redraws);
-            }
-            if stats.scans_processed % 200 == 0 {
-                log_info!(&log2, "{} scans, mean {:.1} ms, max {:.1} ms, {} fallbacks, icp {}/{}, {} loops, {} map redraws",
-                    stats.scans_processed, stats.mean_update_ms, stats.max_update_ms, stats.match_fallbacks,
-                    stats.icp_used, stats.icp_used + stats.icp_rejected, stats.loop_closures, stats.map_redraws);
-            }
-        }
+        let _ = scan_tx.send((odom, pts, m.header.stamp.clone()));
         futures::future::ready(())
     }))?;
 
@@ -150,11 +182,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if timer.tick().await.is_err() {
                 return;
             }
-            let now = clock.lock().unwrap().get_now().map(|d| r2r::Clock::to_builtin_time(&d)).unwrap_or_default();
             let mut s = st.borrow_mut();
+            let now = match s.scan_clock {
+                Some((t, at)) if replay_clock => {
+                    // capped: when the bag player falls behind wall time (a loaded machine), running on would
+                    // stamp ahead of the bag's own tf, and the viewer takes the older stamps for a restart
+                    let t = t + at.elapsed().as_secs_f64().min(0.25);
+                    r2r::builtin_interfaces::msg::Time { sec: t.floor() as i32, nanosec: ((t - t.floor()) * 1e9) as u32 }
+                }
+                _ => clock.lock().unwrap().get_now().map(|d| r2r::Clock::to_builtin_time(&d)).unwrap_or_default(),
+            };
             let dt = s.last_tick.elapsed().as_secs_f64();
             s.last_tick = Instant::now();
-            let target = s.slam.map_to_odom();
+            let (target, last_stamp) = {
+                let sh = shared.lock().unwrap();
+                (sh.map_to_odom, sh.last_stamp.clone())
+            };
             let m2o = s.smoother.step(target, dt);
             // stamped slightly ahead like slam_toolbox so lookups at scan time succeed
             let mut ahead = now.clone();
@@ -164,7 +207,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ahead.sec += 1;
             }
             let mut t = TransformStamped::default();
-            t.header.stamp = if scan_stamp_tf { s.last_stamp.clone() } else { ahead };
+            t.header.stamp = if scan_stamp_tf { last_stamp } else { ahead };
             t.header.frame_id = map_frame.clone();
             t.child_frame_id = odom_frame.clone();
             let pm = pose_msg(m2o.x, m2o.y, m2o.yaw);
@@ -174,12 +217,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let _ = tf_pub.publish(&TFMessage { transforms: vec![t] });
 
             if s.last_map.elapsed() >= map_period {
-                s.last_map = Instant::now();
-                if s.map_dirty || s.grid.is_none() {
-                    s.map_dirty = false;
-                    s.grid = Some(team7_nodes::grid_msg(&s.slam.published_map(), &map_frame, &now));
-                    let _ = graph_pub.publish(&graph_markers(&s.slam, &map_frame));
+                let dirty = shared.lock().unwrap().map_dirty;
+                if dirty || s.grid.is_none() {
+                    // never wait for the worker: when it is mid-update, try again next tick
+                    let Ok(mut sl) = slam.try_lock() else { continue };
+                    shared.lock().unwrap().map_dirty = false;
+                    s.grid = Some(team7_nodes::grid_msg(&sl.published_map(), &map_frame, &now));
+                    let _ = graph_pub.publish(&graph_markers(&sl, &map_frame));
                 }
+                s.last_map = Instant::now();
                 if let Some(g) = s.grid.as_mut() {
                     g.header.stamp = now.clone();
                     let _ = map_pub.publish(g);

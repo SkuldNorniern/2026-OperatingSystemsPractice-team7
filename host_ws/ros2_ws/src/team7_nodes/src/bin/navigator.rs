@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
@@ -43,6 +44,24 @@ enum Mode {
     Mppi,
 }
 
+/// a plan running on a worker thread, for the goal with this uuid
+struct PlanJob {
+    rx: std::sync::mpsc::Receiver<PlanOut>,
+    uuid: u128,
+}
+
+struct PlanOut {
+    planner: Planner,
+    res: Result<tb4_planning::Path, tb4_planning::PlanError>,
+    /// the CSpace the plan was made on (the map without bump/IR marks after a retry)
+    cs: Arc<CSpace>,
+    bare: bool,
+    took: Duration,
+}
+
+/// how long a goal switch may wait for its first plan before the robot stops
+const SWITCH_COAST: Duration = Duration::from_millis(300);
+
 struct Goal {
     handle: ActionServerGoal<Nav>,
     x: f64,
@@ -75,7 +94,10 @@ struct Cfg {
 struct State {
     map: Option<Grid>,
     map_dirty: bool,
-    cspace: Option<CSpace>,
+    cspace: Option<Arc<CSpace>>,
+    /// CSpace being built on a worker thread: (result, build time). The 20 Hz tick never waits for a
+    /// rebuild (30-50 ms on a 585 x 547 map, run 20261203_192924); it plans on the last one meanwhile.
+    cspace_job: Option<std::sync::mpsc::Receiver<(CSpace, Duration)>>,
     obstacles: Option<DistanceField>,
     last_obstacles: Instant,
     last_global: Instant,
@@ -95,7 +117,12 @@ struct State {
     goal: Option<Goal>,
     path: Vec<(f64, f64)>,
     last_plan: Instant,
-    planner: Planner,
+    /// None while a plan runs on a worker thread (it owns the planner's buffers then)
+    planner: Option<Planner>,
+    plan_job: Option<PlanJob>,
+    /// after a goal switch: hold the last command, without stopping, until the new goal's first plan is
+    /// in or this time passes (stop() would reset MPPI's warm start at every switch)
+    coast_until: Option<Instant>,
     mppi: Mppi,
     follow: Option<ActionClientGoal<Follow>>,
     follow_gen: u64,
@@ -131,6 +158,9 @@ impl StageTime {
 }
 
 const TIMING_LOG_PERIOD: Duration = Duration::from_secs(10);
+/// m: the scan points' own distance transform covers their bounding box plus this; beyond it MPPI's cost
+/// band (robot_radius + cost_scaling_dist, about 0.7 m) is long over
+const OBSTACLE_MARGIN: f64 = 1.0;
 const STAGES: [&str; 4] = ["obstacle field", "cspace", "planner", "mppi"];
 
 struct Io {
@@ -287,6 +317,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         rotate_exit_angle: p.f64("rotate_exit_angle", 0.35),
         // 0 = off; a rotate-in-place does not start closer than this to an obstacle
         rotate_min_clearance: p.f64("rotate_min_clearance", 0.0),
+        // rad/s per rad: turns in place are commanded the short way, not sampled; 0 = sampled (old behaviour)
+        direct_turn_gain: p.f64("direct_turn_gain", 1.5),
+        direct_turn_min: p.f64("direct_turn_min", 0.3),
         ..MppiParams::default()
     };
     let action_name = p.string("action_name", "/team7/navigate_to_pose");
@@ -307,6 +340,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         map: None,
         map_dirty: false,
         cspace: None,
+        cspace_job: None,
         obstacles: None,
         last_obstacles: Instant::now() - Duration::from_secs(10),
         last_global: Instant::now() - Duration::from_secs(10),
@@ -321,7 +355,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         goal: None,
         path: Vec::new(),
         last_plan: Instant::now(),
-        planner: Planner::new(),
+        planner: Some(Planner::new()),
+        plan_job: None,
+        coast_until: None,
         mppi: Mppi::new(mp),
         follow: None,
         follow_gen: 0,
@@ -494,6 +530,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut s = st.borrow_mut();
                 if let Some(mut old) = s.goal.take() {
                     let _ = old.handle.abort(NavigateToPose::Result::default());
+                    if !s.stopped {
+                        s.coast_until = Some(Instant::now() + SWITCH_COAST);
+                    }
                 }
                 s.goal = Some(g);
                 // keep MPPI warm start across goal switches, reset only from standstill (stop())
@@ -573,17 +612,34 @@ fn tick(
     s.ir_marks.expire(mark_now);
     // the planner must see the same marks as MPPI, or the global path runs through a bumped zone
     let marks = s.bumps.revision() + s.ir_marks.revision();
-    if (s.map_dirty || marks != s.marks_seen)
+    if let Some(rx) = s.cspace_job.as_ref() {
+        match rx.try_recv() {
+            Ok((cs, took)) => {
+                s.cspace = Some(Arc::new(cs));
+                s.timing[1].add_dur(took);
+                s.cspace_job = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => s.cspace_job = None,
+        }
+    }
+    // one build at a time; a map or mark change during it starts the next one when it is in
+    if s.cspace_job.is_none()
+        && (s.map_dirty || marks != s.marks_seen)
         && let Some(m) = s.map.as_ref()
     {
-        let t = Instant::now();
         let mut planner_grid = m.clone();
         s.bumps.stamp(&mut planner_grid, 100);
         s.ir_marks.stamp(&mut planner_grid, 100);
         cfg.forbidden.stamp(&mut planner_grid, 100);
-        let cs = CSpace::new(&planner_grid, &cfg.cs);
-        s.timing[1].add(t);
-        s.cspace = Some(cs);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let p = cfg.cs;
+        std::thread::spawn(move || {
+            let t = Instant::now();
+            let cs = CSpace::new(&planner_grid, &p);
+            let _ = tx.send((cs, t.elapsed()));
+        });
+        s.cspace_job = Some(rx);
         s.map_dirty = false;
         s.marks_seen = marks;
     }
@@ -596,17 +652,26 @@ fn tick(
         // bumper marks age out first (needs &mut), then go into the grid below
         if let Some(m) = s.map.as_ref() {
             let t_obs = Instant::now();
-            let mut g = m.clone();
-            for &(x, y) in &s.scan_points {
-                if let Some(c) = g.world_to_cell(x, y) {
-                    g.set(c, 100);
+            // The CSpace's field already holds the map, bump/IR marks and forbidden zones: add the scan
+            // points round the robot to it (exact within OBSTACLE_MARGIN of them) instead of a full
+            // transform of map + scan every 0.2 s (6-25 ms, run 20261203_192924). A CSpace that treats
+            // unknown as obstacle, or one for another map size, takes the full rebuild.
+            let base = s.cspace.as_ref().filter(|cs| !cfg.cs.unknown_is_obstacle && cs.meta == m.meta);
+            let df = match base {
+                Some(cs) => cs.dist.with_points(&s.scan_points, OBSTACLE_MARGIN),
+                None => {
+                    let mut g = m.clone();
+                    for &(x, y) in &s.scan_points {
+                        if let Some(c) = g.world_to_cell(x, y) {
+                            g.set(c, 100);
+                        }
+                    }
+                    s.bumps.stamp(&mut g, 100);
+                    s.ir_marks.stamp(&mut g, 100);
+                    cfg.forbidden.stamp(&mut g, 100);
+                    DistanceField::from_grid(&g, cfg.cs.occupied_threshold, false)
                 }
-            }
-            // bumper marks: age out, then write into the grid the planner and MPPI use
-            s.bumps.stamp(&mut g, 100);
-            s.ir_marks.stamp(&mut g, 100);
-            cfg.forbidden.stamp(&mut g, 100);
-            let df = DistanceField::from_grid(&g, cfg.cs.occupied_threshold, false);
+            };
             obs_time = Some(t_obs.elapsed());            // team7 global costmap: team7 mode runs no Nav2, so publish ours on the usual topic
             // the costmap is big and only changes with the map: publish about once a second
             if global_due {
@@ -678,77 +743,80 @@ fn tick(
         }
     };
 
-    let need_plan = s.path.is_empty() || s.last_plan.elapsed() >= cfg.replan_period;
-    if need_plan {
-        let Some(cs) = s.cspace.take() else {
-            stop(&mut s, io, cfg, &now);
-            return;
+    // a finished plan: use it if it is still for this goal
+    if let Some(job) = s.plan_job.as_ref() {
+        let got = match job.rx.try_recv() {
+            Ok(out) => Some(Some(out)),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(None),
         };
-        let t = Instant::now();
-        let res = s.planner.lazy_theta_star(&cs, (robot.x, robot.y), (gx, gy), &cfg.pp);
-        // no path with the bump / IR marks: they are short-lived contacts that can seal a tight spot the
-        // robot is standing in. Retry once on the map and forbidden zones alone, and say so in the log.
-        let marked = !s.bumps.points().is_empty() || !s.ir_marks.points().is_empty();
-        let (res, cs) = match res {
-            Err(_) if marked => {
-                let bare = s.map.as_ref().map(|m| {
-                    let mut g = m.clone();
-                    cfg.forbidden.stamp(&mut g, 100);
-                    CSpace::new(&g, &cfg.cs)
-                });
-                match bare.map(|bcs| (s.planner.lazy_theta_star(&bcs, (robot.x, robot.y), (gx, gy), &cfg.pp), bcs)) {
-                    Some((Ok(p), bcs)) => {
-                        log_info!(log, "no path with the bump/IR marks: planned on the map without them");
-                        (Ok(p), bcs)
+        if let Some(out) = got {
+            let uuid = job.uuid;
+            s.plan_job = None;
+            s.last_plan = Instant::now();
+            match out {
+                None => s.planner = Some(Planner::new()), // the worker died: fresh buffers, plan again
+                Some(out) => {
+                    s.planner = Some(out.planner);
+                    s.timing[2].add_dur(out.took);
+                    if s.goal.as_ref().is_some_and(|g| g.handle.uuid.as_u128() == uuid) {
+                        s.coast_until = None;
+                        if out.bare {
+                            log_info!(log, "no path with the bump/IR marks: planned on the map without them");
+                        }
+                        if let Err(e) = use_plan(&mut s, state, io, cfg, spawner, &now, (robot.x, robot.y), gyaw, out.res, &out.cs) {
+                            finish(&mut s, false, &format!("aborted: {e}"));
+                            stop(&mut s, io, cfg, &now);
+                            return;
+                        }
                     }
-                    _ => (res, cs),
                 }
-            }
-            _ => (res, cs),
-        };
-        s.timing[2].add(t);
-        s.last_plan = Instant::now();
-        match res {
-            Ok(p) => {
-                let pts = if cfg.smooth_iterations > 0 {
-                    tb4_planning::smooth(&cs, &p.points, cfg.smooth_iterations, 0.3)
-                } else {
-                    p.points
-                };
-                // Field run 20261118_184838: among chair legs every 2 s replan picked another way
-                // round, and the robot circled for 45 s until the goal timed out. Keep the route
-                // it is on while that is still free, unless the new one is clearly shorter.
-                let pts = match remaining_free(&cs, &s.path, (robot.x, robot.y)) {
-                    Some(rest) if tb4_planning::path_length(&pts) >= cfg.path_switch_ratio * tb4_planning::path_length(&rest) => s.path.clone(),
-                    _ => pts,
-                };
-                let changed = pts != s.path;
-                s.path = pts;
-                let msg = path_msg(&cfg.map_frame, &s.path, &now);
-                let _ = io.path.publish(&msg);
-                match cfg.mode {
-                    // same route kept: leave MPPI's tracking state (rotate / goal reached) alone
-                    Mode::Mppi if changed => {
-                        let st = &mut *s;
-                        st.mppi.set_path(&st.path, gyaw);
-                    }
-                    Mode::Mppi => {}
-                    Mode::Nav2Controller if changed || s.follow.is_none() => {
-                        // nav2 critics index path points, any-angle corners alone give them nothing to follow
-                        let dense = tb4_planning::densify(&s.path, 0.05);
-                        send_follow(&mut s, state, io, cfg, spawner, path_msg(&cfg.map_frame, &dense, &now));
-                    }
-                    Mode::Nav2Controller => {}
-                }
-            }
-            Err(e) => {
-                s.cspace = Some(cs);
-                finish(&mut s, false, &format!("aborted: {e}"));
-                stop(&mut s, io, cfg, &now);
-                return;
             }
         }
-        s.cspace = Some(cs);
+    }
+
+    // start the next plan on a worker thread; the tick goes on with the path it has
+    let need_plan = s.path.is_empty() || s.last_plan.elapsed() >= cfg.replan_period;
+    if need_plan
+        && s.plan_job.is_none()
+        && let (Some(cs), Some(uuid)) = (s.cspace.clone(), s.goal.as_ref().map(|g| g.handle.uuid.as_u128()))
+        && let Some(mut planner) = s.planner.take()
+    {
+        // no path with the bump / IR marks: they are short-lived contacts that can seal a tight spot the
+        // robot is standing in. The worker retries once on the map and forbidden zones alone.
+        let marked = !s.bumps.points().is_empty() || !s.ir_marks.points().is_empty();
+        let bare_grid = marked.then(|| s.map.clone()).flatten().map(|mut g| {
+            cfg.forbidden.stamp(&mut g, 100);
+            g
+        });
+        let (pp, csp, from) = (cfg.pp.clone(), cfg.cs, (robot.x, robot.y));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let t = Instant::now();
+            let mut res = planner.lazy_theta_star(&cs, from, (gx, gy), &pp);
+            let mut used = cs;
+            let mut bare = false;
+            if res.is_err()
+                && let Some(g) = bare_grid
+            {
+                let bcs = Arc::new(CSpace::new(&g, &csp));
+                if let Ok(p) = planner.lazy_theta_star(&bcs, from, (gx, gy), &pp) {
+                    res = Ok(p);
+                    used = bcs;
+                    bare = true;
+                }
+            }
+            let _ = tx.send(PlanOut { planner, res, cs: used, bare, took: t.elapsed() });
+        });
+        s.plan_job = Some(PlanJob { rx, uuid });
+    }
+    if s.path.is_empty() {
+        // waiting for this goal's first plan
+        if s.coast_until.is_some_and(|t| Instant::now() < t) {
+            return;
+        }
+        stop(&mut s, io, cfg, &now);
+        return;
     }
 
     match cfg.mode {
@@ -794,6 +862,48 @@ fn tick(
     }
 }
 
+
+/// take a finished plan: smooth it, keep the current route if it is still free and not much longer,
+/// publish it and hand it to the controller. Err: no path to the goal.
+#[allow(clippy::too_many_arguments)]
+fn use_plan(
+    s: &mut State,
+    state: &Rc<RefCell<State>>,
+    io: &Rc<Io>,
+    cfg: &Cfg,
+    spawner: &LocalSpawner,
+    now: &r2r::builtin_interfaces::msg::Time,
+    robot: (f64, f64),
+    gyaw: Option<f64>,
+    res: Result<tb4_planning::Path, tb4_planning::PlanError>,
+    cs: &CSpace,
+) -> Result<(), tb4_planning::PlanError> {
+    let p = res?;
+    let pts = if cfg.smooth_iterations > 0 { tb4_planning::smooth(cs, &p.points, cfg.smooth_iterations, 0.3) } else { p.points };
+    // Field run 20261118_184838: among chair legs every 2 s replan picked another way round, and the
+    // robot circled for 45 s until the goal timed out. Keep the route it is on while that is still free,
+    // unless the new one is clearly shorter.
+    let pts = match remaining_free(cs, &s.path, robot) {
+        Some(rest) if tb4_planning::path_length(&pts) >= cfg.path_switch_ratio * tb4_planning::path_length(&rest) => s.path.clone(),
+        _ => pts,
+    };
+    let changed = pts != s.path;
+    s.path = pts;
+    let msg = path_msg(&cfg.map_frame, &s.path, now);
+    let _ = io.path.publish(&msg);
+    match cfg.mode {
+        // same route kept: leave MPPI's tracking state (rotate / goal reached) alone
+        Mode::Mppi if changed => s.mppi.set_path(&s.path, gyaw),
+        Mode::Mppi => {}
+        Mode::Nav2Controller if changed || s.follow.is_none() => {
+            // nav2 critics index path points, any-angle corners alone give them nothing to follow
+            let dense = tb4_planning::densify(&s.path, 0.05);
+            send_follow(s, state, io, cfg, spawner, path_msg(&cfg.map_frame, &dense, now));
+        }
+        Mode::Nav2Controller => {}
+    }
+    Ok(())
+}
 
 fn send_follow(s: &mut State, state: &Rc<RefCell<State>>, io: &Rc<Io>, cfg: &Cfg, spawner: &LocalSpawner, path: PathMsg) {
     let goal = FollowPath::Goal { path, controller_id: cfg.controller_id.clone(), ..Default::default() };

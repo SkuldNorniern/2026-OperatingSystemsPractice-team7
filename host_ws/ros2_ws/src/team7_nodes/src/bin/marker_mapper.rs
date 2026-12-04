@@ -114,6 +114,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ray_agree_m: p.f64("ray_agree_m", 0.0),
             ray_resid_m: p.f64("ray_resid_m", 0.0),
             tri_position: p.bool("tri_position", false),
+            // m: judge an id on its largest group of views, not on every place it was read; 0 = all views
+            cluster_radius: p.f64("cluster_radius", 0.0),
         };
         let out_dir = team7_nodes::expand_home(&p.string("output_dir", "~/team7_run"));
         let state = State {

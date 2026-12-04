@@ -222,10 +222,10 @@ prepare_live() {
     fi
   fi
   # camera JPEG quality is a live setting on the OAK-D node and a reboot resets it (95). CAMERA_JPEG_QUALITY sets it
-  # for the run (default 78; 85 gave 25 Hz at 450 px; 0 leaves it alone). Warning only.
-  if [ "${CAMERA_JPEG_QUALITY:-80}" != 0 ]; then
-    if timeout 20 ros2 param set /oakd oakd.rgb.preview.image_raw.compressed.jpeg_quality "${CAMERA_JPEG_QUALITY:-80}" >/dev/null 2>&1; then
-      echo "[*] camera jpeg quality ${CAMERA_JPEG_QUALITY:-80}"
+  # for the run (default 75; 85 gave 25 Hz at 450 px; 0 leaves it alone). Warning only.
+  if [ "${CAMERA_JPEG_QUALITY:-75}" != 0 ]; then
+    if timeout 20 ros2 param set /oakd oakd.rgb.preview.image_raw.compressed.jpeg_quality "${CAMERA_JPEG_QUALITY:-75}" >/dev/null 2>&1; then
+      echo "[*] camera jpeg quality ${CAMERA_JPEG_QUALITY:-75}"
     else
       echo "warning: could not set the camera jpeg quality (is the camera up?)" >&2
     fi
@@ -258,6 +258,13 @@ replay_relays() {
   [ "$RECORD_SET" = true ] && echo '[*] replay: recording option ignored, a replay never records' >&2
   # record:=false last, so it wins over anything passed through
   LAUNCH_ARGS=("${LAUNCH_ARGS[@]/use_sim_time:=false/use_sim_time:=true}" record:=false)
+  # a run folder holds its bag in rosbag_*/: use that, or the offset and time limit below read nothing
+  # (2026-12-04: replay of run 20261203_192924 got a 60 s mission limit and no start offset)
+  REPLAY_NAME=$(basename "${BAG%/}")
+  if [ ! -f "$BAG/metadata.yaml" ]; then
+    INNER=$(find "$BAG" -mindepth 2 -maxdepth 2 -name metadata.yaml -path '*/rosbag_*' | head -1)
+    [ -n "$INNER" ] && BAG=$(dirname "$INNER") && echo "[*] replay: bag $BAG"
+  fi
   TMP="$(mktemp -d)"
   # A live bag starts before the robot preparation, so it holds the /reset_pose jump (in run
   # 20261118_185946 from (4.69, 2.18) to (0, 0)). Start after it unless an offset was given.
@@ -336,12 +343,12 @@ class R(Node):
 rclpy.init()
 rclpy.spin(R(read_static(sys.argv[1])))
 PY
+  # only what the robot itself publishes. An exclude list let newer outputs of the recorded run through
+  # (2026-12-04: its /team7/path, mppi trajectory, camera fog and marker_approach overlapped the replay's
+  # own in the viewer, and the old marker_approach reached the new explorer).
   ros2 bag play "$BAG" --clock ${OFFSET:+--start-offset "$OFFSET"} \
-    --exclude-topics /map /map_updates /map_metadata /global_costmap/costmap /global_costmap/costmap_updates \
-      /global_costmap/costmap_raw /local_costmap/costmap /local_costmap/costmap_updates /local_costmap/costmap_raw \
-      /plan /received_global_plan /cmd_vel /cmd_vel_nav /cmd_vel_smoothed /cmd_vel_filtered /cmd_vel_unstamped \
-      /team7/frontiers /team7/goal /team7/targets /team7/mission_state /aruco_detections \
-      /navigate_to_pose/_action/status /navigate_to_pose/_action/feedback /collision_monitor_state \
+    --topics /scan /odom /imu /tf /tf_static /oakd/rgb/preview/image_raw/compressed /oakd/rgb/preview/camera_info \
+      /hazard_detection /ir_intensity /wheel_status /battery_state /dock_status \
       --remap /tf:=/old_tf /tf_static:=/old_tf_static > "$TMP/bag.log" 2>&1 &
   BAG_PID=$!
   PIDS+=($!)
@@ -372,7 +379,7 @@ fi
 # file still gets the last lines when the run is stopped.
 LOG_DIR="${RUN_DIR:-}"
 if [ -n "$BAG" ]; then
-  [ -n "$LOG_DIR" ] || LOG_DIR="$HOME/team7_runs/replay_$(basename "${BAG%/}")_$(date +%Y%m%d_%H%M%S_%N)"
+  [ -n "$LOG_DIR" ] || LOG_DIR="$HOME/team7_runs/replay_${REPLAY_NAME}_$(date +%Y%m%d_%H%M%S_%N)"
   mkdir -p "$LOG_DIR"
   LOG_DIR=$(cd "$LOG_DIR" && pwd)
   export ROS_LOG_DIR="$LOG_DIR/ros_logs"
@@ -398,6 +405,11 @@ if [ "$GRAPH" = true ]; then
   (sleep 15; LD_LIBRARY_PATH="$(tr ':' '\n' <<<"${LD_LIBRARY_PATH:-}" | grep -v '^/nix/' | paste -sd: -)" \
     exec ros2 run rqt_graph rqt_graph) > "$LOG_DIR/rqt_graph.log" 2>&1 &
   PIDS+=($!)
+fi
+# team7.launch.py opens team7_viz itself (viewer:=true, the default): a second copy here drew everything twice
+# (2026-12-04). Start it here only for --stock, or when the launch's viewer is off.
+if [ "$VIZ" = true ] && [ "$STOCK" = false ] && ! printf '%s\n' ${EXTRA[@]+"${EXTRA[@]}"} | grep -q '^viewer:=false'; then
+  VIZ=false
 fi
 if [ "$VIZ" = true ]; then
   # always the main workspace: the --stock cache builds only team7_nodes and team7_bringup

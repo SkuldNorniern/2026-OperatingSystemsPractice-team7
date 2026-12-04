@@ -114,6 +114,7 @@ pub(crate) fn diag_intersection(q: &[P2; 4]) -> P2 {
     ])
 }
 
+#[cfg(test)]
 pub(crate) fn point_segment_dist(p: P2, a: P2, b: P2) -> f64 {
     let ab = sub(b, a);
     let l2 = ab[0] * ab[0] + ab[1] * ab[1];
@@ -124,6 +125,26 @@ pub(crate) fn point_segment_dist(p: P2, a: P2, b: P2) -> f64 {
     };
     let t = t.clamp(0.0, 1.0);
     dist(p, [a[0] + t * ab[0], a[1] + t * ab[1]])
+}
+
+/// true if every point is within `eps` of some side of the quad: `point_segment_dist(p, side) <= eps` for
+/// one of the four sides, with the side vectors set up once and squared distances (no sqrt per point)
+pub(crate) fn within_quad_band(pts: &[(i32, i32)], q: &[P2; 4], eps: f64) -> bool {
+    let e2 = eps * eps;
+    let sides = [0, 1, 2, 3].map(|k| {
+        let a = q[k];
+        let ab = sub(q[(k + 1) % 4], a);
+        let l2 = ab[0] * ab[0] + ab[1] * ab[1];
+        (a, ab, if l2 > 0.0 { 1.0 / l2 } else { 0.0 })
+    });
+    pts.iter().all(|&(x, y)| {
+        let p = [x as f64, y as f64];
+        sides.iter().any(|&(a, ab, inv)| {
+            let t = (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) * inv).clamp(0.0, 1.0);
+            let (dx, dy) = (p[0] - a[0] - t * ab[0], p[1] - a[1] - t * ab[1]);
+            dx * dx + dy * dy <= e2
+        })
+    })
 }
 
 // Requires positive orientation (see signed_area).
@@ -158,9 +179,44 @@ pub(crate) fn corners_from_lines(lines: &[(P2, P2); 4]) -> Option<[P2; 4]> {
 }
 
 // Andrew's monotone chain; `pts` is sorted in place. Output has no repeated end point.
-pub(crate) fn convex_hull(pts: &mut [(i32, i32)], out: &mut Vec<P2>) {
+/// Convex hull of integer points without a sort: only the lowest and highest point of each column can be on
+/// the hull, and those come out already in (x, y) order. Same hull as `convex_hull`. `cols` is scratch.
+pub(crate) fn convex_hull_columns(pts: &[(i32, i32)], cols: &mut Vec<(i32, i32)>, out: &mut Vec<P2>) {
     out.clear();
+    let Some(x0) = pts.iter().map(|p| p.0).min() else { return };
+    let x1 = pts.iter().map(|p| p.0).max().unwrap();
+    // per column (lowest y, highest y); i32::MAX = no point in that column
+    cols.clear();
+    cols.resize((x1 - x0 + 1) as usize, (i32::MAX, i32::MIN));
+    for &(x, y) in pts {
+        let c = &mut cols[(x - x0) as usize];
+        c.0 = c.0.min(y);
+        c.1 = c.1.max(y);
+    }
+    let mut sorted: Vec<(i32, i32)> = Vec::with_capacity(cols.len() * 2);
+    for (i, &(lo, hi)) in cols.iter().enumerate() {
+        if lo == i32::MAX {
+            continue;
+        }
+        let x = x0 + i as i32;
+        sorted.push((x, lo));
+        if hi != lo {
+            sorted.push((x, hi));
+        }
+    }
+    hull_of_sorted(&sorted, out);
+}
+
+/// the hull with a full sort: the reference for convex_hull_columns
+#[cfg(test)]
+pub(crate) fn convex_hull(pts: &mut [(i32, i32)], out: &mut Vec<P2>) {
     pts.sort_unstable();
+    hull_of_sorted(pts, out);
+}
+
+/// Andrew's monotone chain over points sorted by (x, y)
+fn hull_of_sorted(pts: &[(i32, i32)], out: &mut Vec<P2>) {
+    out.clear();
     let n = pts.len();
     if n < 3 {
         out.extend(pts.iter().map(|&(x, y)| [x as f64, y as f64]));
@@ -220,4 +276,40 @@ pub(crate) fn max_area_quad(h: &[P2]) -> Option<[usize; 4]> {
         }
     }
     (best.0 > 0.0).then_some(best.1)
+}
+
+#[cfg(test)]
+mod hull_tests {
+    use super::*;
+
+    #[test]
+    fn column_hull_equals_the_sorted_hull() {
+        let mut r = 99u64;
+        let mut next = |m: i32| {
+            r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((r >> 33) % m as u64) as i32
+        };
+        for case in 0..500 {
+            let n = 1 + (case % 60) as usize;
+            let span = 2 + (case % 25);
+            let pts: Vec<(i32, i32)> = (0..n).map(|_| (next(span), next(span))).collect();
+            let (mut a, mut b, mut cols) = (Vec::new(), Vec::new(), Vec::new());
+            convex_hull(&mut pts.clone(), &mut a);
+            convex_hull_columns(&pts, &mut cols, &mut b);
+            assert_eq!(a, b, "case {case}: {pts:?}");
+        }
+    }
+
+    #[test]
+    fn band_check_matches_point_segment_dist() {
+        let q = [[10.3, 10.1], [40.7, 12.2], [38.1, 41.9], [8.8, 37.5]];
+        let pts: Vec<(i32, i32)> = (0..50).flat_map(|x| (0..50).map(move |y| (x, y))).collect();
+        for eps in [0.5, 1.0, 2.5, 4.0] {
+            for p in &pts {
+                let one = [*p];
+                let want = (0..4).any(|k| point_segment_dist([p.0 as f64, p.1 as f64], q[k], q[(k + 1) % 4]) <= eps);
+                assert_eq!(within_quad_band(&one, &q, eps), want, "{p:?} eps {eps}");
+            }
+        }
+    }
 }

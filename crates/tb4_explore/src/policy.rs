@@ -9,6 +9,12 @@ use crate::{Coverage, CoverageParams, ExploreParams, Frontier, View, find_fronti
 
 /// a lookahead pick still counts when a frontier this close to it is open when its goal succeeds (m)
 const CHAIN_RADIUS: f64 = 1.0;
+/// m: view targets this close count as the same wall patch
+const VIEW_SAME: f64 = 0.6;
+/// s after a reached view before a view of the same patch can be sent again
+const VIEW_RETRY_AFTER: f64 = 60.0;
+/// reached views of one patch after which it is not tried again
+const VIEW_MAX_VISITS: u32 = 2;
 
 #[derive(Debug, Clone)]
 pub struct ExplorerParams {
@@ -67,6 +73,10 @@ pub struct ExplorerParams {
     pub preempt_distance: f64,
     /// s a goal switched away from cannot be picked again
     pub switch_cooldown: f64,
+    /// rad: a goal switched to while driving must lie within this of the robot's heading; with none, the current
+    /// goal is finished and the next one picked from there. PI = off. Live 20261203_192924: switches flipped
+    /// between frontiers 10 m apart on opposite sides (132-148 s), turning the robot round mid-drive each time.
+    pub switch_max_turn: f64,
     /// approach on sight: markers the mapper holds but has not confirmed get close views from a few
     /// angles, before frontiers and camera views. None = off
     pub approach: Option<ApproachParams>,
@@ -125,6 +135,7 @@ impl Default for ExplorerParams {
                 min_free_fraction: 0.5,
                 gain_weight: 0.0,
                 gain_radius: 2.0,
+                clearance: 0.0,
             },
             coverage: Some({
                 let mut c = CoverageParams::default();
@@ -135,6 +146,7 @@ impl Default for ExplorerParams {
             look_around_turns: 3,
             preempt_distance: 0.5,
             switch_cooldown: 20.0,
+            switch_max_turn: std::f64::consts::PI,
             approach: Some(ApproachParams::default()),
             idle_fallback: false,
             patrol: false,
@@ -278,7 +290,10 @@ pub struct ActiveGoal {
 pub struct ExplorerPolicy {
     p: ExplorerParams,
     coverage: Coverage,
-    visited_views: Vec<(f64, f64)>,
+    /// targets of view goals reached: (target, time of the last visit, visits). A view near one waits
+    /// VIEW_RETRY_AFTER after a visit and is dropped for good after VIEW_MAX_VISITS (its wall stays unseen:
+    /// the camera cannot read it from there)
+    visited_views: Vec<((f64, f64), f64, u32)>,
     /// wall cells sent on a patrol goal, with the time their cooldown ends
     patrolled: Vec<((f64, f64), f64)>,
     /// goals that were reached (for the revisit penalty)
@@ -366,6 +381,14 @@ impl ExplorerPolicy {
         }
     }
 
+    /// the camera image's half field of view (rad, from camera_info), for the near-wall readability rule
+    /// (CoverageParams::image_half_fov); kept off when the marker half width is 0
+    pub fn set_image_half_fov(&mut self, half: f64) {
+        if let Some(c) = self.p.coverage.as_mut().filter(|c| c.marker_half_width > 0.0) {
+            c.image_half_fov = half;
+        }
+    }
+
     pub fn params(&self) -> &ExplorerParams {
         &self.p
     }
@@ -448,10 +471,11 @@ impl ExplorerPolicy {
         })
     }
 
-    /// mark wall cells the camera sees from `pose` (x, y, yaw); the node calls this at 5 Hz
-    pub fn update_coverage(&mut self, map: &Grid, pose: (f64, f64, f64)) {
+    /// mark wall cells the camera sees from `pose` (x, y, yaw) while turning at `turn_rate` rad/s (motion
+    /// blur, `CoverageParams::exposure`); the node calls this at 5 Hz
+    pub fn update_coverage(&mut self, map: &Grid, pose: (f64, f64, f64), turn_rate: f64) {
         if let Some(cp) = self.p.coverage.as_ref() {
-            self.coverage.update(map, pose, cp);
+            self.coverage.update_turning(map, pose, turn_rate, cp);
         }
     }
 
@@ -578,7 +602,7 @@ impl ExplorerPolicy {
         if open.is_empty() {
             return None;
         }
-        let clearance = DistanceField::from_grid(grid, ap.occupied_threshold, true);
+        let clearance = DistanceField::cached(grid, ap.occupied_threshold, true);
         let mut best: Option<(Viewpoint, u64)> = None;
         let cost = |v: &Viewpoint| robot.distance_to(v.x, v.y);
         for i in open {
@@ -630,8 +654,16 @@ impl ExplorerPolicy {
             if ok {
                 self.reached.push(goal);
             }
-            if let Some(t) = finished.as_ref().and_then(|a| a.view_target) {
-                self.visited_views.push(t);
+            // only a reached view counts: one cancelled as "wall seen" only lost its view in the list (the wall
+            // re-split as coverage grew), and counting it hid that wall for the rest of the run (sim seed 7: a
+            // marker never seen, 237 s with no goal)
+            if status == NavStatus::Succeeded
+                && let Some(t) = finished.as_ref().and_then(|a| a.view_target)
+            {
+                match self.visited_views.iter_mut().find(|(v, _, _)| dist(*v, t) <= VIEW_SAME) {
+                    Some(e) => *e = (t, now, e.2 + 1),
+                    None => self.visited_views.push((t, now, 1)),
+                }
             }
             if let Some((key, slot)) = finished.and_then(|a| a.approach) {
                 self.approach_result(key, slot, status, cancel_ok, now, out);
@@ -793,7 +825,11 @@ impl ExplorerPolicy {
                 .coverage
                 .views(m, (robot.x, robot.y), cp)
                 .into_iter()
-                .filter(|v| self.visited_views.iter().all(|t| dist(*t, v.target) > 0.6))
+                .filter(|v| {
+                    self.visited_views.iter().all(|&(t, at, n)| {
+                        dist(t, v.target) > VIEW_SAME || (n < VIEW_MAX_VISITS && now - at >= VIEW_RETRY_AFTER)
+                    })
+                })
                 .filter(|v| v.distance >= p.view_min_distance || v.cells >= p.view_min_cells)
                 .filter(|v| blacklist.iter().all(|b| dist(*b, (v.x, v.y)) > p.explore.blacklist_radius))
                 // abort zones are for frontiers past glass / gaps; camera views stand inside the room
@@ -923,7 +959,16 @@ impl ExplorerPolicy {
         } else if let Some((current, why)) = preempt {
             let mut exclude = blacklist.clone();
             exclude.push(current);
-            let next = select_goal_with_heading(&frontiers, &exclude, &p.explore, (robot.x, robot.y), robot.yaw, p.turn_weight);
+            // only frontiers ahead: no turning round mid-drive (see ExplorerParams::switch_max_turn)
+            let ahead: Vec<Frontier> = frontiers
+                .iter()
+                .filter(|f| {
+                    let a = (f.goal.1 - robot.y).atan2(f.goal.0 - robot.x) - robot.yaw;
+                    a.sin().atan2(a.cos()).abs() <= p.switch_max_turn
+                })
+                .cloned()
+                .collect();
+            let next = select_goal_with_heading(&ahead, &exclude, &p.explore, (robot.x, robot.y), robot.yaw, p.turn_weight);
             let Some(f) = next else {
                 self.set_viz(frontiers, views);
                 return; // nothing else to go to: finish this one
@@ -1506,6 +1551,59 @@ mod tests {
         assert!((next.x - goal.x).hypot(next.y - goal.y) > 0.5, "a different goal");
     }
 
+    /// corridor y 1-2 m, known free from x = `west` to `east` (m), walls along it; `open_west` / `open_east`
+    /// leave unknown past that end (a frontier), otherwise the end is walled
+    fn corridor(west: f64, east: f64, open_west: bool, open_east: bool) -> Grid {
+        let meta = GridMeta { width: 140, height: 60, resolution: 0.05, origin_x: 0.0, origin_y: 0.0 };
+        let mut g = Grid::filled(meta, UNKNOWN);
+        let (x0, x1) = ((west / 0.05) as u32, (east / 0.05) as u32);
+        for x in x0..x1 {
+            for y in 20..40 {
+                g.set(Cell { x, y }, 0);
+            }
+            g.set(Cell { x, y: 19 }, 100);
+            g.set(Cell { x, y: 40 }, 100);
+        }
+        for y in 19..41 {
+            if !open_west {
+                g.set(Cell { x: x0, y }, 100);
+            }
+            if !open_east {
+                g.set(Cell { x: x1 - 1, y }, 100);
+            }
+        }
+        g
+    }
+
+    /// driving east to a frontier that gets mapped on the way; the only frontier left is behind the robot
+    fn switch_behind(switch_max_turn: f64) -> (Option<GoalRequest>, u64) {
+        let p = ExplorerParams { switch_max_turn, look_around_turns: 0, ..params() };
+        let mut e = ExplorerPolicy::new(p, 0.0);
+        let g = corridor(1.0, 5.0, false, true);
+        let goal = sent(&e.tick(0.0, input(&g, Pose2::new(2.0, 1.5, 0.0), None, 0.0))).expect("east goal");
+        assert!(goal.x > 3.5, "first goal is the east end: {goal:?}");
+        e.goal_accepted((goal.x, goal.y));
+        // half way, heading east: the east end is mapped and walled; the corridor turns out to go on west
+        let g = corridor(0.5, 6.0, true, false);
+        let robot = Pose2::new(3.0, 1.5, 0.0);
+        let mut next = None;
+        for k in 1..5 {
+            next = next.or(sent(&e.tick(k as f64, input(&g, robot, None, k as f64))));
+        }
+        (next, e.stats().switched)
+    }
+
+    #[test]
+    fn a_mid_drive_switch_does_not_turn_the_robot_round() {
+        // off (PI): the old switch sends the robot back west at once
+        let (next, switched) = switch_behind(std::f64::consts::PI);
+        let next = next.expect("switch with the limit off");
+        assert!(next.x < 2.0 && switched == 1, "{next:?}");
+        // 90 deg: nothing ahead, so the current goal is finished first (no switch, no new goal)
+        let (next, switched) = switch_behind(std::f64::consts::FRAC_PI_2);
+        assert!(next.is_none() && switched == 0, "turned round mid-drive: {next:?}");
+    }
+
     /// 4 x 4 m known free square in a 6 x 6 m unknown map, walls on the left and bottom
     fn room() -> Grid {
         let meta = GridMeta { width: 120, height: 120, resolution: 0.05, origin_x: 0.0, origin_y: 0.0 };
@@ -1721,7 +1819,7 @@ mod tests {
         let sweep = |e: &mut ExplorerPolicy| {
             for (x, y) in [(1.0, 1.0), (1.0, 3.5), (3.5, 1.0), (3.5, 3.5), (2.5, 2.5)] {
                 for i in 0..36 {
-                    e.update_coverage(&g, (x, y, i as f64 * std::f64::consts::TAU / 36.0));
+                    e.update_coverage(&g, (x, y, i as f64 * std::f64::consts::TAU / 36.0), 0.0);
                 }
             }
         };

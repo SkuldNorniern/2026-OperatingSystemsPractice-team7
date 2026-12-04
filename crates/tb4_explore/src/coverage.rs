@@ -1,5 +1,29 @@
 use std::collections::VecDeque;
 
+/// FxHash-style hasher for cell keys: the default SipHash cost most of `views` (a lookup per wall cell per tick)
+#[derive(Default, Clone, Copy)]
+pub struct CellHasher(u64);
+
+impl std::hash::Hasher for CellHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(b as u64);
+        }
+    }
+    fn write_u64(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+    fn write_i64(&mut self, v: i64) {
+        self.write_u64(v as u64);
+    }
+}
+
+type CellHash = std::hash::BuildHasherDefault<CellHasher>;
+type CellSet = std::collections::HashSet<(i64, i64), CellHash>;
+
 use tb4_core::grid::{Cell, Grid, GridMeta};
 
 #[derive(Debug, Clone)]
@@ -23,6 +47,24 @@ pub struct CoverageParams {
     /// a wall cell only counts as seen if the camera met it at most this far off its normal (rad);
     /// a marker seen edge-on does not decode
     pub max_incidence: f64,
+    /// rad, half the camera image's field of view (atan(width / 2 / fx)); with `marker_half_width` a wall cell
+    /// only counts as seen when a marker centred on it fits inside the image: near a wall the edge of the
+    /// cone is not readable. 0 = off. Calibrated 2026-12-03: 600 px preview, fx 482, 0.555 rad (31.8 deg);
+    /// decodes in three live bags stayed inside this limit (26.6 deg at 0.25-0.5 m depth, 29.3 at 0.5-0.75)
+    pub image_half_fov: f64,
+    /// m, half the marker side (0.1 m markers: 0.05)
+    pub marker_half_width: f64,
+    /// m, wall closer than this along the camera axis is not readable (whole marker out of the image
+    /// vertically, nearest decode 0.24 m); 0 = off
+    pub min_view_depth: f64,
+    /// s, the camera's exposure time for the motion-blur limit; 0 = off. Turning at w rad/s smears the image
+    /// by w * exposure * fx pixels, a marker module (side / `marker_modules`) at depth d is fx * module / d
+    /// pixels wide: a wall cell only counts as seen while the smear stays under `max_blur_modules` of a module,
+    /// so the readable depth is max_blur_modules * module / (w * exposure)
+    pub exposure: f64,
+    /// marker side in modules, border included (5x5 ArUco + border: 7)
+    pub marker_modules: f64,
+    pub max_blur_modules: f64,
     #[cfg(test)]
     plain_range: bool,
 }
@@ -49,6 +91,12 @@ impl Default for CoverageParams {
             view_min_standoff: 0.6,
             min_clearance: 0.35,
             max_incidence: 1.3,
+            image_half_fov: 0.0,
+            marker_half_width: 0.05,
+            min_view_depth: 0.0,
+            exposure: 0.0,
+            marker_modules: 7.0,
+            max_blur_modules: 0.5,
             #[cfg(test)]
             plain_range: false,
         }
@@ -73,12 +121,27 @@ pub type Points = Vec<(f64, f64)>;
 /// which occupied cells have been inside the camera view, kept in world coordinates so the map can grow
 #[derive(Debug, Default, Clone)]
 pub struct Coverage {
-    seen: std::collections::HashSet<(i64, i64)>,
+    seen: CellSet,
     /// per seen cell: bit k set when the camera has seen it from direction bin k (see `bin_of`)
-    bins: std::collections::HashMap<(i64, i64), u8>,
+    bins: std::collections::HashMap<(i64, i64), u8, CellHash>,
     /// floor cells inside the camera cone, up to the wall or the reading distance (fog cleared)
-    floor: std::collections::HashSet<(i64, i64)>,
+    floor: CellSet,
     res: f64,
+}
+
+/// A marker centred where a ray `off` rad from the camera axis meets the wall `range` m away fits in the
+/// image: its depth along the axis is at least `min_view_depth`, and the marker's half width still fits
+/// between its centre and the image edge (tan(off) <= tan(image_half_fov) - half_width / depth).
+/// Far away this is the image edge; at 0.3 m it is 24.5 deg instead of 31.8 (600 px preview).
+fn readable_in_image(range: f64, off: f64, p: &CoverageParams) -> bool {
+    let depth = range * off.cos();
+    if p.min_view_depth > 0.0 && depth < p.min_view_depth {
+        return false;
+    }
+    if p.image_half_fov <= 0.0 {
+        return true;
+    }
+    depth > 0.0 && off.tan().abs() <= p.image_half_fov.tan() - p.marker_half_width / depth
 }
 
 /// Direction bin of a camera seen from a wall cell. `a` is the ray heading (the direction the camera
@@ -132,8 +195,23 @@ impl Coverage {
         (0..8usize).filter(|&k| (m & (1u8 << k)) == 0).collect()
     }
 
-    /// mark wall cells the camera sees from pose (x, y, yaw)
+    /// mark wall cells the camera sees from pose (x, y, yaw), standing still
     pub fn update(&mut self, g: &Grid, pose: (f64, f64, f64), p: &CoverageParams) {
+        self.update_turning(g, pose, 0.0, p);
+    }
+
+    /// readable depth (m) while turning at `turn_rate` rad/s, see `CoverageParams::exposure`
+    pub fn blur_depth(turn_rate: f64, p: &CoverageParams) -> f64 {
+        let w = turn_rate.abs();
+        if p.exposure <= 0.0 || w <= 0.0 || p.marker_half_width <= 0.0 {
+            return f64::INFINITY;
+        }
+        p.max_blur_modules * (2.0 * p.marker_half_width / p.marker_modules) / (w * p.exposure)
+    }
+
+    /// `update` for a camera turning at `turn_rate` rad/s: the motion blur shortens how deep walls are read
+    pub fn update_turning(&mut self, g: &Grid, pose: (f64, f64, f64), turn_rate: f64, p: &CoverageParams) {
+        let blur_depth = Self::blur_depth(turn_rate, p);
         if self.res <= 0.0 || (self.res - g.meta.resolution).abs() > 1e-9 {
             self.res = g.meta.resolution;
         }
@@ -166,6 +244,9 @@ impl Coverage {
                 #[cfg(test)]
                 let cos_inc = if p.plain_range { 1.0 } else { cos_inc };
                 if cos_inc < p.max_incidence.cos() || hit.range > p.range * cos_inc {
+                    continue;
+                }
+                if !readable_in_image(hit.range, a - pose.2, p) || hit.range * (a - pose.2).cos() > blur_depth {
                     continue;
                 }
                 let k = self.key(hx, hy);
@@ -240,7 +321,7 @@ impl Coverage {
                 want[g.index(c)] = touches_free;
             }
         }
-        let clearance = tb4_core::DistanceField::from_grid(g, p.occupied_threshold, true);
+        let clearance = Clearance::new(g, p);
         let mut seen = vec![false; w * h];
         let mut out = Vec::new();
         let mut q = VecDeque::new();
@@ -335,7 +416,7 @@ impl Coverage {
                 .then(b.1.total_cmp(&a.1))
                 .then(d2(b.3, from).total_cmp(&d2(a.3, from)))
         });
-        let clearance = tb4_core::DistanceField::from_grid(g, p.occupied_threshold, true);
+        let clearance = Clearance::new(g, p);
         for (_, _, c, pt) in cands.into_iter().take(PATROL_TRIES) {
             for k in self.unseen_bins(g, c) {
                 let toward = (k as f64 + 0.5) * std::f64::consts::FRAC_PI_4;
@@ -395,9 +476,44 @@ fn d2(a: (f64, f64), b: (f64, f64)) -> f64 {
 
 /// free, clear point about `standoff` from target with line of sight to it, nearest to robot.
 /// `toward` (rad) limits the points to within 45 degrees of that bearing from the target.
+/// Is a cell at least `min_clearance` from every occupied or unknown cell? The answer a full-map distance
+/// field gives (centre to centre, rounded to f32 the same way, cells outside the map never block), from the
+/// disc of offsets closer than that, nearest first: `views` only asks it for a few hundred candidate cells,
+/// where building the field cost 3.7 ms per decision.
+struct Clearance<'a> {
+    g: &'a Grid,
+    thr: i8,
+    offsets: Vec<(i64, i64)>,
+}
+
+impl<'a> Clearance<'a> {
+    fn new(g: &'a Grid, p: &CoverageParams) -> Self {
+        let res = g.meta.resolution;
+        let r = (p.min_clearance / res).ceil() as i64 + 1;
+        let mut offsets: Vec<(i64, i64)> = (-r..=r)
+            .flat_map(|dy| (-r..=r).map(move |dx| (dx, dy)))
+            .filter(|&(dx, dy)| ((((dx * dx + dy * dy) as f64).sqrt() * res) as f32 as f64) < p.min_clearance)
+            .collect();
+        offsets.sort_by_key(|&(dx, dy)| dx * dx + dy * dy);
+        Self { g, thr: p.occupied_threshold, offsets }
+    }
+
+    fn is_clear(&self, c: Cell) -> bool {
+        let (x, y) = (c.x as i64, c.y as i64);
+        !self.offsets.iter().any(|&(dx, dy)| {
+            self.g
+                .cell_checked(x + dx, y + dy)
+                .is_some_and(|n| {
+                    let v = self.g.get(n);
+                    v >= self.thr || v == tb4_core::grid::UNKNOWN
+                })
+        })
+    }
+}
+
 fn viewpoint(
     g: &Grid,
-    clearance: &tb4_core::DistanceField,
+    clearance: &Clearance,
     target: (f64, f64),
     robot: (f64, f64),
     cells: usize,
@@ -417,7 +533,7 @@ fn viewpoint(
             }
             let (x, y) = (target.0 + ring * a.cos(), target.1 + ring * a.sin());
             let Some(c) = g.world_to_cell(x, y) else { continue };
-            if !(0..p.occupied_threshold).contains(&g.get(c)) || (clearance.get(c) as f64) < p.min_clearance {
+            if !(0..p.occupied_threshold).contains(&g.get(c)) || !clearance.is_clear(c) {
                 continue;
             }
             let (dx, dy) = (target.0 - x, target.1 - y);
@@ -455,6 +571,91 @@ mod tests {
             g.set(Cell { x: 119, y }, 100);
         }
         g
+    }
+
+    /// wall cells (x = 5.95 m, the right wall) seen from a camera `d` m in front of it, facing it, as y values
+    fn seen_on_right_wall(d: f64, p: &CoverageParams) -> Vec<f64> {
+        seen_on_right_wall_turning(d, 0.0, p)
+    }
+
+    fn seen_on_right_wall_turning(d: f64, turn_rate: f64, p: &CoverageParams) -> Vec<f64> {
+        let g = room();
+        let mut cov = Coverage::new();
+        // camera at 5.95 - d (the base sits cam_offset behind it), looking +x at y = 2.0
+        cov.update_turning(&g, (5.95 - d - p.cam_offset, 2.0, 0.0), turn_rate, p);
+        let mut ys: Vec<f64> = (0..80u32)
+            .filter(|&y| cov.is_seen(&g, Cell { x: 119, y }))
+            .map(|y| g.cell_to_world(Cell { x: 119, y }).1)
+            .collect();
+        ys.sort_by(f64::total_cmp);
+        ys
+    }
+
+    #[test]
+    fn clearance_disc_agrees_with_the_distance_field() {
+        let mut g = room();
+        // scatter unknown and occupied cells
+        let mut r = 12345u64;
+        for _ in 0..400 {
+            r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let i = (r >> 33) as usize % g.data.len();
+            g.data[i] = if r & 1 == 0 { 100 } else { tb4_core::grid::UNKNOWN };
+        }
+        for min_clearance in [0.0, 0.05, 0.2, 0.35, 0.5] {
+            let p = CoverageParams { min_clearance, ..Default::default() };
+            let df = tb4_core::DistanceField::from_grid(&g, p.occupied_threshold, true);
+            let disc = Clearance::new(&g, &p);
+            for y in 0..g.meta.height {
+                for x in 0..g.meta.width {
+                    let c = Cell { x, y };
+                    assert_eq!(disc.is_clear(c), (df.get(c) as f64) >= min_clearance, "{c:?} at {min_clearance}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_fast_turn_only_counts_walls_near_enough_to_read_through_the_blur() {
+        // 10 ms exposure, 0.1 m markers of 7 modules, half a module of smear: readable to
+        // 0.5 * 0.0143 / (w * 0.01) m, 1.43 m at 0.5 rad/s, 0.55 m at 1.3 rad/s
+        let p = CoverageParams { range: 2.5, exposure: 0.01, ..Default::default() };
+        assert!((Coverage::blur_depth(1.3, &p) - 0.5 * 0.1 / 7.0 / 0.013).abs() < 1e-9);
+        let still = seen_on_right_wall_turning(1.0, 0.0, &p);
+        assert!(!still.is_empty());
+        assert_eq!(seen_on_right_wall_turning(1.0, 0.5, &p), still, "slow turn: blur under half a module at 1 m");
+        assert!(seen_on_right_wall_turning(1.0, -1.3, &p).is_empty(), "fast turn either way: 1 m is past 0.55 m");
+        assert!(!seen_on_right_wall_turning(0.45, 1.3, &p).is_empty(), "fast turn, close wall: still readable");
+        // exposure 0 (off): turning changes nothing
+        let off = CoverageParams { exposure: 0.0, ..p };
+        assert_eq!(seen_on_right_wall_turning(1.0, 1.3, &off), seen_on_right_wall_turning(1.0, 0.0, &off));
+    }
+
+    #[test]
+    fn near_a_wall_only_what_a_marker_fits_in_the_image_counts() {
+        // live yaml: 27 deg cone, 600 px preview (image half fov 31.8 deg), 0.1 m markers
+        let flat = CoverageParams { half_fov: 0.47, range: 1.92, ..Default::default() };
+        let calib = CoverageParams { image_half_fov: 0.555, min_view_depth: 0.25, ..flat.clone() };
+        let span = |ys: &[f64]| ys.last().unwrap() - ys.first().unwrap();
+        // 0.3 m from the wall: the flat cone claims +-27 deg, a marker only fits within +-24.5 deg
+        let (a, b) = (seen_on_right_wall(0.3, &flat), seen_on_right_wall(0.3, &calib));
+        assert!(!b.is_empty(), "the middle of the wall is readable at 0.3 m");
+        assert!(span(&b) < span(&a) - 0.02, "flat {:.2} m, calibrated {:.2} m", span(&a), span(&b));
+        assert!(span(&b) <= 2.0 * 0.3 * 24.6f64.to_radians().tan() + 0.06, "calibrated span {:.2} m", span(&b));
+        // 1.5 m away the image edge is past the 27 deg cone: nothing changes
+        assert_eq!(seen_on_right_wall(1.5, &flat), seen_on_right_wall(1.5, &calib));
+        // closer than the least readable depth: nothing counts as seen
+        assert!(seen_on_right_wall(0.2, &calib).is_empty());
+        assert!(!seen_on_right_wall(0.2, &flat).is_empty());
+    }
+
+    #[test]
+    fn readable_in_image_matches_the_calibration_table() {
+        let p = CoverageParams { image_half_fov: 0.555, ..Default::default() };
+        // limits from camera_info (fx 482, 600 px): 24.5 deg at 0.3 m depth, 27.6 at 0.5, 29.8 at 1.0
+        for (depth, limit) in [(0.3f64, 24.5f64), (0.5, 27.6), (1.0, 29.8)] {
+            let at = |deg: f64| readable_in_image(depth / deg.to_radians().cos(), deg.to_radians(), &p);
+            assert!(at(limit - 0.5) && !at(limit + 0.5), "depth {depth}: limit {limit} deg");
+        }
     }
 
     #[test]

@@ -44,6 +44,12 @@ pub struct ExploreParams {
     pub gain_weight: f64,
     /// m, radius around a frontier's centroid in which unknown cells count towards its gain
     pub gain_radius: f64,
+    /// m a frontier goal and the way to it must stay from obstacles (cells >= traversable_threshold), as the
+    /// planner keeps its robot radius; 0 = off. Without it the explorer walked 1-cell gaps the robot cannot
+    /// pass, and the navigator answered NoPath at once: 60 such aborts, about 4 min, in live 20261203_192924.
+    /// Frontiers are still found the same way; only the goal moves back to the robot-reachable part of the
+    /// way, or the frontier is dropped when no part of it is reachable.
+    pub clearance: f64,
 }
 
 impl Default for ExploreParams {
@@ -65,8 +71,83 @@ impl Default for ExploreParams {
             min_free_fraction: 0.0,
             gain_weight: 0.0,
             gain_radius: 2.0,
+            clearance: 0.0,
         }
     }
+}
+
+#[cfg(test)]
+fn is_frontier(g: &Grid, c: Cell, thr: i8) -> bool {
+    let w = g.meta.width as usize;
+    let i = g.index(c);
+    is_free(g.data[i], thr) && neighbours4(i, w, g.meta.height as usize).any(|j| g.data[j] == UNKNOWN)
+}
+
+/// the 4-neighbours of cell index `i` in a `w` x `h` grid, in the order +x, -x, +y, -y
+#[inline]
+fn neighbours4(i: usize, w: usize, h: usize) -> impl Iterator<Item = usize> {
+    let (x, y) = (i % w, i / w);
+    [
+        (x + 1 < w).then(|| i + 1),
+        (x > 0).then(|| i - 1),
+        (y + 1 < h).then(|| i + w),
+        (y > 0).then(|| i - w),
+    ]
+    .into_iter()
+    .flatten()
+}
+
+/// Cells closer than `clearance` (m, centre to centre) to an obstacle (>= `thr`; unknown is not one): the cells
+/// a full distance field puts under `clearance`, with the same f32 rounding, but only a disc stamped around
+/// each obstacle cell. On a 731x670 map the distance field was 5 ms of the 13 ms frontier search.
+fn near_obstacle(g: &Grid, thr: i8, clearance: f64) -> Vec<bool> {
+    let (w, h) = (g.meta.width as i64, g.meta.height as i64);
+    let res = g.meta.resolution;
+    let r = (clearance / res).ceil() as i64 + 1;
+    let disc: Vec<(i64, i64)> = (-r..=r)
+        .flat_map(|dy| (-r..=r).map(move |dx| (dx, dy)))
+        .filter(|&(dx, dy)| ((((dx * dx + dy * dy) as f64).sqrt() * res) as f32) < clearance as f32)
+        .collect();
+    let mut near = vec![false; g.data.len()];
+    for (i, &v) in g.data.iter().enumerate() {
+        if v < thr {
+            continue;
+        }
+        let (x, y) = (i as i64 % w, i as i64 / w);
+        for &(dx, dy) in &disc {
+            let (nx, ny) = (x + dx, y + dy);
+            if nx >= 0 && ny >= 0 && nx < w && ny < h {
+                near[(ny * w + nx) as usize] = true;
+            }
+        }
+    }
+    near
+}
+
+/// cells the robot body can reach from `start`: free cells at least `clearance` from an obstacle, plus any free
+/// cell within `escape` cells of the start (a robot parked next to a wall must still get out; the planner snaps
+/// its start the same way). Returns BFS steps per cell (u32::MAX = not reachable).
+fn robot_flood(g: &Grid, start: Cell, p: &ExploreParams, escape: i64) -> Vec<u32> {
+    let (w, h) = (g.meta.width as usize, g.meta.height as usize);
+    let near = near_obstacle(g, p.traversable_threshold, p.clearance);
+    let mut steps = vec![u32::MAX; w * h];
+    let root = g.index(start);
+    steps[root] = 0;
+    let mut q = VecDeque::from([root]);
+    let (sx, sy) = (start.x as i64, start.y as i64);
+    while let Some(i) = q.pop_front() {
+        for j in neighbours4(i, w, h) {
+            if steps[j] != u32::MAX || !is_free(g.data[j], p.traversable_threshold) {
+                continue;
+            }
+            let near_start = ((j % w) as i64 - sx).pow(2) + ((j / w) as i64 - sy).pow(2) <= escape * escape;
+            if !near[j] || near_start {
+                steps[j] = steps[i] + 1;
+                q.push_back(j);
+            }
+        }
+    }
+    steps
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -84,16 +165,6 @@ pub struct Frontier {
 #[inline]
 fn is_free(v: i8, thr: i8) -> bool {
     (0..thr).contains(&v)
-}
-
-fn is_frontier(g: &Grid, c: Cell, thr: i8) -> bool {
-    if !is_free(g.get(c), thr) {
-        return false;
-    }
-    let (x, y) = (c.x as i64, c.y as i64);
-    [(1, 0), (-1, 0), (0, 1), (0, -1)]
-        .iter()
-        .any(|(dx, dy)| g.cell_checked(x + dx, y + dy).is_some_and(|n| g.get(n) == UNKNOWN))
 }
 
 /// share of known-free cells within `radius` (m) of the centroid of `members`
@@ -120,7 +191,8 @@ fn free_fraction(g: &Grid, members: &[usize], radius: f64, free_thr: i8) -> f64 
 fn unknown_pocket(g: &Grid, members: &[usize], area: f64) -> bool {
     let w = g.meta.width as usize;
     let limit = (area / (g.meta.resolution * g.meta.resolution)).ceil() as usize;
-    let mut seen = std::collections::HashSet::new();
+    let mut seen: std::collections::HashSet<usize, std::hash::BuildHasherDefault<coverage::CellHasher>> =
+        std::collections::HashSet::default();
     let mut queue = VecDeque::new();
     for &i in members {
         let (x, y) = ((i % w) as i64, (i / w) as i64);
@@ -176,30 +248,34 @@ pub fn find_frontiers(g: &Grid, robot: (f64, f64), p: &ExploreParams) -> Vec<Fro
     // Flood only traversable cells connected to the robot. Euclidean distance
     // alone selected frontiers behind walls and in disconnected map islands.
     let root = g.index(start);
-    let mut steps = vec![usize::MAX; w * h];
-    let mut parent = vec![usize::MAX; w * h];
-    steps[root] = 0;
-    parent[root] = root;
-    let mut reachable = VecDeque::from([root]);
-    while let Some(i) = reachable.pop_front() {
-        let (x, y) = ((i % w) as i64, (i / w) as i64);
-        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-            if let Some(c) = g.cell_checked(x + dx, y + dy) {
-                let j = g.index(c);
-                if steps[j] == usize::MAX && is_free(g.get(c), p.traversable_threshold) {
+    // where the robot body fits (see ExploreParams::clearance); 0.4 m around the start always counts.
+    // Independent of the flood below, so it runs on a second thread meanwhile (3.6 + 4.3 ms on a 731x670 map)
+    let (body, (steps, parent)) = std::thread::scope(|sc| {
+        let body = (p.clearance > 0.0)
+            .then(|| sc.spawn(|| robot_flood(g, start, p, (0.4 / g.meta.resolution).ceil() as i64)));
+        let mut steps = vec![u32::MAX; w * h];
+        let mut parent = vec![u32::MAX; w * h];
+        steps[root] = 0;
+        parent[root] = root as u32;
+        let mut reachable = VecDeque::from([root]);
+        while let Some(i) = reachable.pop_front() {
+            for j in neighbours4(i, w, h) {
+                if steps[j] == u32::MAX && is_free(g.data[j], p.traversable_threshold) {
                     steps[j] = steps[i] + 1;
-                    parent[j] = i;
+                    parent[j] = i as u32;
                     reachable.push_back(j);
                 }
             }
         }
-    }
+        (body.map(|h| h.join().expect("body flood")), (steps, parent))
+    });
+    // a goal is moved back at most this far (cells) along its path to a cell the body reaches
+    let max_backoff = (1.0 / g.meta.resolution).ceil() as usize;
     let mut flag = vec![false; w * h];
-    for y in 0..h {
-        for x in 0..w {
-            let c = Cell { x: x as u32, y: y as u32 };
-            flag[g.index(c)] = steps[g.index(c)] != usize::MAX && is_frontier(g, c, p.free_threshold);
-        }
+    for i in 0..w * h {
+        flag[i] = steps[i] != u32::MAX
+            && is_free(g.data[i], p.free_threshold)
+            && neighbours4(i, w, h).any(|j| g.data[j] == UNKNOWN);
     }
 
     let mut seen = vec![false; w * h];
@@ -275,11 +351,26 @@ pub fn find_frontiers(g: &Grid, robot: (f64, f64), p: &ExploreParams) -> Vec<Fro
         };
         while goal_index != root && (!clear_of_unknown(goal_index)
             || !is_free(g.data[goal_index], p.free_threshold)) {
-            goal_index = parent[goal_index];
+            goal_index = parent[goal_index] as usize;
+        }
+        // the robot body must reach the goal: step back along the path to the first cell it reaches, or drop
+        // the frontier (behind a gap narrower than the robot: the planner would answer NoPath)
+        let mut body_steps = None;
+        if let Some(body) = body.as_ref() {
+            let mut back = 0;
+            while body[goal_index] == u32::MAX && goal_index != root && back < max_backoff {
+                goal_index = parent[goal_index] as usize;
+                back += 1;
+            }
+            if body[goal_index] == u32::MAX {
+                continue;
+            }
+            body_steps = Some(body[goal_index]);
         }
         let goal = to_world(goal_index);
         let size_m = n * g.meta.resolution;
-        let distance = steps[goal_index] as f64 * g.meta.resolution;
+        // the robot's way when the body check is on (it can be longer, round a narrow gap)
+        let distance = body_steps.unwrap_or(steps[goal_index]) as f64 * g.meta.resolution;
         let gain = if p.gain_weight > 0.0 { unknown_area(g, &members, p.gain_radius) } else { 0.0 };
         out.push(Frontier {
             cells: members.len(),
@@ -336,6 +427,25 @@ fn dist2(a: (f64, f64), b: (f64, f64)) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn near_obstacle_matches_the_distance_field() {
+        let meta = GridMeta { width: 90, height: 70, resolution: 0.05, origin_x: 0.0, origin_y: 0.0 };
+        let mut g = Grid::filled(meta, 0);
+        let mut r = 99u64;
+        for _ in 0..300 {
+            r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let i = (r >> 33) as usize % g.data.len();
+            g.data[i] = [100i8, 70, UNKNOWN, 64][(r & 3) as usize];
+        }
+        let df = tb4_core::DistanceField::from_grid(&g, 65, false);
+        for clearance in [0.0, 0.05, 0.1836, 0.25, 0.4] {
+            let near = near_obstacle(&g, 65, clearance);
+            for (i, &n) in near.iter().enumerate() {
+                assert_eq!(n, !(df.dist[i] >= clearance as f32), "cell {i} at {clearance}");
+            }
+        }
+    }
     use tb4_core::grid::GridMeta;
 
     fn partial_map() -> Grid {
@@ -351,6 +461,57 @@ mod tests {
             g.set(Cell { x: i, y: 0 }, 100);
         }
         g
+    }
+
+    /// 3 x 3 m known room (0.05 m cells) with a wall at x = 3 m; past it free cells run into unknown.
+    /// The wall has a gap `gap` cells wide, centred at y = 1.5 m.
+    fn room_with_gap(gap: u32) -> Grid {
+        let meta = GridMeta { width: 120, height: 60, resolution: 0.05, origin_x: 0.0, origin_y: 0.0 };
+        let mut g = Grid::filled(meta, UNKNOWN);
+        for y in 0..60 {
+            for x in 0..80 {
+                g.set(Cell { x, y }, 0);
+            }
+            g.set(Cell { x: 60, y }, if (30 - gap / 2..30 - gap / 2 + gap).contains(&y) { 0 } else { 100 });
+        }
+        for i in 0..60 {
+            g.set(Cell { x: 0, y: i }, 100);
+        }
+        for x in 0..120 {
+            g.set(Cell { x, y: 0 }, 100);
+            g.set(Cell { x, y: 59 }, 100);
+        }
+        g
+    }
+
+    #[test]
+    fn clearance_drops_frontiers_behind_a_gap_narrower_than_the_robot() {
+        let p = ExploreParams { min_frontier_cells: 8, frontier_segment_length: 1.2, traversable_threshold: 65, ..Default::default() };
+        let robot = (1.0, 1.5);
+        let past = |fs: &[Frontier]| fs.iter().filter(|f| f.goal.0 > 3.05).count();
+        // 0.15 m gap: a 0.18 m radius robot cannot pass, the old flood went through it
+        let narrow = room_with_gap(3);
+        assert!(past(&find_frontiers(&narrow, robot, &p)) > 0, "without clearance the far side is reachable");
+        let with = find_frontiers(&narrow, robot, &ExploreParams { clearance: 0.18, ..p.clone() });
+        assert_eq!(past(&with), 0, "goal past a 0.15 m gap: {with:?}");
+        // 0.6 m gap: the robot passes, the frontier stays
+        let wide = room_with_gap(12);
+        let with = find_frontiers(&wide, robot, &ExploreParams { clearance: 0.18, ..p.clone() });
+        assert!(past(&with) > 0, "goal past a 0.6 m gap was dropped: {with:?}");
+        // every goal it keeps is clear of obstacles, apart from the escape disc round the robot
+        let df = tb4_core::DistanceField::from_grid(&wide, 65, false);
+        for f in &with {
+            let near_robot = (f.goal.0 - robot.0).hypot(f.goal.1 - robot.1) <= 0.45;
+            assert!(near_robot || df.at(f.goal.0, f.goal.1) >= 0.18, "goal {:?} too close to a wall", f.goal);
+        }
+    }
+
+    #[test]
+    fn a_robot_parked_at_a_wall_still_gets_goals_with_clearance() {
+        // robot 0.1 m from the left wall (inside its own radius): the escape disc lets it out
+        let g = room_with_gap(12);
+        let p = ExploreParams { min_frontier_cells: 8, frontier_segment_length: 1.2, traversable_threshold: 65, clearance: 0.18, ..Default::default() };
+        assert!(!find_frontiers(&g, (0.1, 1.5), &p).is_empty());
     }
 
     #[test]

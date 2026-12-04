@@ -103,6 +103,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             marker_half_width: p.f64("camera_marker_half_width", 0.0),
             min_view_depth: p.f64("camera_min_depth", 0.0),
             exposure: p.f64("camera_exposure", 0.0),
+            max_turn_rate: p.f64("camera_max_turn_rate", 0.0),
             ..CoverageParams::default()
         }),
         view_detour: p.f64("view_detour", 0.0),

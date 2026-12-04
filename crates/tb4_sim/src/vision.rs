@@ -24,11 +24,14 @@ pub struct VisionParams {
     pub p_detect: f64,
     /// detection probability at `CameraParams::detect_min_side_px`, rising linearly to `p_detect`
     pub p_detect_small: f64,
+    /// rad/s: frames taken while the robot turned faster are dropped, like marker_mapper's max_turn_rate
+    /// (team7.yaml 0.3); 0 = off
+    pub max_turn_rate: f64,
 }
 
 impl Default for VisionParams {
     fn default() -> Self {
-        Self { enabled: true, bearing_sigma: 1f64.to_radians(), pnp_sigma: 0.06, assumed_size: 0.10, p_detect: 0.95, p_detect_small: 0.2 }
+        Self { enabled: true, bearing_sigma: 1f64.to_radians(), pnp_sigma: 0.06, assumed_size: 0.10, p_detect: 0.95, p_detect_small: 0.2, max_turn_rate: 0.3 }
     }
 }
 

@@ -87,6 +87,9 @@ pub struct SimConfig {
 pub fn team7_explorer_params() -> ExplorerParams {
     let cov = CoverageParams { half_fov: 0.52, range: 1.5, max_incidence: 1.3, standoff: 1.0, max_cluster_cells: 32, ..Default::default() };
     ExplorerParams {
+        abort_single_duration: 20.0,
+        view_min_distance: 0.5,
+        view_min_cells: 12,
         approach_budget: 0.0,
         idle_fallback: false,
         patrol: false,
@@ -124,12 +127,14 @@ pub fn team7_explorer_params() -> ExplorerParams {
             gain_weight: 0.0,
             gain_radius: 2.0,
                 min_free_fraction: 0.5,
+            clearance: 0.0,
         },
         coverage: Some(cov),
         view_detour: 1.0,
         look_around_turns: 3,
         preempt_distance: 0.5,
         switch_cooldown: 20.0,
+        switch_max_turn: std::f64::consts::PI,
         approach: Some(ApproachParams::default()),
     }
 }
@@ -156,7 +161,9 @@ impl SimConfig {
             lidar: LidarParams::default(),
             camera: CameraParams::default(),
             odom: OdomParams::default(),
-            slam: SlamParams { resolution: 0.05, min_travel_dist: 0.1, min_travel_yaw: 0.1, max_range: 8.0, loop_prefer_oldest: false, ..SlamParams::default() },
+            slam: SlamParams { resolution: 0.05, min_travel_dist: 0.1, min_travel_yaw: 0.1, max_range: 8.0, loop_prefer_oldest: false,
+                // inline: sim time runs ~10x wall time, a background redraw would land seconds of sim time late
+                background_redraw: false, ..SlamParams::default() },
             nav: NavParams::team7(),
             chain: ChainParams::default(),
             explorer: team7_explorer_params(),
@@ -198,6 +205,16 @@ impl SimConfig {
         if let Some(f) = k.strip_prefix("mppi.") {
             return self.nav.mppi.set(f, x).map_err(|e| format!("--set {kv}: {e}"));
         }
+        // a few SLAM front-end parameters, e.g. slam.prior_weight_ang=4
+        if let Some(f) = k.strip_prefix("slam.") {
+            match f {
+                "prior_weight_ang" => self.slam.prior_weight_ang = x,
+                "prior_weight_lin" => self.slam.prior_weight_lin = x,
+                "search_ang" => self.slam.search_ang = x,
+                _ => return Err(format!("--set {kv}: unknown slam parameter")),
+            }
+            return Ok(());
+        }
         let e = &mut self.explorer;
         match k {
             "goal_timeout" => e.goal_timeout = x,
@@ -214,6 +231,7 @@ impl SimConfig {
             "blacklist_radius" => e.explore.blacklist_radius = x,
             "camera_range" => e.coverage.iter_mut().for_each(|c| c.range = x),
             "view_standoff" => e.coverage.iter_mut().for_each(|c| c.standoff = x),
+            "camera_exposure" => e.coverage.iter_mut().for_each(|c| c.exposure = x),
             "view_detour" => e.view_detour = x,
             "preempt_distance" => e.preempt_distance = x,
             "switch_cooldown" => e.switch_cooldown = x,
@@ -353,6 +371,8 @@ pub struct Sim {
     next_nav: f64,
     next_explore: f64,
     next_cov: f64,
+    /// estimated yaw and time at the last coverage update: the turn rate for the blur limit
+    cov_yaw: Option<(f64, f64)>,
     next_cam: f64,
     slow_until: f64,
     last_view: Vec<Option<((f64, f64), f64)>>,
@@ -406,6 +426,7 @@ impl Sim {
             next_nav: 0.0,
             next_explore: cfg.explorer_start + cfg.explorer_period,
             next_cov: cfg.explorer_start + cfg.coverage_period,
+            cov_yaw: None,
             next_cam: 0.0,
             slow_until: f64::NEG_INFINITY,
             last_view: vec![None; cfg.world.markers.len()],
@@ -518,7 +539,9 @@ impl Sim {
         if t + 1e-9 >= self.cfg.explorer_start && Self::due(&mut self.next_cov, t, self.cfg.coverage_period) {
             let est = self.estimate();
             if let Some(m) = self.map.as_ref() {
-                self.explorer.update_coverage(m, (est.x, est.y, est.yaw));
+                let rate = self.cov_yaw.map_or(0.0, |(y, at)| if t - at > 1e-6 { wrap(est.yaw - y) / (t - at) } else { 0.0 });
+                self.cov_yaw = Some((est.yaw, t));
+                self.explorer.update_coverage(m, (est.x, est.y, est.yaw), rate);
                 // marker face cell (just behind the face) in the map frame: did coverage count it?
                 for (i, mk) in self.cfg.world.markers.iter().enumerate() {
                     if self.m.markers[i].coverage_seen.is_some() {

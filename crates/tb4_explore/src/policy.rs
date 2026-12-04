@@ -9,6 +9,8 @@ use crate::{Coverage, CoverageParams, ExploreParams, Frontier, View, find_fronti
 
 /// a lookahead pick still counts when a frontier this close to it is open when its goal succeeds (m)
 const CHAIN_RADIUS: f64 = 1.0;
+/// s: longest hold at a reached view for a frame the marker mapper keeps (see `await_still`)
+const VIEW_HOLD: f64 = 1.5;
 
 #[derive(Debug, Clone)]
 pub struct ExplorerParams {
@@ -306,6 +308,10 @@ pub struct ExplorerPolicy {
     /// goals switched away from, with the time
     recent: Vec<((f64, f64), f64)>,
     next_goal_after: f64,
+    /// a view was reached while the camera turned too fast to read (coverage max_turn_rate / exposure):
+    /// hold until a coverage update with a usable frame, at most VIEW_HOLD s
+    await_still: bool,
+    still_frame: bool,
     costmap_stale: bool,
     finished_exploring: bool,
     /// look-around turns left before waiting for the map (reset when a real goal is found)
@@ -340,6 +346,8 @@ impl ExplorerPolicy {
             region_res: 0.0,
             recent: Vec::new(),
             next_goal_after: now,
+            await_still: false,
+            still_frame: false,
             costmap_stale: false,
             finished_exploring: false,
             spins_left: p.look_around_turns,
@@ -467,6 +475,9 @@ impl ExplorerPolicy {
     /// blur, `CoverageParams::exposure`); the node calls this at 5 Hz
     pub fn update_coverage(&mut self, map: &Grid, pose: (f64, f64, f64), turn_rate: f64) {
         if let Some(cp) = self.p.coverage.as_ref() {
+            if Coverage::blur_depth(turn_rate, cp) > 0.0 {
+                self.still_frame = true;
+            }
             self.coverage.update_turning(map, pose, turn_rate, cp);
         }
     }
@@ -615,6 +626,10 @@ impl ExplorerPolicy {
     }
 
     fn tick_inner(&mut self, now: f64, input: TickInput, out: &mut Vec<Action>) {
+        if self.await_still && (self.still_frame || now >= self.next_goal_after) {
+            self.await_still = false;
+            self.next_goal_after = self.next_goal_after.min(now);
+        }
         // mission-wide approach time: count the time since the last tick while an approach goal is accepted
         if let Some(prev) = self.last_tick
             && self.active.as_ref().is_some_and(|a| a.kind == GoalKind::Approach && a.accepted && !a.cancelling)
@@ -651,6 +666,7 @@ impl ExplorerPolicy {
             // marker never seen, 237 s with no goal). 30 sim seeds against counting every finished view: no
             // goal 174 -> 104 s (median), all-confirmed 23 -> 24 of 30, mean 387 -> 391 s (no clear change).
             // Retrying reached views after 60 s was slower.
+            let view_reached = status == NavStatus::Succeeded && finished.as_ref().is_some_and(|a| a.view_target.is_some());
             if status == NavStatus::Succeeded
                 && let Some(t) = finished.as_ref().and_then(|a| a.view_target)
             {
@@ -665,6 +681,15 @@ impl ExplorerPolicy {
             // a view cancelled because its wall got seen on the way is done, not failed (sim studio:
             // 23 such cancels cost 5 s each)
             self.next_goal_after = if ok { now } else { now + p.retry_delay };
+            // a reached view counts as visited, so its wall must get one frame the mapper keeps: the arrival
+            // turn is often faster than marker_mapper's max_turn_rate, and chaining straight on left the wall
+            // unread for good (sim 1.3 rad/s, mapper filter: 11/20 confirmed vs 17/20 not modelling it)
+            if view_reached && p.coverage.as_ref().is_some_and(|c| c.max_turn_rate > 0.0 || c.exposure > 0.0) {
+                self.await_still = true;
+                self.still_frame = false;
+                self.next_goal_after = now + VIEW_HOLD;
+                chain_goal = None;
+            }
             out.push(Action::Info(format!("goal ({:.2}, {:.2}) finished: {status:?}", goal.0, goal.1)));
             match status {
                 NavStatus::Succeeded => self.stats.succeeded += 1,

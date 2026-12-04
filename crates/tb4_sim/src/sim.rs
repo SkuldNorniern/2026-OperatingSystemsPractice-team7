@@ -86,7 +86,9 @@ pub struct SimConfig {
 /// explorer section of team7.yaml (working tree values of 2026-11-19)
 pub fn team7_explorer_params() -> ExplorerParams {
     // exposure as the sim camera (CameraParams::exposure): the coverage counts what blur still lets it read
-    let cov = CoverageParams { half_fov: 0.52, range: 1.5, max_incidence: 1.3, standoff: 1.0, max_cluster_cells: 32, exposure: 0.01, ..Default::default() };
+    let cov = CoverageParams { half_fov: 0.52, range: 1.5, max_incidence: 1.3, standoff: 1.0, max_cluster_cells: 32, exposure: 0.01,
+        // like team7.yaml: the mapper drops frames turning faster than 0.3 rad/s, so they see nothing
+        max_turn_rate: 0.3, ..Default::default() };
     ExplorerParams {
         abort_single_duration: 20.0,
         view_min_distance: 0.5,
@@ -236,6 +238,14 @@ impl SimConfig {
             "blacklist_radius" => e.explore.blacklist_radius = x,
             "camera_range" => e.coverage.iter_mut().for_each(|c| c.range = x),
             "view_standoff" => e.coverage.iter_mut().for_each(|c| c.standoff = x),
+            // the coverage's blur model alone (the camera keeps its blur): what the turn-aware wedge is worth
+            "coverage_exposure" => e.coverage.iter_mut().for_each(|c| c.exposure = x),
+            "coverage_max_turn_rate" => e.coverage.iter_mut().for_each(|c| c.max_turn_rate = x),
+            // marker_mapper's max_turn_rate and the coverage's together
+            "marker_max_turn_rate" => {
+                self.vision.max_turn_rate = x;
+                e.coverage.iter_mut().for_each(|c| c.max_turn_rate = x);
+            }
             // the camera's blur and the coverage's model of it move together
             "camera_exposure" => {
                 e.coverage.iter_mut().for_each(|c| c.exposure = x);
@@ -660,6 +670,10 @@ impl Sim {
         let (truth, est) = (self.robot.pose, self.estimate());
         let n = self.cfg.world.markers.len();
         let mut detected = Vec::new();
+        // marker_mapper drops frames taken during a fast turn
+        if self.cfg.vision.max_turn_rate > 0.0 && self.robot.w.abs() > self.cfg.vision.max_turn_rate {
+            return false;
+        }
         for (i, mk) in self.cfg.world.markers.iter().chain(&self.cfg.world.decoys).enumerate() {
             let Some((_, obs)) = detect(&self.cfg.world, truth, est, mk, &self.cfg.camera, &self.cfg.vision, self.robot.w, &mut self.vision_rng)
             else {

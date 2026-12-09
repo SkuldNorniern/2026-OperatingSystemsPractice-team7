@@ -81,7 +81,7 @@ explorer:
     abort_ban_duration: 600.0  # s, the whole run: glass does not move, and after 120 s the robot went back to it
     abort_ban_max_radius: 3.0  # m; a single abort bans 1 m, aborts close together grow the zone (2 m, 3 m) for the whole run: repeated aborts while moving around an area ban that area
                                # glass, each next frontier just past the last 2 m disc
-    ban_region_cost: 0        # 0 = off: no region bans (a cut-off search banned 25 000 cells, ~14 % of the map, in replay 06:38). Only spot bans remain; the glass west corridor is the forbidden polygon (navigator).
+    ban_region_cost: 0        # 0 = off: no region bans (a cut-off search banned 25 000 cells, ~14 % of the map, in replay 06:38). Only spot bans remain; glass is found by bumper marks and abort bans.
                                # if that region does not reach the robot: fog over the area behind glass / gaps.
                                # An abort in reachable space bans only its spot (no circles in the room)
     ban_region_max_cells: 62500  # 100 m2 at 0.04 m cells (was 40000 at 0.05)
@@ -238,14 +238,9 @@ navigator:
     wz_max: 0.7
     goal_tolerance_xy: 0.15
     goal_tolerance_yaw: 0.3
-    # map-frame polygons the planner and MPPI never enter (glass: the lidar sees through it). One entry per
-    # polygon, "x,y x,y x,y ..." (3+ vertices). Empty = no effect. Goals inside a polygon are aborted.
-    # Candidate west glass wall from the 2026-11-27 map (fit, 0.3 m outward margin); the south end is not
-    # confirmed, so it is not set yet:
-    #   "-7.08,9.72 -13.17,-4.67 -13.45,-4.55 -7.36,9.84"
-    # west corridor (glass wall) with a 0.3 m margin, map frame: fitted from the 2026-11-27 map. The SOUTH END is not confirmed
-    # (streaks run on to about y -9): check the end before trusting it. One string per polygon: "x1,y1 x2,y2 ..."
-    forbidden_polygons: ["-7.08,9.72 -13.17,-4.67 -13.45,-4.55 -7.36,9.84"]
+    # forbidden_polygons (map-frame areas the planner never enters) is not set: no hand-drawn areas, the run is
+    # autonomous. Glass (the lidar sees through it) is learnt in the run: bumper marks (navigator) and abort bans
+    # (explorer). A polygon also only fits a map whose frame starts where the robot started when it was drawn
 
 aruco_detector:
   ros__parameters:

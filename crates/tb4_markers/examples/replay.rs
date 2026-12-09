@@ -61,7 +61,10 @@ fn main() {
             Some(Observation { quality: v.get(9).copied().unwrap_or(f64::NAN), id: v[1] as i64, camera: (v[2], v[3], v[4]), bearing: (v[5], v[6], v[7]), pnp_range: v[8] })
         })
         .collect();
-    let lp = LocateParams::default();
+    let mut lp = LocateParams::default();
+    if let Some(v) = std::env::var("LP_range_ratio_gate").ok().and_then(|v| v.parse().ok()) {
+        lp.range_ratio_gate = v;
+    }
     // DEBUG=n: raycast details of first n observations per id
     let dbg: usize = std::env::var("DEBUG").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     let mut shown: BTreeMap<i64, usize> = BTreeMap::new();
@@ -119,15 +122,33 @@ fn main() {
     let mut tr = Tracker::new(tp);
     let mut first_confirm: BTreeMap<i64, usize> = BTreeMap::new();
     let mut per_id: BTreeMap<i64, usize> = BTreeMap::new();
+    // [ray, pnp/scaled]: (views, in mapped free space, within 0.6 m of the camera)
+    let mut placed = [(0usize, 0usize, 0usize); 2];
     for (k, o) in obs.iter().enumerate() {
         *per_id.entry(o.id).or_default() += 1;
-        tr.observe(Some(&grid), o, &lp);
+        if let Some(e) = tr.observe(Some(&grid), o, &lp) {
+            // placement check: a marker cannot sit in mapped free space, nor inside the robot
+            let free = grid.world_to_cell(e.x, e.y).is_some_and(|c| (0..=25).contains(&grid.get(c)));
+            let d = (e.x - o.camera.0).hypot(e.y - o.camera.1);
+            let s = &mut placed[(e.source != Source::Raycast) as usize];
+            s.0 += 1;
+            s.1 += free as usize;
+            s.2 += (d < 0.6) as usize;
+            if std::env::var("PLACED").is_ok() && free {
+                let h = o.bearing.0.hypot(o.bearing.1);
+                let run = tb4_markers::free_run(&grid, (o.camera.0, o.camera.1), (o.bearing.0 / h, o.bearing.1 / h), 6.0);
+                println!("free-space view id {} {:?} d {d:.2} pnp {:.2} free run {run:.2}", o.id, e.source, o.pnp_range * h);
+            }
+        }
         if let Some(t) = tr.target(o.id).filter(|t| t.confirmed) && !first_confirm.contains_key(&o.id) {
             println!("confirm id {} at obs {k}: ({:.2}, {:.2}) {} views, share {:.2} of {}", o.id, t.x, t.y, t.views, tr.cluster_share(o.id), tr.estimates(o.id).len());
             first_confirm.entry(o.id).or_insert(k);
         }
     }
     println!("{} observations, map {}x{} res {}", obs.len(), grid.meta.width, grid.meta.height, grid.meta.resolution);
+    for (name, (n, free, near)) in ["ray", "pnp"].iter().zip(placed) {
+        println!("placed {name}: {n} views, {free} in mapped free space, {near} within 0.6 m of the camera");
+    }
     for t in tr.targets() {
         let [r, n, k] = tr.sources(t.id);
         let est = tr.estimates(t.id);
@@ -141,6 +162,16 @@ fn main() {
             for e in est {
                 println!("         view {:?} ({:.3}, {:.3}) dir ({:.3}, {:.3}) along {:.3} across {:.3}", e.source, e.x, e.y, e.dir.0, e.dir.1, e.sigma_along, e.sigma_across);
             }
+        }
+        // GT=id:x,y — views within 0.5 m of a known true position, and the target's error
+        if let Some((gid, gx, gy)) = std::env::var("GT").ok().and_then(|g| {
+            let (i, xy) = g.split_once(':')?;
+            let (x, y) = xy.split_once(',')?;
+            Some((i.parse::<i64>().ok()?, x.parse::<f64>().ok()?, y.parse::<f64>().ok()?))
+        }) && gid == t.id
+        {
+            let near = est.iter().filter(|e| (e.x - gx).hypot(e.y - gy) <= 0.5).count();
+            println!("         ground truth: {near} of {} views within 0.5 m, target error {:.2} m", est.len(), (t.x - gx).hypot(t.y - gy));
         }
         let ray: Vec<_> = est.iter().filter(|e| e.source == Source::Raycast).collect();
         if !ray.is_empty() {

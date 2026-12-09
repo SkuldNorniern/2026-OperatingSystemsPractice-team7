@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use aurea::menu::MenuItem;
 use aurea::prelude::*;
+use aurea::ScrollSource;
 use aurea::render::{CpuRasterizer, Renderer, request_canvas_redraw};
 use team7_viz::app::{Action, App, Button as MouseKey, Tool};
 use team7_viz::chrome::{Chrome, HEALTH};
@@ -104,6 +105,10 @@ fn shifted(e: &WindowEvent, ox: f64, oy: f64) -> WindowEvent {
         WindowEvent::Scroll(s) => {
             s.x -= ox;
             s.y -= oy;
+        }
+        WindowEvent::Magnify { x, y, .. } | WindowEvent::Rotate { x, y, .. } | WindowEvent::LongPress { x, y } => {
+            *x -= ox;
+            *y -= oy;
         }
         _ => {}
     }
@@ -519,11 +524,27 @@ fn main() -> AureaResult<()> {
                 let used = a.moved(lx, ly);
                 c.handle(&e) || used || in_map(x, y)
             }
+            // a mouse wheel (or ctrl + two fingers, how some touchpads pinch) zooms; two fingers on a touch screen
+            // or a trackpad move the map with them, and pinching them (Magnify) zooms
             WindowEvent::Scroll(s) if in_map(s.x, s.y) => {
                 let (lx, ly) = local(s.x, s.y);
-                // a wheel detent is one zoom step; trackpads give pixels, about 40 per step
-                a.wheel(s.clicks.map_or(s.delta_y / 40.0, |c| c.1), lx, ly)
+                if s.source == ScrollSource::Wheel || s.clicks.is_some() || s.modifiers.ctrl {
+                    // a wheel detent is one zoom step; trackpads give pixels, about 40 per step
+                    a.wheel(s.clicks.map_or(s.delta_y / 40.0, |c| c.1), lx, ly)
+                } else {
+                    a.scroll_pan(s.delta_x, -s.delta_y)
+                }
             }
+            WindowEvent::Magnify { factor, x, y } if in_map(x, y) => {
+                let (lx, ly) = local(x, y);
+                a.cancel_drag();
+                a.pinch(factor, lx, ly)
+            }
+            WindowEvent::Rotate { radians, x, y } if in_map(x, y) => {
+                a.cancel_drag();
+                a.twist(radians)
+            }
+            WindowEvent::PressCancelled | WindowEvent::LongPress { .. } => a.cancel_drag() || c.handle(&e),
             _ => c.handle(&e),
         };
         if let Some(g) = a.pending_goal.take() {

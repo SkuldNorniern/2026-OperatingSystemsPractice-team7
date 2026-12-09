@@ -44,6 +44,12 @@ pub struct CoverageParams {
     pub view_min_standoff: f64,
     /// viewpoint must be at least this far from any obstacle (m)
     pub min_clearance: f64,
+    /// m, floor views: the map's floor is cut into squares this big, and each with at least `floor_min_cells`
+    /// free cells the camera has never swept (fog) gets a camera view, like an unseen wall. Markers on low
+    /// boxes are not in the lidar map, so only the camera finds them (live 20261209_174713: the robot drove
+    /// the room's edge only, the desk area in the middle was mapped from outside and never looked at). 0 = off
+    pub floor_square: f64,
+    pub floor_min_cells: usize,
     /// a wall cell only counts as seen if the camera met it at most this far off its normal (rad);
     /// a marker seen edge-on does not decode
     pub max_incidence: f64,
@@ -93,6 +99,8 @@ impl Default for CoverageParams {
             standoff: 1.2,
             view_min_standoff: 0.6,
             min_clearance: 0.35,
+            floor_square: 0.0,
+            floor_min_cells: 300,
             max_incidence: 1.3,
             image_half_fov: 0.0,
             marker_half_width: 0.05,
@@ -374,13 +382,49 @@ impl Coverage {
                 // aim at the chunk cell nearest its centroid, so the target is on the wall
                 let c = *pts.iter().min_by(|a, b| d2(**a, mid).total_cmp(&d2(**b, mid))).unwrap();
                 let rings = [p.standoff, p.standoff * 0.75, p.standoff * 1.4];
-                if let Some(v) = viewpoint(g, &clearance, c, robot, chunk.len(), p, &rings, None) {
+                if let Some(v) = viewpoint(g, &clearance, c, robot, chunk.len(), p, &rings, None, false) {
                     out.push(v);
                 }
             }
         }
         out.sort_by(|a, b| (a.distance - 0.2 * a.cells as f64 * g.meta.resolution)
             .total_cmp(&(b.distance - 0.2 * b.cells as f64 * g.meta.resolution)));
+        out
+    }
+
+    /// floor the camera never swept, per `floor_square` square with at least `floor_min_cells` such cells, with a
+    /// viewpoint looking at the unseen cell nearest the square's unseen centroid. `cells` = unseen cells
+    pub fn floor_views(&self, g: &Grid, robot: (f64, f64), p: &CoverageParams) -> Vec<View> {
+        if p.floor_square <= 0.0 || self.res <= 0.0 {
+            return Vec::new();
+        }
+        let step = ((p.floor_square / g.meta.resolution).round() as u32).max(2);
+        let clearance = Clearance::new(g, p);
+        let mut out = Vec::new();
+        for by in (0..g.meta.height).step_by(step as usize) {
+            for bx in (0..g.meta.width).step_by(step as usize) {
+                let mut unseen = Vec::new();
+                for y in by..(by + step).min(g.meta.height) {
+                    for x in bx..(bx + step).min(g.meta.width) {
+                        let c = Cell { x, y };
+                        if (0..p.occupied_threshold).contains(&g.get(c)) && self.fog_at(g, c, p.occupied_threshold) == 100 {
+                            unseen.push(g.cell_to_world(c));
+                        }
+                    }
+                }
+                if unseen.len() < p.floor_min_cells.max(1) {
+                    continue;
+                }
+                let n = unseen.len() as f64;
+                let mid = (unseen.iter().map(|p| p.0).sum::<f64>() / n, unseen.iter().map(|p| p.1).sum::<f64>() / n);
+                let c = *unseen.iter().min_by(|a, b| d2(**a, mid).total_cmp(&d2(**b, mid))).unwrap();
+                // floor is read anywhere in the cone up to the camera's range: stand well inside it
+                let rings = [0.5 * p.range, 0.35 * p.range, 0.7 * p.range];
+                if let Some(v) = viewpoint(g, &clearance, c, robot, unseen.len(), p, &rings, None, true) {
+                    out.push(v);
+                }
+            }
+        }
         out
     }
 
@@ -432,7 +476,7 @@ impl Coverage {
         for (_, _, c, pt) in cands.into_iter().take(PATROL_TRIES) {
             for k in self.unseen_bins(g, c) {
                 let toward = (k as f64 + 0.5) * std::f64::consts::FRAC_PI_4;
-                if let Some(v) = viewpoint(g, &clearance, pt, robot, 1, p, &patrol_rings(p), Some(toward)) {
+                if let Some(v) = viewpoint(g, &clearance, pt, robot, 1, p, &patrol_rings(p), Some(toward), false) {
                     return Some(v);
                 }
             }
@@ -532,6 +576,7 @@ fn viewpoint(
     p: &CoverageParams,
     rings: &[f64],
     toward: Option<f64>,
+    floor: bool,
 ) -> Option<View> {
     let meta: GridMeta = g.meta;
     let mut best: Option<View> = None;
@@ -552,6 +597,8 @@ fn viewpoint(
             let d = dx.hypot(dy);
             match g.raycast(x, y, dx, dy, d + meta.resolution * 2.0, p.occupied_threshold) {
                 Some(hit) if hit.range >= d - 3.0 * meta.resolution => {}
+                // a floor target is no wall: nothing may stand in the way up to it
+                None if floor => {}
                 _ => continue,
             }
             let dist = (x - robot.0).hypot(y - robot.1);
@@ -583,6 +630,31 @@ mod tests {
             g.set(Cell { x: 119, y }, 100);
         }
         g
+    }
+
+    #[test]
+    fn unswept_floor_gets_views_until_the_camera_has_seen_it() {
+        let g = room();
+        let p = CoverageParams { floor_square: 1.5, floor_min_cells: 300, ..CoverageParams::default() };
+        let mut c = Coverage::new();
+        // looking at one wall only: most of the floor is still unswept
+        c.update(&g, (1.0, 2.0, std::f64::consts::PI), &p);
+        let before = c.floor_views(&g, (1.0, 2.0), &p);
+        assert!(before.len() >= 4, "{} floor views", before.len());
+        for v in &before {
+            assert!(c.fog_at(&g, g.world_to_cell(v.target.0, v.target.1).unwrap(), p.occupied_threshold) == 100);
+        }
+        // a full turn at a few spots sweeps it
+        for x in [1.0, 2.5, 4.0, 5.2] {
+            for y in [1.0, 2.0, 3.0] {
+                for k in 0..12 {
+                    c.update(&g, (x, y, k as f64 * std::f64::consts::TAU / 12.0), &p);
+                }
+            }
+        }
+        assert!(c.floor_views(&g, (1.0, 2.0), &p).is_empty());
+        // off by default
+        assert!(c.floor_views(&g, (1.0, 2.0), &CoverageParams::default()).is_empty());
     }
 
     /// wall cells (x = 5.95 m, the right wall) seen from a camera `d` m in front of it, facing it, as y values
@@ -906,6 +978,8 @@ impl CoverageParams {
             min_view_depth: p.f64("camera_min_depth", 0.0),
             exposure: p.f64("camera_exposure", 0.0),
             max_turn_rate: p.f64("camera_max_turn_rate", 0.0),
+            floor_square: p.f64("floor_view_square", 0.0),
+            floor_min_cells: p.i64("floor_view_min_cells", 300) as usize,
             ..CoverageParams::default()
         }
     }

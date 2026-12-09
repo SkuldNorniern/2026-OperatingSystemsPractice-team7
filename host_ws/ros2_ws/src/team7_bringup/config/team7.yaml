@@ -56,6 +56,9 @@ marker_mapper:
                               # change is the real 1023 confirmed (run 202144)
     pnp_only_spread: 0.35
     glass_max_resid: 0.0      # off: no real marker is on glass, so a marker the lidar sees through can only be a false one
+    pnp_agree_m: 0.3          # m, camera-only by size: views from 0.2+ rad apart whose pnp points meet within this confirm
+                              # the marker there. Real 12-03 markers stand on things the lidar does not see (pnp right,
+                              # rays hit the wall behind). Offline, 4 live runs: + id 7 in 200023, no new other id. 0 = off
     max_turn_rate: 0.3        # rad/s, detections from frames taken while the camera turned faster are skipped
     slow_on_tentative: true   # /speed_limit while an unconfirmed marker is in view
     slow_percent: 75.0

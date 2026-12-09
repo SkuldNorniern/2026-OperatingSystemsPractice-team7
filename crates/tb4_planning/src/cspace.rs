@@ -61,6 +61,48 @@ impl CSpace {
         cs
     }
 
+    /// Cells of `banned` (the explorer's banned_grid over the same map: abort zones 100, failed spots 60)
+    /// cost up to `factor` times more to cross, scaled by the value: a path goes round a banned area when
+    /// there is a fair way round, and still crosses it when there is none (never a trap). Returns cells changed
+    pub fn penalize(&mut self, banned: &Grid, factor: f32) -> usize {
+        if factor <= 1.0 || banned.meta != self.meta {
+            return 0;
+        }
+        let mut n = 0;
+        for (c, &v) in self.cost.iter_mut().zip(&banned.data) {
+            if v > 0 && c.is_finite() {
+                *c *= 1.0 + (factor - 1.0) * f32::from(v.min(100)) / 100.0;
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// m^2 of planning space the robot at (x, y) can reach (its component; nearest traversable cell within
+    /// `tolerance` m when its own cell is not), 0 when there is none
+    pub fn reachable_area(&self, x: f64, y: f64, tolerance: f64, allow_unknown: bool) -> f64 {
+        let comp = self.components(allow_unknown);
+        let res = self.meta.resolution;
+        let (cx, cy) = (((x - self.meta.origin_x) / res).floor() as i64, ((y - self.meta.origin_y) / res).floor() as i64);
+        let k = (tolerance / res).ceil() as i64;
+        let (w, h) = (self.width() as i64, self.height() as i64);
+        let mut best: Option<(i64, u32)> = None;
+        for dy in -k..=k {
+            for dx in -k..=k {
+                let (px, py) = (cx + dx, cy + dy);
+                if px < 0 || py < 0 || px >= w || py >= h || dx * dx + dy * dy > k * k {
+                    continue;
+                }
+                let l = comp[(py * w + px) as usize];
+                if l != 0 && best.is_none_or(|(d, _)| dx * dx + dy * dy < d) {
+                    best = Some((dx * dx + dy * dy, l));
+                }
+            }
+        }
+        let Some((_, label)) = best else { return 0.0 };
+        comp.iter().filter(|&&l| l == label).count() as f64 * res * res
+    }
+
     pub fn components(&self, allow_unknown: bool) -> &[u32] {
         &self.comp[allow_unknown as usize]
     }
@@ -197,6 +239,60 @@ fn cost_multiplier(d: f64, p: &CSpaceParams) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_plan_says_whether_the_robot_or_the_goal_is_cut_off() {
+        use crate::{PlanError, Planner, PlannerParams, failure_cause};
+        // 6 x 3 m room split by a wall at x = 3 m (glass the lidar sees through would look the same to the planner)
+        let meta = GridMeta { resolution: 0.05, width: 120, height: 60, origin_x: 0.0, origin_y: 0.0 };
+        let mut g = Grid::new(meta, vec![0; 7200]);
+        for y in 0..60 {
+            g.set(Cell { x: 60, y }, 100);
+        }
+        // a 0.8 m box of walls round (1, 1.5): the robot sealed in by marks
+        let mut sealed = g.clone();
+        for i in 12..=28 {
+            for c in [Cell { x: i, y: 22 }, Cell { x: i, y: 38 }, Cell { x: 12, y: i + 10 }, Cell { x: 28, y: i + 10 }] {
+                sealed.set(c, 100);
+            }
+        }
+        let p = CSpaceParams { robot_radius: 0.15, safety_margin: 0.02, cost_scaling_dist: 0.2, ..CSpaceParams::default() };
+        let pp = PlannerParams::default();
+        let open = CSpace::new(&g, &p);
+        let e = Planner::new().lazy_theta_star(&open, (1.0, 1.5), (5.0, 1.5), &pp).unwrap_err();
+        assert_eq!((e, failure_cause(&open, (1.0, 1.5), e, &pp)), (PlanError::NoPath, "goal_unreachable"));
+        let boxed = CSpace::new(&sealed, &p);
+        let e = Planner::new().lazy_theta_star(&boxed, (1.0, 1.5), (2.5, 2.5), &pp).unwrap_err();
+        assert_eq!(failure_cause(&boxed, (1.0, 1.5), e, &pp), "robot_enclosed", "{e:?}");
+    }
+
+    #[test]
+    fn a_banned_area_is_crossed_only_when_there_is_no_fair_way_round() {
+        use crate::{Planner, PlannerParams};
+        // 4 x 2 m free room, a 1 m banned disc in the middle of the straight line
+        let meta = GridMeta { resolution: 0.05, width: 80, height: 40, origin_x: 0.0, origin_y: 0.0 };
+        let g = Grid::new(meta, vec![0; 3200]);
+        let mut ban = Grid::new(meta, vec![0; 3200]);
+        for y in 0..40 {
+            for x in 0..80 {
+                let (wx, wy) = (x as f64 * 0.05 + 0.025, y as f64 * 0.05 + 0.025);
+                if (wx - 2.0).hypot(wy - 1.0) < 0.5 {
+                    ban.set(Cell { x, y }, 100);
+                }
+            }
+        }
+        let p = CSpaceParams { robot_radius: 0.1, safety_margin: 0.02, cost_scaling_dist: 0.2, ..CSpaceParams::default() };
+        let mut cs = CSpace::new(&g, &p);
+        assert!(cs.penalize(&ban, 8.0) > 0);
+        let path = Planner::new().lazy_theta_star(&cs, (0.5, 1.0), (3.5, 1.0), &PlannerParams::default()).expect("path");
+        let inside = path.points.iter().any(|&(x, y)| (x - 2.0).hypot(y - 1.0) < 0.45);
+        assert!(!inside, "goes round: {:?}", path.points);
+        // the whole room banned: still a path straight through
+        let all = Grid::new(meta, vec![100; 3200]);
+        let mut cs = CSpace::new(&g, &p);
+        cs.penalize(&all, 8.0);
+        assert!(Planner::new().lazy_theta_star(&cs, (0.5, 1.0), (3.5, 1.0), &PlannerParams::default()).is_ok());
+    }
 
     /// the flood fill as it was before the mask rewrite, as a reference
     fn label_reference(cs: &CSpace, allow_unknown: bool) -> Vec<u32> {

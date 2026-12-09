@@ -8,7 +8,7 @@ RUST_NAV_ACTION = '/team7/navigate_to_pose'
 
 
 class Nav2GoalError(RuntimeError):
-    """Nav2 rejected or aborted a goal."""
+    """A movement goal was rejected, aborted, or timed out."""
 
 
 class Nav2Motion:
@@ -65,9 +65,11 @@ class Nav2Motion:
                     self.cancel()
                     return False
                 if not self._poll():
-                    if time.monotonic() - self.started > timeout:
+                    if self.cancelled:
                         self.cancel()
-                        raise RuntimeError(f'Nav2 action timed out: {key}')
+                    elif time.monotonic() - self.started > timeout:
+                        self.cancel()
+                        raise Nav2GoalError(f'Nav2 action timed out: {key}')
                     return False
                 if not self.cancelled:
                     response = self.result.result() if self.result else None

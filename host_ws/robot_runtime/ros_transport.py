@@ -28,6 +28,7 @@ class ROSAdapter:
         self.nav_destination = self.nav_step = None
         self.next_nav_check = self.next_nav_notice = 0.0
         self.nav_failures = 0
+        self.next_marker_turn = 0.0
     def start(self,mission):
         import rclpy
         from rclpy.node import Node
@@ -384,11 +385,11 @@ class ROSAdapter:
             reached = self.motion.navigate(self.nav_step, pose)
         except Nav2GoalError as error:
             self.nav_failures += 1
-            if self.nav_failures > 2:
-                raise
-            self.mission.event('nav_goal_retry', goal=self.nav_step, retry=self.nav_failures, error=str(error))
+            delay = 2.0 if self.nav_failures <= 2 else 10.0
+            self.mission.event('nav_goal_retry', goal=self.nav_step, retry=self.nav_failures,
+                               delay_s=delay, error=str(error))
             self.nav_step = None
-            self.next_nav_check = now + 2.0
+            self.next_nav_check = now + delay
             return False
         if not reached:
             return False
@@ -400,6 +401,8 @@ class ROSAdapter:
     def turn(self,angle,purpose):
         if not self.ready():
             return False
+        if purpose == 'face_marker' and time.monotonic() < self.next_marker_turn:
+            return False
         try:
             if isinstance(self.motion, RustBaseMotion):
                 reached = self.motion.turn(angle, purpose, self.latest_pose)
@@ -410,6 +413,10 @@ class ROSAdapter:
             if purpose == 'scan':
                 self.mission.event('scan_turn_failed', error=str(error))
                 return None  # A finished, unsuccessful action. False means still pending.
+            if purpose == 'face_marker':
+                self.next_marker_turn = time.monotonic() + 2.0
+                self.mission.event('marker_turn_retry', error=str(error))
+                return False
             if purpose != 'wall_map_refresh':
                 raise
             self.mission.event('wall_map_refresh_failed', error=str(error))

@@ -9,6 +9,10 @@ use crate::{Coverage, CoverageParams, ExploreParams, Frontier, View, find_fronti
 
 /// a lookahead pick still counts when a frontier this close to it is open when its goal succeeds (m)
 const CHAIN_RADIUS: f64 = 1.0;
+/// m between trail points, and how near (m) and how long ago (s) a trail point must be for trail_skip_size
+const TRAIL_STEP: f64 = 0.5;
+const TRAIL_RADIUS: f64 = 1.5;
+const TRAIL_AGE: f64 = 10.0;
 /// rad: a mid-drive switch to a farther frontier is fine when it lies this close to the bearing of the current goal
 const SAME_WAY: f64 = 0.5;
 /// s: longest hold at a reached view for a frame the marker mapper keeps (see `await_still`)
@@ -63,6 +67,13 @@ pub struct ExplorerParams {
     pub coverage: Option<CoverageParams>,
     /// take a camera view during frontier exploration if it is this close (m), 0 = only after frontiers
     pub view_detour: f64,
+    /// a detour view needs at least this many unseen wall cells (tiny pieces pulled the robot about); floor views are
+    /// never detours, they wait for the frontiers to finish
+    pub view_detour_min_cells: usize,
+    /// m: a frontier smaller than this whose goal is within TRAIL_RADIUS of where the robot was TRAIL_AGE s or more
+    /// ago is skipped: the lidar has looked at it from close by and it stayed open, so it is glass or a dark
+    /// surface, not a way on (live 20261209_181052: sent 23.5 m back for a 1.2 m frontier it had driven past). 0 = off
+    pub trail_skip_size: f64,
     /// in-place turns (120 deg each) when nothing is left to explore, so SLAM gets new keyframes
     pub look_around_turns: u32,
     /// a frontier goal this close whose frontier has started to disappear is replaced by the next
@@ -147,6 +158,8 @@ impl Default for ExplorerParams {
                 c
             }),
             view_detour: 0.0,
+            view_detour_min_cells: 0,
+            trail_skip_size: 0.0,
             look_around_turns: 3,
             preempt_distance: 0.5,
             switch_cooldown: 20.0,
@@ -304,6 +317,8 @@ pub struct ExplorerPolicy {
     patrolled: Vec<((f64, f64), f64)>,
     /// goals that were reached (for the revisit penalty)
     reached: Vec<(f64, f64)>,
+    /// where the robot has been: a point every TRAIL_STEP m, with the time
+    trail: Vec<(f64, f64, f64)>,
     /// approach-on-sight seconds spent this mission (see ExplorerParams::approach_budget)
     approach_spent: f64,
     last_tick: Option<f64>,
@@ -351,6 +366,7 @@ impl ExplorerPolicy {
             visited_views: Vec::new(),
             patrolled: Vec::new(),
             reached: Vec::new(),
+            trail: Vec::new(),
             approach_spent: 0.0,
             last_tick: None,
             active: None,
@@ -905,6 +921,14 @@ impl ExplorerPolicy {
                 .collect(),
             None => find_frontiers(grid, (robot.x, robot.y), &p.explore),
         };
+        if self.trail.last().is_none_or(|t| dist((t.0, t.1), (robot.x, robot.y)) >= TRAIL_STEP) {
+            self.trail.push((robot.x, robot.y, now));
+        }
+        if p.trail_skip_size > 0.0 {
+            let trail = &self.trail;
+            let passed = |g: (f64, f64)| trail.iter().any(|t| now - t.2 >= TRAIL_AGE && dist((t.0, t.1), g) <= TRAIL_RADIUS);
+            frontiers.retain(|f| f.size_m >= p.trail_skip_size || !passed(f.goal));
+        }
         // revisit penalty: frontiers near a goal already reached score lower, so new places come first
         if p.explore.revisit_radius > 0.0 && p.explore.revisit_penalty > 0.0 && !self.reached.is_empty() {
             for f in frontiers.iter_mut() {
@@ -1140,7 +1164,7 @@ impl ExplorerPolicy {
                 self.set_viz(frontiers, views);
                 return;
             }
-            let detour = views.first().filter(|v| v.distance <= p.view_detour);
+            let detour = views.iter().find(|v| !v.floor && v.distance <= p.view_detour && v.cells >= p.view_detour_min_cells);
             if let Some(v) = detour {
                 out.push(Action::Info(format!(
                     "new goal ({:.2}, {:.2}) camera view detour, {} unseen wall cells, {:.1} m away",
@@ -1762,6 +1786,27 @@ mod tests {
     }
 
     #[test]
+    fn a_small_frontier_the_robot_waited_next_to_is_skipped() {
+        // a 1 m wide corridor open to the east: a small frontier that stays open however long the robot stands by it
+        let g = corridor(1.0, 5.0, false, true);
+        let robot = Pose2::new(3.6, 1.5, 0.0);
+        let run = |trail_skip_size: f64| {
+            let mut e = ExplorerPolicy::new(ExplorerParams { trail_skip_size, look_around_turns: 0, ..params() }, 0.0);
+            let goal = sent(&e.tick(0.0, input(&g, robot, None, 0.0))).expect("first goal");
+            e.goal_accepted((goal.x, goal.y));
+            // 12 s later the goal "succeeds" right there, and the frontier is still open
+            let done = Some(((goal.x, goal.y), NavStatus::Succeeded));
+            let mut next = sent(&e.tick(12.0, input(&g, robot, done, 12.0)));
+            for k in 13..16 {
+                next = next.or(sent(&e.tick(k as f64, input(&g, robot, None, k as f64))));
+            }
+            next
+        };
+        assert!(run(0.0).is_some(), "off: the same frontier again");
+        assert!(run(1.5).is_none(), "on: skipped");
+    }
+
+    #[test]
     fn a_mid_drive_switch_does_not_jump_to_another_part_of_the_map() {
         // off: the robot is sent 3 m back the other way at once
         let (next, switched) = switch_far(-1.0, false);
@@ -2064,6 +2109,8 @@ impl ExplorerParams {
             // after frontiers: go look at walls the camera has not seen, markers can be on any of them
             coverage: p.bool("camera_coverage", true).then(|| CoverageParams::from_params(p)),
             view_detour: p.f64("view_detour", 0.0),
+            view_detour_min_cells: p.i64("view_detour_min_cells", 0) as usize,
+            trail_skip_size: p.f64("trail_skip_size", 0.0),
             look_around_turns: p.i64("look_around_turns", 3).max(0) as u32,
             preempt_distance: p.f64("preempt_distance", 0.5),
             switch_cooldown: p.f64("switch_cooldown", 20.0),

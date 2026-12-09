@@ -125,6 +125,8 @@ pub struct View {
     /// unseen wall cells this view targets
     pub cells: usize,
     pub distance: f64,
+    /// a floor view (`Coverage::floor_views`), not a wall
+    pub floor: bool,
 }
 
 /// world xy points
@@ -603,7 +605,7 @@ fn viewpoint(
             }
             let dist = (x - robot.0).hypot(y - robot.1);
             if best.as_ref().is_none_or(|b| dist < b.distance) {
-                best = Some(View { x, y, yaw: dy.atan2(dx), target, cells, distance: dist });
+                best = Some(View { x, y, yaw: dy.atan2(dx), target, cells, distance: dist, floor });
             }
         }
         if best.is_some() {

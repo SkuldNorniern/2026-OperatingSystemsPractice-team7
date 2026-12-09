@@ -241,6 +241,41 @@ class InputTests(unittest.TestCase):
         adapter.mission.grid.reachable_goal.assert_not_called()
         adapter.motion.navigate.assert_called_once_with(goal, pose)
 
+    def test_navigation_recovers_after_more_than_two_failed_goals(self):
+        adapter = self.adapter()
+        adapter.ready = Mock(return_value=True)
+        adapter.motion = Mock()
+        adapter.motion.navigate.side_effect = [Nav2GoalError('action aborted')] * 3 + [True]
+        adapter.mission = NS(event=Mock())
+        goal, pose = (1.5, .8), (0., .8, 0.)
+        with patch('ros_transport.time.monotonic', side_effect=[10, 12, 14, 23, 24]):
+            for _ in range(4):
+                self.assertFalse(adapter.navigate(goal, pose, direct=True))
+            self.assertEqual(adapter.motion.navigate.call_count, 3)
+            self.assertEqual(adapter.mission.event.call_args.kwargs['delay_s'], 10.0)
+            adapter.ready.return_value = False
+            self.assertFalse(adapter.navigate(goal, pose, direct=True))
+            self.assertEqual(adapter.motion.navigate.call_count, 3)
+            adapter.ready.return_value = True
+            self.assertTrue(adapter.navigate(goal, pose, direct=True))
+        self.assertEqual(adapter.nav_failures, 0)
+
+    def test_marker_turn_retries_an_abort_before_reporting_success(self):
+        adapter = self.adapter()
+        adapter.ready = Mock(return_value=True)
+        adapter.motion = Mock()
+        adapter.motion.turn.side_effect = [Nav2GoalError('action aborted'), True]
+        adapter.mission = NS(event=Mock())
+        with patch('ros_transport.time.monotonic', return_value=10.):
+            self.assertFalse(adapter.turn(.5, 'face_marker'))
+        with patch('ros_transport.time.monotonic', return_value=11.):
+            self.assertFalse(adapter.turn(.4, 'face_marker'))
+        self.assertEqual(adapter.motion.turn.call_count, 1)
+        with patch('ros_transport.time.monotonic', return_value=12.):
+            self.assertTrue(adapter.turn(.3, 'face_marker'))
+        adapter.motion.turn.assert_called_with(.3, 'face_marker')
+        adapter.mission.event.assert_called_once_with('marker_turn_retry', error='action aborted')
+
     def test_camera_passes_real_calibration_and_tf(self):
         a=self.adapter();frame='camera_optical'
         a.info=NS(width=64,height=48,header=self.header(frame),k=[100.,0,32,0,100,24,0,0,1],d=[0.,0.,0.,0.,0.])

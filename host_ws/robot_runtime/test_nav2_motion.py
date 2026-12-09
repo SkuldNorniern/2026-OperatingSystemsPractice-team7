@@ -4,7 +4,7 @@ import math
 import threading
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from nav2_motion import Nav2GoalError, Nav2Motion, RustBaseMotion
 
@@ -80,6 +80,23 @@ class MotionTests(unittest.TestCase):
         self.nav.requests[-1][1].set_result(SimpleNamespace(accepted=False))
         with self.assertRaisesRegex(Nav2GoalError, 'rejected'):
             self.motion._request('waypoint', self.nav, 'go', 30)
+
+    def test_timeout_cancels_a_late_acceptance_before_retrying(self):
+        motion = self.motion
+        self.assertFalse(motion._request('scan', self.spin, 'turn', 30))
+        with patch('nav2_motion.time.monotonic', return_value=motion.started + 31):
+            with self.assertRaisesRegex(Nav2GoalError, 'timed out'):
+                motion._request('scan', self.spin, 'turn', 30)
+            handle = self.spin.accept()
+            self.assertFalse(motion._request('scan', self.spin, 'retry', 30))
+            self.assertFalse(motion._request('scan', self.spin, 'retry', 30))
+            self.assertEqual(handle.cancel_count, 1)
+            self.assertEqual(len(self.spin.requests), 1)
+
+            handle.result.set_result(SimpleNamespace(status=5))
+            self.assertFalse(motion._request('scan', self.spin, 'retry', 30))
+            self.assertEqual(self.spin.requests[-1][0], 'retry')
+            self.assertEqual(len(self.spin.requests), 2)
 
     def test_rust_scan_sends_a_quarter_turn_at_the_current_position(self):
         motion = RustBaseMotion.__new__(RustBaseMotion)

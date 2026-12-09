@@ -242,3 +242,31 @@ mod name_tests {
         }
     }
 }
+
+impl MppiParams {
+    /// the navigator node's MPPI (team7.yaml `navigator`, same keys and defaults)
+    pub fn from_params(p: &impl tb4_core::ParamGet) -> Self {
+        MppiParams {
+            samples: p.i64("mppi_samples", 1000) as usize,
+            horizon: p.i64("mppi_horizon", 40) as usize,
+            threads: p.i64("mppi_threads", 4) as usize,
+            vx_max: p.f64("vx_max", 0.30),
+            wz_max: p.f64("wz_max", 1.9),
+            goal_tolerance_xy: p.f64("goal_tolerance_xy", 0.15),
+            goal_tolerance_yaw: p.f64("goal_tolerance_yaw", 0.3),
+            // goal clearance was fixed at 0.33 m (more than the centre distance of a 0.6 m gap): a goal in a gap was
+            // cut back to its mouth and counted as reached. 0.20 m is the robot radius plus 2 cm.
+            goal_clearance: p.f64("goal_clearance", 0.20),
+            goal_backoff: p.f64("goal_backoff", 0.4),
+            // heading error that starts a rotate-in-place, and the error that ends it (was fixed at 1.2 and 0.35 rad)
+            rotate_in_place_angle: p.f64("rotate_in_place_angle", 1.2),
+            rotate_exit_angle: p.f64("rotate_exit_angle", 0.35),
+            // 0 = off; a rotate-in-place does not start closer than this to an obstacle
+            rotate_min_clearance: p.f64("rotate_min_clearance", 0.0),
+            // rad/s per rad: turns in place are commanded the short way, not sampled; 0 = sampled (old behaviour)
+            direct_turn_gain: p.f64("direct_turn_gain", 1.5),
+            direct_turn_min: p.f64("direct_turn_min", 0.3),
+            ..MppiParams::default()
+        }
+    }
+}

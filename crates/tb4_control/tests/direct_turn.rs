@@ -135,3 +135,23 @@ fn sampled_turn_is_still_there_with_gain_zero() {
     assert!(total.abs() > 1.0, "never turned");
     assert!(s.pose.x.abs() < 0.02 && s.pose.y.abs() < 0.02, "moved while turning");
 }
+
+/// Live 20261209_184346: parked in the cost band 0.3 m short of a goal, MPPI's small turns came out at the Create 3's
+/// 0.26 rad/s floor and the robot hunted left and right for 22 s; turning reset the settle count, so it never
+/// counted as reached. Not moving forward is what counts: settled, the goal is reached.
+#[test]
+fn hunting_on_the_spot_next_to_a_goal_still_settles() {
+    let p = MppiParams { samples: 100, threads: 1, goal_settle_time: 1.0, ..MppiParams::default() };
+    let df = open();
+    let mut m = Mppi::new(p.clone());
+    m.set_path(&[(0.0, 0.0), (0.3, 0.0)], Some(0.0));
+    let ticks = (p.goal_settle_time / p.dt).ceil() as usize + 2;
+    let mut reached = false;
+    for i in 0..ticks {
+        // the robot does not get closer, and turns at the floor rate one way then the other
+        let w = if (i / 5) % 2 == 0 { 0.26 } else { -0.26 };
+        let s = RobotState { pose: Pose2::new(0.0, 0.0, 0.0), v: 0.0, w };
+        reached |= m.compute(&s, Some(&df)).goal_reached;
+    }
+    assert!(reached, "hunting on the spot 0.3 m from the goal never settled");
+}

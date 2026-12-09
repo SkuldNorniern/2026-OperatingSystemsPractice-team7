@@ -62,6 +62,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         loop_min_score: p.f64("loop_min_score", d.loop_min_score),
         loop_max_unexplained: p.f64("loop_max_unexplained", d.loop_max_unexplained),
         loop_unexplained_per_m: p.f64("loop_unexplained_per_m", d.loop_unexplained_per_m),
+        loop_robust_phi: p.f64("loop_robust_phi", d.loop_robust_phi),
         prior_weight_ang: p.f64("prior_weight_ang", d.prior_weight_ang),
         prior_weight_lin: p.f64("prior_weight_lin", d.prior_weight_lin),
         ..d

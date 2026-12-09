@@ -441,6 +441,34 @@ impl ExplorerPolicy {
     }
 
     /// centres of the cells in the banned regions (world xy)
+    /// banned areas as a 0..100 grid over `m`: abort zones 100, failed spots 60, cut-off region cells 100
+    /// (what the explorer node publishes on /team7/banned_grid and the sim viewer tints)
+    pub fn banned_grid(&self, m: &Grid) -> Grid {
+        let mut g = Grid::new(m.meta, vec![0; m.data.len()]);
+        let res = m.meta.resolution;
+        for ((cx, cy), r, zone) in self.banned() {
+            let v = if zone { 100 } else { 60 };
+            let k = (r / res).ceil() as i64;
+            let Some(c) = m.world_to_cell(cx, cy) else { continue };
+            for dy in -k..=k {
+                for dx in -k..=k {
+                    if (dx * dx + dy * dy) as f64 * res * res <= r * r
+                        && let Some(n) = g.cell_checked(c.x as i64 + dx, c.y as i64 + dy)
+                        && g.get(n) < v
+                    {
+                        g.set(n, v);
+                    }
+                }
+            }
+        }
+        for (x, y) in self.banned_cells() {
+            if let Some(c) = g.world_to_cell(x, y) {
+                g.set(c, 100);
+            }
+        }
+        g
+    }
+
     pub fn banned_cells(&self) -> Vec<(f64, f64)> {
         let r = self.region_res;
         self.regions

@@ -298,24 +298,7 @@ fn tick(io: &Io, state: &Rc<RefCell<State>>, tf: &TfBuffer) {
     // the orange dots are the wall cells the camera has not seen yet (the fog), so they follow the fog every tick
     // orange dots: a scatter on a 0.5 m lattice, only in the unseen free floor (fog not seen, map free), so they
     // spread through the unexplored part like frontier goals and stay off the walls and the fog edge
-    let unseen: Vec<(f64, f64)> = match s.map.as_ref() {
-        Some(m) => {
-            let cov = s.policy.coverage();
-            let (w, h) = (m.meta.width, m.meta.height);
-            let step = ((0.5 / m.meta.resolution).round() as u32).max(1);
-            let mut pts = Vec::new();
-            for y in (0..h).step_by(step as usize) {
-                for x in (0..w).step_by(step as usize) {
-                    let c = tb4_core::grid::Cell { x, y };
-                    if m.get(c) < 65 && cov.fog_at(m, c, 65) == 100 {
-                        pts.push(m.cell_to_world(c));
-                    }
-                }
-            }
-            pts
-        }
-        None => Vec::new(),
-    };
+    let unseen = s.map.as_ref().map_or_else(Vec::new, |m| s.policy.unseen_floor_dots(m, 0.5, 65));
     s.viz_seq = seq;
     let chained = s.policy.next_goal();
     let _ = io.pubs.frontiers.publish(&frontier_markers(io.map_frame, frontiers, views, &unseen, chained));

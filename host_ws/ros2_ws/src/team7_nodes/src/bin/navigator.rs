@@ -278,21 +278,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         replan_period: Duration::from_secs_f64(p.f64("replan_period", 2.0)),
         obstacle_period: Duration::from_secs_f64(p.f64("obstacle_period", 0.2)),
         goal_timeout: Duration::from_secs_f64(p.f64("goal_timeout", 90.0)),
-        cs: CSpaceParams {
-            robot_radius: p.f64("robot_radius", 0.18),
-            safety_margin: p.f64("safety_margin", 0.05),
-            occupied_threshold: p.i64("occupied_threshold", 65) as i8,
-            unknown_is_obstacle: p.bool("unknown_is_obstacle", false),
-            cost_scaling_dist: p.f64("cost_scaling_dist", 0.5),
-            cost_weight: p.f64("cost_weight", 2.0),
-        },
-        pp: PlannerParams {
-            allow_unknown: p.bool("allow_unknown", true),
-            unknown_cost: p.f64("unknown_cost", 1.0),
-            goal_tolerance: p.f64("goal_tolerance", 0.3),
-            start_tolerance: p.f64("start_tolerance", 0.4),
-            ..PlannerParams::default()
-        },
+        cs: CSpaceParams::from_params(&p),
+        pp: PlannerParams::from_params(&p),
         smooth_iterations: p.i64("smooth_iterations", 2) as usize,
         use_scan_obstacles: p.bool("use_scan_obstacles", true),
         scan_obstacle_range: p.f64("scan_obstacle_range", 2.5),
@@ -300,28 +287,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         path_switch_ratio: p.f64("path_switch_ratio", 0.8),
         forbidden,
     });
-    let mp = MppiParams {
-        samples: p.i64("mppi_samples", 1000) as usize,
-        horizon: p.i64("mppi_horizon", 40) as usize,
-        threads: p.i64("mppi_threads", 4) as usize,
-        vx_max: p.f64("vx_max", 0.30),
-        wz_max: p.f64("wz_max", 1.9),
-        goal_tolerance_xy: p.f64("goal_tolerance_xy", 0.15),
-        goal_tolerance_yaw: p.f64("goal_tolerance_yaw", 0.3),
-        // goal clearance was fixed at 0.33 m (more than the centre distance of a 0.6 m gap): a goal in a gap was
-        // cut back to its mouth and counted as reached. 0.20 m is the robot radius plus 2 cm.
-        goal_clearance: p.f64("goal_clearance", 0.20),
-        goal_backoff: p.f64("goal_backoff", 0.4),
-        // heading error that starts a rotate-in-place, and the error that ends it (was fixed at 1.2 and 0.35 rad)
-        rotate_in_place_angle: p.f64("rotate_in_place_angle", 1.2),
-        rotate_exit_angle: p.f64("rotate_exit_angle", 0.35),
-        // 0 = off; a rotate-in-place does not start closer than this to an obstacle
-        rotate_min_clearance: p.f64("rotate_min_clearance", 0.0),
-        // rad/s per rad: turns in place are commanded the short way, not sampled; 0 = sampled (old behaviour)
-        direct_turn_gain: p.f64("direct_turn_gain", 1.5),
-        direct_turn_min: p.f64("direct_turn_min", 0.3),
-        ..MppiParams::default()
-    };
+    let mp = MppiParams::from_params(&p);
     let action_name = p.string("action_name", "/team7/navigate_to_pose");
     let follow_action = p.string("follow_action", "/follow_path");
     let map_topic = p.string("map_topic", "/map");

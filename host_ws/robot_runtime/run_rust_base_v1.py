@@ -20,7 +20,7 @@ from visualization import VIEWER_PROFILE, find_native_viewer, prepare_viewer_pro
 DEMO = Path('host_ws/scripts/run_demo.sh')
 WORKSPACE = Path('host_ws/ros2_ws')
 RUST_BASE_REF = 'refs/remotes/origin/rust_base'
-RUST_BASE_COMMIT = 'e5796fa15410939908674156e83e4f5dea032641'
+RUST_BASE_COMMIT = 'f23a879beb1faad95346b41dfda189913227eaf8'
 REQUIRED_NODES = ('velocity_guard', 'explorer', 'aruco_detector')
 RUST_NAVIGATION_NODES = ('navigator', 'slam')
 

@@ -2,7 +2,7 @@
 
 ## 기존 rust_base 데모에서 V1 실행
 
-`host_ws/scripts/run_rust_base_v1.sh`는 기존 빌드의 `run_demo.sh`를 실행합니다. V1은 기존 SLAM, Nav2, 충돌 감시와 rosbag을 사용하고 `/navigate_to_pose`와 `/spin`으로 이동·회전합니다. V1 필터를 통과한 마커를 처음 관측하면 2.5초간 Nav2 주행 속도를 일반 주행 속도의 80%로 제한합니다. 전진 상한은 0.18 m/s이고, `velocity_guard`가 후진 명령을 0으로 제한합니다.
+`host_ws/scripts/run_rust_base_v1.sh`는 `rust_base`의 `run_demo.sh`를 실행합니다. V1은 SLAM, Nav2, 충돌 감시와 rosbag을 사용하고 `/navigate_to_pose`와 `/spin`으로 이동·회전합니다. 전진 상한은 0.30 m/s, 회전 상한은 0.35 rad/s입니다. 주행기는 곡선과 장애물 근처에서 감속합니다. V1 필터를 통과한 마커를 처음 관측하면 2.5초 동안 전진 상한을 75%로, 방문할 마커에 접근하는 동안에는 60%로 제한합니다. `velocity_guard`가 후진 명령을 0으로 제한합니다.
 
 실행기는 찾은 작업공간에 `team7_viz`가 빌드되어 있으면 해당 지도 뷰어를 읽기 전용으로 엽니다. 뷰어는 지도, 라이다와 RGB 영상을 표시하며, `/team7/v1/targets`를 읽어 V1이 처음 관측한 ID를 **Candidates**에, 위치를 확인한 ID를 **Confirmed**에 표시합니다. V1 뷰어 설정은 실행 폴더에 저장됩니다. `team7_viz`가 없거나 실행에 실패하면 RViz가 열립니다. 필요하면 `rust_base`의 `host_ws/README.md`에서 `team7_viz` 빌드 방법을 확인하세요.
 
@@ -43,7 +43,7 @@ Ubuntu의 저장소 루트에서 같은 코스와 마커로 아래 명령을 한
 | `bash host_ws/scripts/run_rust_base_v1.sh` | V1 | Nav2와 SLAM Toolbox |
 | `bash host_ws/scripts/run_v1_on_rust_base.sh` | V1 | rust_base의 Lazy Theta*, MPPI 및 Rust SLAM |
 
-두 실행 모두 벽 둘레 순회, 5 m 스캔, 내부 탐색, 마커 정면 접근에 같은 V1 미션을 사용합니다. 두 실행에서 전진과 회전 속도 상한, 센서 점검, 녹화 절차를 맞췄으며 각 주행기는 자기 구성의 충돌 감시를 거칩니다. Rust 구성은 제자리 회전을 현재 좌표의 방향 목표로 요청하고 360도 스캔은 여러 방향 목표로 나눕니다. 회전할 좌표가 장애물로 막히면 주행기는 목표를 거부합니다. Rust 실행에는 `--check`도 사용할 수 있습니다. 로그와 rosbag은 `*-rust-base-v1-native` 실행 이름으로 저장됩니다.
+두 실행 모두 벽 둘레 순회, 5 m 스캔, 내부 탐색, 마커 정면 접근에 같은 V1 미션을 사용합니다. 두 실행에서 전진과 회전 속도 상한, 센서 점검, 녹화 절차를 맞췄으며 각 주행기는 자기 구성의 충돌 감시를 거칩니다. Rust 구성에서 V1의 일반 이동 목표는 위치에 도달하면 끝납니다. 제자리 회전은 현재 좌표의 방향 목표로 요청하며, 360도 스캔은 여러 방향 목표로 나눕니다. 회전할 좌표가 장애물로 막히면 주행기는 목표를 거부합니다. Rust 실행에는 `--check`도 사용할 수 있습니다. 로그와 rosbag은 `*-rust-base-v1-native` 실행 이름으로 저장됩니다.
 
 ### 사용하지 않는 조이스틱 발행자 끄기
 
@@ -55,7 +55,7 @@ bash host_ws/scripts/run_rust_base_v1.sh --disable-joystick
 
 이 옵션은 Pi의 기본 launch 파일을 백업하고 조이스틱 속도 노드를 뺀 뒤 `turtlebot4.service`를 재시작합니다. 이어서 `--check`로 준비 상태를 확인합니다. Pi의 접속 기본값은 `ubuntu@192.168.185.3`이며 `TB4_USER`와 `TB4_HOST`로 바꿀 수 있습니다. 조이스틱을 다시 사용하려면 Pi에서 `sudo python3 ~/configure_v1_joystick.py restore`를 실행하고 `turtlebot4.service`를 재시작합니다.
 
-실행기는 `rust_base` 커밋 `e5796fa`를 사용합니다. 같은 커밋의 체크아웃을 찾으면 재사용합니다. 경로를 직접 알려주려면 `TEAM7_RUST_BASE`를 설정하세요. 같은 커밋의 체크아웃이 없으면 옆에 `<저장소 이름>-rust_base-e5796fa` 작업 트리를 만듭니다. 그 작업공간의 첫 실행에서 `colcon`으로 `team7_nodes`와 `team7_bringup`을 빌드합니다. V1 Rust 라이브러리도 처음 필요할 때 빌드합니다. 빌드 도구와 ROS 패키지는 `rust_base` 브랜치의 `host_ws/README.md`에 나온 Ubuntu 준비 절차에 따라 설치합니다. V1에는 아래에 정리된 Python 패키지도 필요합니다.
+실행기는 `rust_base` 커밋 `f23a879`를 사용합니다. 같은 커밋의 체크아웃을 찾으면 재사용합니다. 경로를 직접 알려주려면 `TEAM7_RUST_BASE`를 설정하세요. 같은 커밋의 체크아웃이 없으면 옆에 `<저장소 이름>-rust_base-f23a879` 작업 트리를 만듭니다. 그 작업공간의 첫 실행에서 `colcon`으로 `team7_nodes`와 `team7_bringup`을 빌드합니다. V1 Rust 라이브러리도 처음 필요할 때 빌드합니다. 빌드 도구와 ROS 패키지는 `rust_base` 브랜치의 `host_ws/README.md`에 나온 Ubuntu 준비 절차에 따라 설치합니다. V1에는 아래에 정리된 Python 패키지도 필요합니다.
 
 인자 없이 실행하면 마커 한 변 0.10 m와 `5X5_50`의 ID 8·19·29를 사용합니다. 인쇄한 마커가 ArUco Original이면 `--dictionary ARUCO_ORIGINAL`을 사용하고 실제 크기와 ID를 전달하세요. 실물 시작 절차는 `rust_base`와 같아서 로봇이 도킹 상태면 언도킹을 요청한 뒤 오도메트리를 초기화합니다. 이미 준비한 위치와 오도메트리 상태로 주행하려면 `--execute` 및 마커 설정과 함께 `--no-prepare`를 지정하세요. 이후 V1은 센서·지도·TF·Nav2와 `velocity_guard`를 확인합니다. V1 준비 제한은 기본 75초입니다. `--check`는 연결과 입력만 점검합니다. 지도 뷰어를 끄려면 주행 명령에 `--no-rviz`를 추가하세요.
 

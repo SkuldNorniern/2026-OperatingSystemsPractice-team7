@@ -37,12 +37,14 @@ pub struct Estimate {
     pub anchor: Option<usize>,
     /// distance from the camera along `dir` (m): the camera sat at (x, y) - range * dir. 0 = unknown
     pub range: f64,
+    /// ground range from the marker's apparent size (pnp), whatever source placed the view (m). 0 = unknown
+    pub pnp: f64,
 }
 
 impl Estimate {
     /// round, equally trusted point
     pub fn point(x: f64, y: f64, source: Source) -> Self {
-        Self { quality: 1.0, x, y, source, dir: (1.0, 0.0), sigma_along: 0.05, sigma_across: 0.05, anchor: None, range: 0.0 }
+        Self { quality: 1.0, x, y, source, dir: (1.0, 0.0), sigma_along: 0.05, sigma_across: 0.05, anchor: None, range: 0.0, pnp: 0.0 }
     }
 }
 
@@ -317,6 +319,11 @@ pub struct TrackParams {
     /// this) but the lidar hits lie behind it (marker on glass, rays pass through). Confirmed at the
     /// crossing; 0 = off. Live 2026-11-25: id 42, bearings crossed 1.1 m in front of the lidar hits
     pub glass_max_resid: f64,
+    /// m, camera-only by size: views from different angles (bearing spread min_triangulation_spread) whose pnp
+    /// points (camera + bearing x pnp range) meet within this confirm the marker there, without lidar support.
+    /// 0 = off. Real markers of the 12-03 room stand on things the lidar does not see: pnp range right
+    /// (true/pnp 1.06), map rays land on the wall behind and bearings alone crossed at the camera (200023)
+    pub pnp_agree_m: f64,
     /// for a confirmed marker: fuse only the views whose bearing passes within this distance (m) of the
     /// fused position (a real marker's rays all point at it; a view off the marker is left out). 0 = off.
     pub ray_agree_m: f64,
@@ -361,6 +368,7 @@ impl Default for TrackParams {
             pnp_only_spread: 0.0,
             pnp_only_max_consistency: 14.0,
             glass_max_resid: 0.0,
+            pnp_agree_m: 0.0,
             ray_agree_m: 0.0,
             ray_resid_m: 0.0,
             tri_position: false,
@@ -490,6 +498,7 @@ impl Tracker {
             sigma_across: across(r),
             anchor,
             range: r,
+            pnp,
         };
         // (range, sigma along, kind)
         if pnp < p.min_range {
@@ -707,6 +716,28 @@ impl Tracker {
         p.strict_ids.contains(&id) && !(p.cluster_radius > 0.0 && p.min_cluster_share > 0.0) && !self.by_confidence(id)
     }
 
+    /// camera-only by the marker's own size (TrackParams::pnp_agree_m): the spot where the pnp points of views
+    /// from different angles meet (median of the largest group), when enough views agree
+    pub fn pnp_spot(&self, id: i64) -> Option<(f64, f64)> {
+        let p = &self.params;
+        if p.pnp_agree_m <= 0.0 || self.strict_blocked(id) {
+            return None;
+        }
+        let pts: Vec<Estimate> = self
+            .estimates
+            .get(&id)?
+            .iter()
+            .filter(|e| e.pnp > 0.0 && e.range > 0.0)
+            .map(|e| Estimate { x: e.x + e.dir.0 * (e.pnp - e.range), y: e.y + e.dir.1 * (e.pnp - e.range), ..*e })
+            .collect();
+        let group = dominant(&pts, p.pnp_agree_m);
+        // most views on the spot, from enough angles that the camera's own position error cannot fake it
+        let enough = group.len() >= self.min_views(id) && 2 * group.len() >= pts.len();
+        let spread = triangulate(&group).map_or(0.0, |t| t.spread);
+        (enough && spread >= p.min_triangulation_spread.max(0.2))
+            .then(|| (median(group.iter().map(|e| e.x).collect()), median(group.iter().map(|e| e.y).collect())))
+    }
+
     /// the views an id is judged on: its dominant group (see TrackParams::cluster_radius), or all of them
     fn judged(&self, id: i64) -> Option<std::borrow::Cow<'_, [Estimate]>> {
         let v = self.estimates.get(&id)?;
@@ -758,20 +789,24 @@ impl Tracker {
         } else {
             f
         };
+        let by_rules = v.len() >= self.min_views(id)
+            && (wall_ok || cam_ok)
+            && (p.min_triangulation_spread <= 0.0 || tri.is_some_and(|t| t.spread >= p.min_triangulation_spread))
+            && f.sigma <= loose * p.max_spread
+            && f.consistency <= loose * if wall_ok { p.max_consistency } else { p.pnp_only_max_consistency };
+        // camera-only by size: placed where the pnp points meet, the map rays of such a marker hit what is behind it
+        let by_size = if by_rules { None } else { self.pnp_spot(id) };
+        let (x, y) = by_size.unwrap_or((shown.x, shown.y));
         Some(Target {
             id,
-            x: shown.x,
-            y: shown.y,
+            x,
+            y,
             views: v.len(),
-            spread: shown.sigma,
+            spread: if by_size.is_some() { p.pnp_agree_m } else { shown.sigma },
             // barcode-like ids (strict) confirm only under the cluster share check: a wall-learned size alone
             // let decoy 1023 through, but a real 1023 exists too (run 202144). Latched like every confirmation
             // (a real 1023 among false decodes elsewhere ends near the share limit)
-            confirmed: self.sticky.contains(&id) || self.identity_ok(id) && (v.len() >= self.min_views(id)
-                && (wall_ok || cam_ok)
-                && (p.min_triangulation_spread <= 0.0 || tri.is_some_and(|t| t.spread >= p.min_triangulation_spread))
-                && f.sigma <= loose * p.max_spread
-                && f.consistency <= loose * if wall_ok { p.max_consistency } else { p.pnp_only_max_consistency }),
+            confirmed: self.sticky.contains(&id) || self.identity_ok(id) && (by_rules || by_size.is_some()),
             confidence: self.confidence(id),
         })
     }
@@ -1210,6 +1245,7 @@ impl TrackParams {
             pnp_only_spread: f("pnp_only_spread", 0.0),
             pnp_only_max_consistency: f("pnp_only_max_consistency", 14.0),
             glass_max_resid: f("glass_max_resid", 0.0),
+            pnp_agree_m: f("pnp_agree_m", 0.0),
             ray_agree_m: f("ray_agree_m", 0.0),
             ray_resid_m: f("ray_resid_m", 0.0),
             tri_position: b("tri_position", false),
@@ -1294,7 +1330,7 @@ mod tests {
         let (dx, dy) = (m.0 - c.0, m.1 - c.1);
         let r = dx.hypot(dy);
         let u = (dx / r, dy / r);
-        Estimate { quality: 1.0, x: m.0 + u.0 * err, y: m.1 + u.1 * err, source, dir: u, sigma_along: 0.05, sigma_across: 0.02, anchor: None, range: 0.0 }
+        Estimate { quality: 1.0, x: m.0 + u.0 * err, y: m.1 + u.1 * err, source, dir: u, sigma_along: 0.05, sigma_across: 0.02, anchor: None, range: 0.0, pnp: 0.0 }
     }
 
     #[test]
@@ -1514,13 +1550,36 @@ mod tests {
     }
 
     #[test]
+    fn a_camera_only_marker_confirms_where_its_pnp_ranges_meet() {
+        // marker on a low box at (1.5, 0), 1.5 m in front of the wall at x = 3 that the lidar sees: every map ray
+        // runs on to the wall, the pnp range (marker size) is right
+        let g = wall_map();
+        let lp = LocateParams { range_ratio_gate: 1.5, ..LocateParams::default() };
+        let run = |pnp_agree_m: f64| {
+            let mut t = Tracker::new(TrackParams { pnp_agree_m, ..TrackParams::default() });
+            for k in 0..8 {
+                let cam = (0.0, -1.2 + 0.3 * k as f64);
+                let (dx, dy): (f64, f64) = (1.5 - cam.0, 0.0 - cam.1);
+                let r = dx.hypot(dy);
+                let o = Observation { quality: 1.0, id: 7, camera: (cam.0, cam.1, 0.25), bearing: (dx / r, dy / r, 0.0), pnp_range: r };
+                t.observe(Some(&g), &o, &lp);
+            }
+            t.target(7).unwrap()
+        };
+        let off = run(0.0);
+        assert!(!off.confirmed, "{off:?}");
+        let on = run(0.3);
+        assert!(on.confirmed && (on.x - 1.5).hypot(on.y) < 0.1, "{on:?}");
+    }
+
+    #[test]
     fn views_from_one_spot_never_fuse_onto_the_camera() {
         // two pnp views 0.5 m out from one camera, bearings 9 degrees apart (replay 192924, id 175): the rays
         // cross at the camera, where the fused point used to land
         let view = |deg: f64| {
             let (s, c) = deg.to_radians().sin_cos();
             Estimate { quality: 1.0, x: 0.5 * c, y: 0.5 * s, source: Source::PnpRange, dir: (c, s), sigma_along: 0.25,
-                sigma_across: 0.006, anchor: None, range: 0.5 }
+                sigma_across: 0.006, anchor: None, range: 0.5, pnp: 0.0 }
         };
         let f = fuse(&[view(-13.0), view(-4.0)]);
         assert!((f.x.hypot(f.y) - 0.5).abs() < 0.05, "fused at ({:.2}, {:.2})", f.x, f.y);
@@ -1529,7 +1588,7 @@ mod tests {
             let (dx, dy) = (2.0 - cam.0, 0.0 - cam.1);
             let r = dx.hypot(dy);
             Estimate { quality: 1.0, x: cam.0 + dx / r * 1.5, y: cam.1 + dy / r * 1.5, source: Source::PnpRange,
-                dir: (dx / r, dy / r), sigma_along: 0.7, sigma_across: 0.01, anchor: None, range: 1.5 }
+                dir: (dx / r, dy / r), sigma_along: 0.7, sigma_across: 0.01, anchor: None, range: 1.5, pnp: 0.0 }
         };
         let f = fuse(&[at((0.0, 0.5)), at((0.0, -0.5))]);
         assert!((f.x - 2.0).hypot(f.y) < 0.05, "crossed at ({:.2}, {:.2})", f.x, f.y);
@@ -1986,7 +2045,7 @@ explorer:
 
     #[test]
     fn few_precise_views_beat_more_weak_ones() {
-        let ray = Estimate { quality: 1.0, x: 2.0, y: 0.0, source: Source::Raycast, dir: (1.0, 0.0), sigma_along: 0.04, sigma_across: 0.02, anchor: None, range: 0.0 };
+        let ray = Estimate { quality: 1.0, x: 2.0, y: 0.0, source: Source::Raycast, dir: (1.0, 0.0), sigma_along: 0.04, sigma_across: 0.02, anchor: None, range: 0.0, pnp: 0.0 };
         let weak = |x: f64| Estimate { quality: 1.0, x, source: Source::PnpRange, sigma_along: 0.8, ..ray };
         let f = fuse(&[ray, weak(1.3), weak(1.4), ray, weak(1.2)]);
         assert!((f.x - 2.0).abs() < 0.03, "{f:?}");
@@ -2009,8 +2068,8 @@ explorer:
     #[test]
     fn fusion_trusts_each_view_in_its_good_direction() {
         // truth (2, 0). view A looks along x: range poor, across fine. view B looks along y: same
-        let a = Estimate { quality: 1.0, x: 2.3, y: 0.01, source: Source::PnpRange, dir: (1.0, 0.0), sigma_along: 0.3, sigma_across: 0.02, anchor: None, range: 0.0 };
-        let b = Estimate { quality: 1.0, x: 2.01, y: -0.3, source: Source::PnpRange, dir: (0.0, 1.0), sigma_along: 0.3, sigma_across: 0.02, anchor: None, range: 0.0 };
+        let a = Estimate { quality: 1.0, x: 2.3, y: 0.01, source: Source::PnpRange, dir: (1.0, 0.0), sigma_along: 0.3, sigma_across: 0.02, anchor: None, range: 0.0, pnp: 0.0 };
+        let b = Estimate { quality: 1.0, x: 2.01, y: -0.3, source: Source::PnpRange, dir: (0.0, 1.0), sigma_along: 0.3, sigma_across: 0.02, anchor: None, range: 0.0, pnp: 0.0 };
         let Fused { x, y, sigma, .. } = fuse(&[a, b, a, b]);
         assert!(sigma < 0.03, "{sigma}");
         assert!((x - 2.0).abs() < 0.03 && y.abs() < 0.03, "{x} {y}");
@@ -2021,13 +2080,13 @@ explorer:
         let mut t = Tracker::new(TrackParams::default());
         let good = |y: f64| {
             let r: f64 = 3.0f64.hypot(y);
-            Estimate { quality: 1.0, x: 3.0, y: 0.0, source: Source::Raycast, dir: (3.0 / r, -y / r), sigma_along: 0.03, sigma_across: 0.03, anchor: None, range: 0.0 }
+            Estimate { quality: 1.0, x: 3.0, y: 0.0, source: Source::Raycast, dir: (3.0 / r, -y / r), sigma_along: 0.03, sigma_across: 0.03, anchor: None, range: 0.0, pnp: 0.0 }
         };
         // pnp with wrong marker size: 25% short, but straight along the ray
         let weak = |y: f64| {
             let r: f64 = 3.0f64.hypot(y);
             let u = (3.0 / r, -y / r);
-            Estimate { quality: 1.0, x: 0.0 + u.0 * 0.75 * r, y: y + u.1 * 0.75 * r, source: Source::PnpRange, dir: u, sigma_along: 0.5 * r, sigma_across: 0.03, anchor: None, range: 0.0 }
+            Estimate { quality: 1.0, x: 0.0 + u.0 * 0.75 * r, y: y + u.1 * 0.75 * r, source: Source::PnpRange, dir: u, sigma_along: 0.5 * r, sigma_across: 0.03, anchor: None, range: 0.0, pnp: 0.0 }
         };
         for y in [-0.6, -0.3, 0.0, 0.3, 0.6, 0.9] {
             t.add(1, &weak(y));

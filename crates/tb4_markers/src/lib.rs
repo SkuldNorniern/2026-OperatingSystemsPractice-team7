@@ -5,6 +5,8 @@ use tb4_core::grid::Grid;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Observation {
+    /// detection quality 0..1 (tb4_aruco::quality: dark border, light inside, paper margin, square); 1 when unknown
+    pub quality: f64,
     pub id: i64,
     pub camera: (f64, f64, f64),
     pub bearing: (f64, f64, f64),
@@ -21,6 +23,8 @@ pub enum Source {
 
 #[derive(Debug, Clone, Copy)]
 pub struct Estimate {
+    /// detection quality 0..1 (tb4_aruco::quality) of the frame this view came from; 1 when unknown
+    pub quality: f64,
     pub x: f64,
     pub y: f64,
     pub source: Source,
@@ -34,7 +38,7 @@ pub struct Estimate {
 impl Estimate {
     /// round, equally trusted point
     pub fn point(x: f64, y: f64, source: Source) -> Self {
-        Self { x, y, source, dir: (1.0, 0.0), sigma_along: 0.05, sigma_across: 0.05 }
+        Self { quality: 1.0, x, y, source, dir: (1.0, 0.0), sigma_along: 0.05, sigma_across: 0.05 }
     }
 }
 
@@ -318,6 +322,13 @@ pub struct TrackParams {
     /// min_views it is min_views. A false 1023 read along a wall had 10 views at a 0.33 share before it
     /// spread out (run 195150); the real one had 15 at 0.42 (run 202144)
     pub strict_min_views: usize,
+    /// detections whose quality (tb4_aruco::quality, 0..1) is known and below this never become views: no
+    /// group, no size scale (false 1023s on the 2026-12-03 bags: 100 % below 0.2; real 1023, 7, 8: 94-100 %
+    /// at or above 0.5). 0 = off
+    pub min_view_quality: f64,
+    /// confirming needs `confidence` at least this once some views carry a quality; a barcode-like (strict) id
+    /// is then judged on it instead of the cluster share rule. 0 = off
+    pub min_confidence: f64,
 }
 
 impl Default for TrackParams {
@@ -337,6 +348,8 @@ impl Default for TrackParams {
             cluster_radius: 0.0,
             min_cluster_share: 0.0,
             strict_min_views: 0,
+            min_view_quality: 0.0,
+            min_confidence: 0.0,
             strict_ids: Vec::new(),
             require_scale_all: false,
             max_spread: 0.08,
@@ -363,6 +376,9 @@ pub struct Target {
     pub views: usize,
     pub spread: f64,
     pub confirmed: bool,
+    /// 0..1: how sure the tracker is this is a printed marker, from the detection quality of its views
+    /// (`Tracker::confidence`); NaN when no view carried a quality
+    pub confidence: f64,
 }
 
 /// RViz marker namespaces on /team7/targets
@@ -409,6 +425,8 @@ pub struct Tracker {
     /// per id: camera xy and bearing angle of the last view used
     last_view: BTreeMap<i64, (f64, f64, f64)>,
     sticky: std::collections::BTreeSet<i64>,
+    /// per id: detections dropped for quality below min_view_quality
+    low_quality: BTreeMap<i64, usize>,
 }
 
 impl Tracker {
@@ -425,6 +443,10 @@ impl Tracker {
             return None;
         }
         let (dx, dy) = (bx / horiz, by / horiz);
+        if o.quality < self.params.min_view_quality {
+            *self.low_quality.entry(o.id).or_default() += 1;
+            return None;
+        }
         // staring from one spot adds no information but lets one biased pose dominate the median
         let ang = dy.atan2(dx);
         if let Some(&(lx, ly, la)) = self.last_view.get(&o.id) {
@@ -437,7 +459,7 @@ impl Tracker {
         let pnp = o.pnp_range * horiz;
         let tp = &self.params;
         let across = |r: f64| (r * tp.bearing_sigma).max(0.005);
-        let at = |r: f64, source, along: f64| Estimate {
+        let at = |r: f64, source, along: f64| Estimate { quality: o.quality,
             x: o.camera.0 + dx * r,
             y: o.camera.1 + dy * r,
             source,
@@ -574,6 +596,34 @@ impl Tracker {
         }
     }
 
+    /// detections of id dropped for low quality (min_view_quality)
+    pub fn low_quality(&self, id: i64) -> usize {
+        self.low_quality.get(&id).copied().unwrap_or(0)
+    }
+
+    /// 0..1: how sure we are that id's group is a printed marker, from its views' detection quality. Each view
+    /// adds half its log likelihood ratio ln((0.05 + 0.95 q) / (0.05 + 0.95 (1 - q))) (+-3 at q = 1 / 0;
+    /// halved since views of one object share light and angle); 50 % prior. NaN when no view has a quality
+    pub fn confidence(&self, id: i64) -> f64 {
+        let Some(v) = self.judged(id) else { return f64::NAN };
+        let known: Vec<f64> = v.iter().map(|e| e.quality).filter(|q| q.is_finite()).collect();
+        if known.is_empty() {
+            return f64::NAN;
+        }
+        let l: f64 = known.iter().map(|q| 0.5 * ((0.05 + 0.95 * q) / (0.05 + 0.95 * (1.0 - q))).ln()).sum();
+        1.0 / (1.0 + (-l).exp())
+    }
+
+    /// identity judged on confidence: min_confidence on and some view carried a quality
+    fn by_confidence(&self, id: i64) -> bool {
+        self.params.min_confidence > 0.0 && self.confidence(id).is_finite()
+    }
+
+    /// is id a marker at all (not where): by confidence when views carry a quality, else the share rule
+    fn identity_ok(&self, id: i64) -> bool {
+        if self.by_confidence(id) { self.confidence(id) >= self.params.min_confidence } else { self.share_ok(id) }
+    }
+
     /// share check on: every id needs min_cluster_share, and strict ids may confirm (they never do without it)
     fn share_ok(&self, id: i64) -> bool {
         let p = &self.params;
@@ -586,13 +636,13 @@ impl Tracker {
 
     fn min_views(&self, id: i64) -> usize {
         let p = &self.params;
-        if p.strict_ids.contains(&id) { p.min_views.max(p.strict_min_views) } else { p.min_views }
+        if p.strict_ids.contains(&id) && !self.by_confidence(id) { p.min_views.max(p.strict_min_views) } else { p.min_views }
     }
 
     /// strict ids are held to the camera-only and glass rules only when the share check guards them
     fn strict_blocked(&self, id: i64) -> bool {
         let p = &self.params;
-        p.strict_ids.contains(&id) && !(p.cluster_radius > 0.0 && p.min_cluster_share > 0.0)
+        p.strict_ids.contains(&id) && !(p.cluster_radius > 0.0 && p.min_cluster_share > 0.0) && !self.by_confidence(id)
     }
 
     /// the views an id is judged on: its dominant group (see TrackParams::cluster_radius), or all of them
@@ -626,7 +676,7 @@ impl Tracker {
                 && median(v.iter().map(|e| perp_dist(e, (t.x, t.y))).collect()) <= p.glass_max_resid
         });
         if let Some(t) = glass {
-            return Some(Target { id, x: t.x, y: t.y, views: v.len(), spread: p.glass_max_resid, confirmed: true });
+            return Some(Target { id, x: t.x, y: t.y, views: v.len(), spread: p.glass_max_resid, confirmed: true, confidence: self.confidence(id) });
         }
         // lidar-backed: enough wall views, and every id that needs it has a consistent learned size
         let wall_ok = wall >= p.min_wall_views && wall as f64 >= p.min_wall_fraction * v.len() as f64
@@ -655,11 +705,12 @@ impl Tracker {
             // barcode-like ids (strict) confirm only under the cluster share check: a wall-learned size alone
             // let decoy 1023 through, but a real 1023 exists too (run 202144). Latched like every confirmation
             // (a real 1023 among false decodes elsewhere ends near the share limit)
-            confirmed: self.sticky.contains(&id) || self.share_ok(id) && (v.len() >= self.min_views(id)
+            confirmed: self.sticky.contains(&id) || self.identity_ok(id) && (v.len() >= self.min_views(id)
                 && (wall_ok || cam_ok)
                 && (p.min_triangulation_spread <= 0.0 || tri.is_some_and(|t| t.spread >= p.min_triangulation_spread))
                 && f.sigma <= loose * p.max_spread
                 && f.consistency <= loose * if wall_ok { p.max_consistency } else { p.pnp_only_max_consistency }),
+            confidence: self.confidence(id),
         })
     }
 
@@ -684,7 +735,11 @@ impl Tracker {
         if wall < need_wall {
             out.push(format!("wall {wall}/{need_wall}"));
         }
-        if !self.share_ok(id) {
+        if self.by_confidence(id) {
+            if self.confidence(id) < p.min_confidence {
+                out.push(format!("confidence {:.0}/{:.0} %", 100.0 * self.confidence(id), 100.0 * p.min_confidence));
+            }
+        } else if !self.share_ok(id) {
             out.push(if p.strict_ids.contains(&id) && (p.cluster_radius <= 0.0 || p.min_cluster_share <= 0.0) {
                 "strict id".to_owned()
             } else {
@@ -1073,6 +1128,8 @@ impl TrackParams {
             cluster_radius: f("cluster_radius", 0.0),
             min_cluster_share: f("min_cluster_share", 0.0),
             strict_min_views: f("strict_min_views", 0.0) as usize,
+            min_view_quality: f("min_view_quality", 0.0),
+            min_confidence: f("min_confidence", 0.0),
         }
     }
 }
@@ -1093,7 +1150,7 @@ mod tests {
     }
 
     fn obs(pnp_range: f64) -> Observation {
-        Observation { id: 7, camera: (0.0, 0.0, 0.25), bearing: (1.0, 0.0, 0.0), pnp_range }
+        Observation { quality: 1.0, id: 7, camera: (0.0, 0.0, 0.25), bearing: (1.0, 0.0, 0.0), pnp_range }
     }
 
     #[test]
@@ -1115,11 +1172,11 @@ mod tests {
     #[test]
     fn pnp_fallback_without_map() {
         let p = LocateParams::default();
-        let o = Observation { bearing: (0.6, 0.0, 0.8 - 1e-9), ..obs(2.0) };
+        let o = Observation { quality: 1.0, bearing: (0.6, 0.0, 0.8 - 1e-9), ..obs(2.0) };
         let e = locate(None, &o, &p).unwrap();
         assert_eq!(e.source, Source::PnpRange);
         assert!((e.x - 1.2).abs() < 1e-6);
-        let steep = Observation { bearing: (0.0, 0.0, 1.0), ..obs(2.0) };
+        let steep = Observation { quality: 1.0, bearing: (0.0, 0.0, 1.0), ..obs(2.0) };
         assert!(locate(None, &steep, &p).is_none());
     }
 
@@ -1149,7 +1206,7 @@ mod tests {
         let (dx, dy) = (m.0 - c.0, m.1 - c.1);
         let r = dx.hypot(dy);
         let u = (dx / r, dy / r);
-        Estimate { x: m.0 + u.0 * err, y: m.1 + u.1 * err, source, dir: u, sigma_along: 0.05, sigma_across: 0.02 }
+        Estimate { quality: 1.0, x: m.0 + u.0 * err, y: m.1 + u.1 * err, source, dir: u, sigma_along: 0.05, sigma_across: 0.02 }
     }
 
     #[test]
@@ -1369,6 +1426,51 @@ mod tests {
     }
 
     #[test]
+    fn confidence_from_detection_quality_decides_a_barcode_id() {
+        // a 1023 printed on a box (lidar does not see it: camera-only views) and 1023 decodes off wall slats
+        let m = (2.0, -1.5);
+        let p = TrackParams {
+            strict_ids: vec![1023],
+            pnp_only_spread: 0.35,
+            cluster_radius: 0.5,
+            min_cluster_share: 0.25,
+            strict_min_views: 15,
+            min_view_quality: 0.2,
+            min_confidence: 0.9,
+            ..Default::default()
+        };
+        let views = |t: &mut Tracker, n: usize, q: f64| {
+            for k in 0..n {
+                let a = -0.6 + 1.2 * k as f64 / n as f64;
+                let mut e = view_at((m.0 - 1.5 * a.cos(), m.1 - 1.5 * a.sin()), m, 0.02 * if k % 2 == 0 { 1.0 } else { -1.0 }, Source::PnpRange);
+                e.quality = q;
+                t.add(1023, &e);
+            }
+        };
+        // 8 good views: confident, confirms well before strict_min_views (the share rule is not used)
+        let mut t = Tracker::new(p.clone());
+        views(&mut t, 8, 0.95);
+        assert!(t.confidence(1023) > 0.99, "{}", t.confidence(1023));
+        assert!(t.target(1023).unwrap().confirmed, "{:?}", t.pending(1023));
+        // same geometry, middling quality (0.5: no evidence either way): stays at 50 %, not confirmed
+        let mut mid = Tracker::new(p.clone());
+        views(&mut mid, 8, 0.5);
+        assert!((mid.confidence(1023) - 0.5).abs() < 1e-9);
+        assert!(!mid.target(1023).unwrap().confirmed);
+        assert!(mid.pending(1023).iter().any(|r| r.starts_with("confidence")), "{:?}", mid.pending(1023));
+        // a false 1023 (quality 0.05): observe drops it before it becomes a view
+        let mut low = Tracker::new(p.clone());
+        let o = Observation { quality: 0.05, id: 1023, camera: (0.0, 0.0, 0.25), bearing: (1.0, 0.0, 0.0), pnp_range: 1.5 };
+        assert!(low.observe(None, &o, &LocateParams::default()).is_none());
+        assert_eq!((low.low_quality(1023), low.estimates(1023).len()), (1, 0));
+        // unknown quality (older detector): no evidence, the share rule decides as before
+        let mut unknown = Tracker::new(p);
+        views(&mut unknown, 16, f64::NAN);
+        assert!(unknown.confidence(1023).is_nan());
+        assert!(unknown.target(1023).unwrap().confirmed, "{:?}", unknown.pending(1023));
+    }
+
+    #[test]
     fn mapper_yaml_gives_the_node_params() {
         let yaml = "slam:
   ros__parameters:
@@ -1401,7 +1503,7 @@ explorer:
             let (dx, dy): (f64, f64) = (m.0, m.1 - cy);
             let r = dx.hypot(dy);
             // marker is 2x the configured size: pnp says half the range, consistently
-            t.observe(Some(&g), &Observation { id: 0, camera: (0.0, cy, 0.25), bearing: (dx / r, dy / r, 0.0), pnp_range: r * 0.5 }, &p);
+            t.observe(Some(&g), &Observation { quality: 1.0, id: 0, camera: (0.0, cy, 0.25), bearing: (dx / r, dy / r, 0.0), pnp_range: r * 0.5 }, &p);
         }
         assert!(t.scale(0).is_some(), "size learned from clean wall hits");
         let tg = t.target(0).unwrap();
@@ -1510,11 +1612,11 @@ explorer:
         g.set(c, 100);
         let mut t = Tracker::new(TrackParams::default());
         let p = LocateParams::default();
-        let o = Observation { id: 3, camera: (0.0, 0.45, 0.25), bearing: (1.0, 0.0, 0.0), pnp_range: 3.0 };
+        let o = Observation { quality: 1.0, id: 3, camera: (0.0, 0.45, 0.25), bearing: (1.0, 0.0, 0.0), pnp_range: 3.0 };
         let e = t.observe(Some(&g), &o, &p).unwrap();
         assert!(e.x > 1.0, "not placed at the robot: {e:?}");
         // a pattern held 0.2 m from the camera gives nothing at all
-        let near = Observation { id: 4, pnp_range: 0.2, ..o };
+        let near = Observation { quality: 1.0, id: 4, pnp_range: 0.2, ..o };
         assert!(t.observe(Some(&g), &near, &p).is_none());
     }
 
@@ -1567,7 +1669,7 @@ explorer:
         let view = |cy: f64| {
             let (dx, dy): (f64, f64) = (3.0, 0.45 - cy);
             let r = dx.hypot(dy);
-            Observation { id: 9, camera: (0.0, cy, 0.25), bearing: (dx / r, dy / r, 0.0), pnp_range: r * 0.5 }
+            Observation { quality: 1.0, id: 9, camera: (0.0, cy, 0.25), bearing: (dx / r, dy / r, 0.0), pnp_range: r * 0.5 }
         };
         for cy in [-1.0, -0.8, -0.6, -0.4, 1.2, 1.4] {
             assert_eq!(t.observe(Some(&g), &view(cy), &p).unwrap().source, Source::Raycast);
@@ -1590,7 +1692,7 @@ explorer:
             t.observe(Some(&g), &obs(3.0), &p);
         }
         assert_eq!(t.target(7).unwrap().views, 1);
-        let moved = Observation { camera: (0.0, 0.1, 0.25), ..obs(3.0) };
+        let moved = Observation { quality: 1.0, camera: (0.0, 0.1, 0.25), ..obs(3.0) };
         assert!(t.observe(Some(&g), &moved, &p).is_some());
         assert_eq!(t.target(7).unwrap().views, 2);
     }
@@ -1703,7 +1805,7 @@ explorer:
     fn view_of(y: f64, pnp_scale: f64, cam_y: f64) -> Observation {
         let (dx, dy) = (1.8f64, y - cam_y);
         let r = dx.hypot(dy);
-        Observation { id: 3, camera: (0.0, cam_y, 0.25), bearing: (dx / r, dy / r, 0.0), pnp_range: r * pnp_scale }
+        Observation { quality: 1.0, id: 3, camera: (0.0, cam_y, 0.25), bearing: (dx / r, dy / r, 0.0), pnp_range: r * pnp_scale }
     }
 
     #[test]
@@ -1752,8 +1854,8 @@ explorer:
 
     #[test]
     fn few_precise_views_beat_more_weak_ones() {
-        let ray = Estimate { x: 2.0, y: 0.0, source: Source::Raycast, dir: (1.0, 0.0), sigma_along: 0.04, sigma_across: 0.02 };
-        let weak = |x: f64| Estimate { x, source: Source::PnpRange, sigma_along: 0.8, ..ray };
+        let ray = Estimate { quality: 1.0, x: 2.0, y: 0.0, source: Source::Raycast, dir: (1.0, 0.0), sigma_along: 0.04, sigma_across: 0.02 };
+        let weak = |x: f64| Estimate { quality: 1.0, x, source: Source::PnpRange, sigma_along: 0.8, ..ray };
         let f = fuse(&[ray, weak(1.3), weak(1.4), ray, weak(1.2)]);
         assert!((f.x - 2.0).abs() < 0.03, "{f:?}");
     }
@@ -1775,8 +1877,8 @@ explorer:
     #[test]
     fn fusion_trusts_each_view_in_its_good_direction() {
         // truth (2, 0). view A looks along x: range poor, across fine. view B looks along y: same
-        let a = Estimate { x: 2.3, y: 0.01, source: Source::PnpRange, dir: (1.0, 0.0), sigma_along: 0.3, sigma_across: 0.02 };
-        let b = Estimate { x: 2.01, y: -0.3, source: Source::PnpRange, dir: (0.0, 1.0), sigma_along: 0.3, sigma_across: 0.02 };
+        let a = Estimate { quality: 1.0, x: 2.3, y: 0.01, source: Source::PnpRange, dir: (1.0, 0.0), sigma_along: 0.3, sigma_across: 0.02 };
+        let b = Estimate { quality: 1.0, x: 2.01, y: -0.3, source: Source::PnpRange, dir: (0.0, 1.0), sigma_along: 0.3, sigma_across: 0.02 };
         let Fused { x, y, sigma, .. } = fuse(&[a, b, a, b]);
         assert!(sigma < 0.03, "{sigma}");
         assert!((x - 2.0).abs() < 0.03 && y.abs() < 0.03, "{x} {y}");
@@ -1787,13 +1889,13 @@ explorer:
         let mut t = Tracker::new(TrackParams::default());
         let good = |y: f64| {
             let r: f64 = 3.0f64.hypot(y);
-            Estimate { x: 3.0, y: 0.0, source: Source::Raycast, dir: (3.0 / r, -y / r), sigma_along: 0.03, sigma_across: 0.03 }
+            Estimate { quality: 1.0, x: 3.0, y: 0.0, source: Source::Raycast, dir: (3.0 / r, -y / r), sigma_along: 0.03, sigma_across: 0.03 }
         };
         // pnp with wrong marker size: 25% short, but straight along the ray
         let weak = |y: f64| {
             let r: f64 = 3.0f64.hypot(y);
             let u = (3.0 / r, -y / r);
-            Estimate { x: 0.0 + u.0 * 0.75 * r, y: y + u.1 * 0.75 * r, source: Source::PnpRange, dir: u, sigma_along: 0.5 * r, sigma_across: 0.03 }
+            Estimate { quality: 1.0, x: 0.0 + u.0 * 0.75 * r, y: y + u.1 * 0.75 * r, source: Source::PnpRange, dir: u, sigma_along: 0.5 * r, sigma_across: 0.03 }
         };
         for y in [-0.6, -0.3, 0.0, 0.3, 0.6, 0.9] {
             t.add(1, &weak(y));
@@ -1845,5 +1947,20 @@ explorer:
         }
         assert_eq!(t.target(3).unwrap().views, 4);
         assert!((t.target(3).unwrap().x - 7.5).abs() < 1e-9);
+    }
+}
+
+impl LocateParams {
+    /// the marker_mapper node's locate parameters (team7.yaml `marker_mapper`, same keys and defaults)
+    pub fn from_params(p: &impl tb4_core::ParamGet) -> Self {
+        LocateParams {
+    max_range: p.f64("max_range", 4.0),
+    occupied_threshold: p.i64("occupied_threshold", 65) as i8,
+    range_ratio_gate: p.f64("range_ratio_gate", 3.0),
+    allow_pnp_fallback: p.bool("allow_pnp_fallback", true),
+    max_abs_bearing_z: p.f64("max_abs_bearing_z", 0.8),
+    wall_fit_radius: p.f64("wall_fit_radius", 0.2),
+    min_range: p.f64("min_range", 0.3),
+}
     }
 }

@@ -36,7 +36,7 @@ const ON_BOX: Marker = Marker { id: 9, x: 1.825, y: 0.475, factor: 2.0 };
 fn view(m: Marker, cam: (f64, f64)) -> Observation {
     let (dx, dy) = (m.x - cam.0, m.y - cam.1);
     let r = dx.hypot(dy);
-    Observation { id: m.id, camera: (cam.0, cam.1, 0.25), bearing: (dx / r, dy / r, 0.0), pnp_range: r / m.factor }
+    Observation { quality: 1.0, id: m.id, camera: (cam.0, cam.1, 0.25), bearing: (dx / r, dy / r, 0.0), pnp_range: r / m.factor }
 }
 
 /// robot drives straight at the marker, from 3 m to 0.7 m in front of it
@@ -93,7 +93,7 @@ fn head_on_views_keep_the_pnp_guess_while_unconfirmed() {
     for k in 0..39 {
         let d = 3.0 - 0.06 * k as f64;
         let jitter = 0.008 * ((k * 37 % 11) as f64 / 5.0 - 1.0);
-        let o = Observation { bearing: (jitter.cos(), jitter.sin(), 0.0), ..view(m, (m.x - d, m.y)) };
+        let o = Observation { quality: 1.0, bearing: (jitter.cos(), jitter.sin(), 0.0), ..view(m, (m.x - d, m.y)) };
         t.observe(None, &o, &LocateParams::default());
     }
     let tg = t.target(m.id).unwrap();

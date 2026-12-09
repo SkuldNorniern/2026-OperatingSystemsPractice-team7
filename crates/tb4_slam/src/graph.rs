@@ -23,8 +23,23 @@ pub fn edge_chi2(poses: &[Pose2], e: &Edge) -> f64 {
     (0..3).map(|k| e.info[k] * r[k] * r[k]).sum()
 }
 
-fn total_chi2(poses: &[Pose2], edges: &[Edge]) -> f64 {
-    edges.iter().map(|e| edge_chi2(poses, e)).sum()
+/// Dynamic covariance scaling (Agarwal et al. 2013) weight of a loop edge: s = min(1, 2 phi / (phi + chi2)),
+/// information scaled by s^2. An edge that agrees (chi2 <= phi) keeps full weight; one the rest of the graph
+/// contradicts fades out instead of bending the map. phi <= 0 or an odometry edge: 1
+pub fn dcs_scale(e: &Edge, chi2: f64, phi: f64) -> f64 {
+    if phi <= 0.0 || !e.is_loop { 1.0 } else { (2.0 * phi / (phi + chi2)).min(1.0) }
+}
+
+/// cost the solver minimises: chi2, with DCS on loop edges (s^2 chi2 + phi (s - 1)^2)
+fn total_cost(poses: &[Pose2], edges: &[Edge], phi: f64) -> f64 {
+    edges
+        .iter()
+        .map(|e| {
+            let c = edge_chi2(poses, e);
+            let s = dcs_scale(e, c, phi);
+            s * s * c + phi.max(0.0) * (s - 1.0) * (s - 1.0)
+        })
+        .sum()
 }
 
 type J3 = [[f64; 3]; 3];
@@ -194,9 +209,16 @@ fn rcm(adj: &[Vec<usize>]) -> Vec<usize> {
 }
 
 /// Levenberg-Marquardt over SE(2) poses, node 0 fixed. Returns final chi2.
+#[cfg(test)]
 pub fn optimize(poses: &mut [Pose2], edges: &[Edge], iters: usize) -> f64 {
+    optimize_robust(poses, edges, iters, 0.0)
+}
+
+/// `optimize` with dynamic covariance scaling on loop edges (`dcs_scale`, re-weighted every iteration);
+/// phi <= 0: plain least squares. Returns the final (robust) cost.
+pub fn optimize_robust(poses: &mut [Pose2], edges: &[Edge], iters: usize, phi: f64) -> f64 {
     let n = poses.len();
-    let mut cur = total_chi2(poses, edges);
+    let mut cur = total_cost(poses, edges, phi);
     if n < 2 {
         return cur;
     }
@@ -232,6 +254,9 @@ pub fn optimize(poses: &mut [Pose2], edges: &[Edge], iters: usize) -> f64 {
                 continue;
             }
             let (a, b, err) = jacobians(poses, e);
+            let s = dcs_scale(e, edge_chi2(poses, e), phi);
+            let info = [e.info[0] * s * s, e.info[1] * s * s, e.info[2] * s * s];
+            let e = &Edge { info, ..*e };
             for (node, jac) in [(e.i, &a), (e.j, &b)] {
                 if node == 0 {
                     continue;
@@ -270,7 +295,7 @@ pub fn optimize(poses: &mut [Pose2], edges: &[Edge], iters: usize) -> f64 {
                 let d = &dx[3 * block(k)..3 * block(k) + 3];
                 *t = Pose2::new(t.x + d[0], t.y + d[1], wrap(t.yaw + d[2]));
             }
-            let c = total_chi2(&trial, edges);
+            let c = total_cost(&trial, edges, phi);
             if c < cur {
                 poses.copy_from_slice(&trial);
                 cur = c;
@@ -291,6 +316,30 @@ pub fn optimize(poses: &mut [Pose2], edges: &[Edge], iters: usize) -> f64 {
 mod tests {
     use super::*;
     use crate::se2::compose;
+
+    #[test]
+    fn dcs_ignores_a_false_loop_that_plain_least_squares_follows() {
+        // a straight corridor of 20 poses 0.5 m apart with clean odometry, plus a false loop claiming pose 15
+        // is pose 5 shifted by 0.5 m (aliasing: the same shelf one bay further), and one true loop
+        let n = 20;
+        let truth: Vec<Pose2> = (0..n).map(|k| Pose2::new(0.5 * k as f64, 0.0, 0.0)).collect();
+        let odo = [400.0, 400.0, 2500.0];
+        let mut edges: Vec<Edge> = (1..n)
+            .map(|k| Edge { i: k - 1, j: k, z: between(truth[k - 1], truth[k]), info: odo, is_loop: false })
+            .collect();
+        let lp = [100.0, 100.0, 400.0];
+        edges.push(Edge { i: 2, j: 12, z: between(truth[2], truth[12]), info: lp, is_loop: true });
+        edges.push(Edge { i: 5, j: 15, z: Pose2::new(4.5, 0.0, 0.0), info: lp, is_loop: true });
+        let worst = |p: &[Pose2]| (0..n).map(|k| p[k].distance_to(truth[k].x, truth[k].y)).fold(0.0, f64::max);
+        let mut plain = truth.clone();
+        optimize(&mut plain, &edges, 20);
+        let mut robust = truth.clone();
+        optimize_robust(&mut robust, &edges, 20, 1.0);
+        assert!(worst(&plain) > 0.08, "plain least squares bends: {}", worst(&plain));
+        assert!(worst(&robust) < 0.02, "dcs keeps the corridor: {}", worst(&robust));
+        let false_loop = edges.last().unwrap();
+        assert!(dcs_scale(false_loop, edge_chi2(&robust, false_loop), 1.0) < 0.1);
+    }
 
     #[test]
     fn closes_square_loop() {

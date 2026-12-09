@@ -65,6 +65,9 @@ pub struct SlamParams {
     pub loop_sigma_lin: f64,
     pub loop_sigma_ang: f64,
     pub loop_max_chi2: f64,
+    /// dynamic covariance scaling on loop edges (graph::dcs_scale): a loop the rest of the graph contradicts
+    /// fades out instead of bending the map, also one accepted earlier. Same units as loop_max_chi2. 0 = off
+    pub loop_robust_phi: f64,
     /// m: a loop match may move the robot by its rotation correction x the path since the anchor plus this
     /// plus `loop_unexplained_per_m` x path; more is not odometry drift but an aliased match. 0 = off
     pub loop_max_unexplained: f64,
@@ -127,6 +130,7 @@ impl Default for SlamParams {
             loop_sigma_lin: 0.05,
             loop_sigma_ang: 0.02,
             loop_max_chi2: 30.0,
+            loop_robust_phi: 0.0,
             loop_max_unexplained: 0.0,
             loop_unexplained_per_m: 0.02,
             opt_iterations: 15,
@@ -611,7 +615,7 @@ impl Slam {
             });
         }
         let mut poses: Vec<Pose2> = self.kfs.iter().map(|k| k.pose).collect();
-        graph::optimize(&mut poses, &self.edges, self.p.opt_iterations);
+        graph::optimize_robust(&mut poses, &self.edges, self.p.opt_iterations, self.p.loop_robust_phi);
         self.stats.last_optimisation_ms = ms(t);
         if self.edges[n_before..]
             .iter()

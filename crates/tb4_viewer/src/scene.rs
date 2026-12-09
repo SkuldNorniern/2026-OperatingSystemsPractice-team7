@@ -31,6 +31,8 @@ pub struct SceneInput<'a> {
     pub trajectory: &'a [(f64, f64)],
     pub frontiers: &'a [Frontier],
     pub views: &'a [CameraView],
+    /// unseen floor on a 0.5 m lattice, map frame (the explorer node's orange dots)
+    pub unseen: &'a [(f64, f64)],
     /// true robot positions, world frame
     pub trail: &'a [(f64, f64)],
 }
@@ -84,6 +86,9 @@ pub fn build(input: &SceneInput, vp: &Viewport) -> Vec<Prim> {
 
     for f in input.frontiers {
         out.push(prim::dot(world_of(f.goal), 4.0, colors::FRONTIER));
+    }
+    for &p in input.unseen {
+        out.push(prim::dot(world_of(p), 2.0, colors::VIEW));
     }
     for v in input.views {
         out.extend(prim::view(world_of((v.x, v.y)), o.yaw + v.yaw, colors::VIEW));

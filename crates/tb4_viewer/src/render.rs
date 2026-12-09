@@ -35,6 +35,8 @@ pub struct Viewer {
     map: Option<(GridMeta, Vec<i8>, Image)>,
     /// camera fog and banned-area tints, rebuilt at most every OVERLAY_PERIOD s of sim time
     overlays: Option<(f64, Option<Image>, Option<Image>)>,
+    /// unseen floor dots, rebuilt with the overlays
+    unseen: Vec<(f64, f64)>,
     pub show_fog: bool,
     pub show_banned: bool,
 }
@@ -47,7 +49,7 @@ const BANNED: [u8; 4] = [235, 45, 45, 200];
 
 impl Viewer {
     pub fn new(app: App) -> Self {
-        Self { app, ui: UiState::new(), theme: Theme::dark(), map: None, overlays: None, show_fog: true, show_banned: true }
+        Self { app, ui: UiState::new(), theme: Theme::dark(), map: None, overlays: None, unseen: Vec::new(), show_fog: true, show_banned: true }
     }
 
     /// camera fog and banned areas over the SLAM map, as the explorer node publishes them for team7_viz
@@ -59,11 +61,15 @@ impl Viewer {
             let (fog, ban) = match state.map {
                 Some(g) => {
                     let ex = sim.explorer();
+                    self.unseen = ex.unseen_floor_dots(g, 0.5, 65);
                     let fog = ex.params().coverage.as_ref().and_then(|_| tb4_draw::tint_image(&g.meta, &ex.coverage().fog(g, 65), FOG, 0.6));
                     let ban = tb4_draw::tint_image(&g.meta, &ex.banned_grid(g).data, BANNED, 0.6);
                     (fog, ban)
                 }
-                None => (None, None),
+                None => {
+                    self.unseen.clear();
+                    (None, None)
+                }
             };
             self.overlays = Some((t, fog, ban));
         }
@@ -143,6 +149,7 @@ impl Viewer {
             trajectory: &trajectory,
             frontiers,
             views,
+            unseen: if self.show_fog { &self.unseen } else { &[] },
             trail: &self.app.trail,
         };
         paint_prims(ctx, &scene::build(&input, &vp))?;

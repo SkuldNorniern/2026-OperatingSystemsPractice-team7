@@ -32,6 +32,9 @@ pub struct MppiParams {
     /// the last path point that has it, at most `goal_backoff` back along the path; 0 = off
     pub goal_clearance: f64,
     pub goal_backoff: f64,
+    /// s standing still within goal_backoff of the goal that count as reaching it (it is as close as the
+    /// obstacle cost lets the robot get); 0 = off
+    pub goal_settle_time: f64,
     pub obstacle_weight: f64,
     /// soft obstacle cost band beyond robot_radius
     pub inflation: f64,
@@ -95,6 +98,7 @@ impl Default for MppiParams {
             goal_heading_activate: 0.0,
             goal_clearance: 0.33,
             goal_backoff: 0.4,
+            goal_settle_time: 0.0,
             obstacle_weight: 6.0,
             inflation: 0.30,
             collision_cost: 1e6,
@@ -163,6 +167,7 @@ impl MppiParams {
             "goal_heading_activate" => &mut self.goal_heading_activate,
             "goal_clearance" => &mut self.goal_clearance,
             "goal_backoff" => &mut self.goal_backoff,
+            "goal_settle_time" => &mut self.goal_settle_time,
             "obstacle_weight" => &mut self.obstacle_weight,
             "inflation" => &mut self.inflation,
             "collision_cost" => &mut self.collision_cost,
@@ -258,6 +263,8 @@ impl MppiParams {
             // cut back to its mouth and counted as reached. 0.20 m is the robot radius plus 2 cm.
             goal_clearance: p.f64("goal_clearance", 0.20),
             goal_backoff: p.f64("goal_backoff", 0.4),
+        // s standing still within goal_backoff of the goal that count as reached; 0 = off
+        goal_settle_time: p.f64("goal_settle_time", 0.0),
             // heading error that starts a rotate-in-place, and the error that ends it (was fixed at 1.2 and 0.35 rad)
             rotate_in_place_angle: p.f64("rotate_in_place_angle", 1.2),
             rotate_exit_angle: p.f64("rotate_exit_angle", 0.35),

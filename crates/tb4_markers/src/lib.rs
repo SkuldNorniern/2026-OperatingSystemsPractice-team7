@@ -33,12 +33,16 @@ pub struct Estimate {
     /// 1 sigma along ray and across it (m)
     pub sigma_along: f64,
     pub sigma_across: f64,
+    /// SLAM keyframe the view was taken near: the view moves with it when a loop closure moves it
+    pub anchor: Option<usize>,
+    /// distance from the camera along `dir` (m): the camera sat at (x, y) - range * dir. 0 = unknown
+    pub range: f64,
 }
 
 impl Estimate {
     /// round, equally trusted point
     pub fn point(x: f64, y: f64, source: Source) -> Self {
-        Self { quality: 1.0, x, y, source, dir: (1.0, 0.0), sigma_along: 0.05, sigma_across: 0.05 }
+        Self { quality: 1.0, x, y, source, dir: (1.0, 0.0), sigma_along: 0.05, sigma_across: 0.05, anchor: None, range: 0.0 }
     }
 }
 
@@ -226,6 +230,21 @@ pub fn surface_around(g: &Grid, origin: (f64, f64), ang: f64, range: f64, p: &Lo
     } else {
         Surface::Clip
     }
+}
+
+/// how far a ray runs through mapped free cells (m), up to max: a marker sits on a surface, never in
+/// space the lidar has seen through
+pub fn free_run(g: &Grid, origin: (f64, f64), dir: (f64, f64), max: f64) -> f64 {
+    let step = 0.5 * g.meta.resolution;
+    let mut t = 0.0;
+    while t < max {
+        let free = g.world_to_cell(origin.0 + dir.0 * t, origin.1 + dir.1 * t).is_some_and(|c| (0..=25).contains(&g.get(c)));
+        if !free {
+            return t;
+        }
+        t += step;
+    }
+    max
 }
 
 pub fn flat_around(g: &Grid, origin: (f64, f64), ang: f64, range: f64, p: &LocateParams) -> bool {
@@ -427,6 +446,8 @@ pub struct Tracker {
     sticky: std::collections::BTreeSet<i64>,
     /// per id: detections dropped for quality below min_view_quality
     low_quality: BTreeMap<i64, usize>,
+    /// SLAM keyframe poses by index, as last given to `set_keyframes`
+    keyframes: Vec<tb4_core::Pose2>,
 }
 
 impl Tracker {
@@ -457,6 +478,7 @@ impl Tracker {
         }
         self.last_view.insert(o.id, (o.camera.0, o.camera.1, ang));
         let pnp = o.pnp_range * horiz;
+        let anchor = self.nearest_keyframe(o.camera.0, o.camera.1);
         let tp = &self.params;
         let across = |r: f64| (r * tp.bearing_sigma).max(0.005);
         let at = |r: f64, source, along: f64| Estimate { quality: o.quality,
@@ -466,6 +488,8 @@ impl Tracker {
             dir: (dx, dy),
             sigma_along: along,
             sigma_across: across(r),
+            anchor,
+            range: r,
         };
         // (range, sigma along, kind)
         if pnp < p.min_range {
@@ -538,6 +562,44 @@ impl Tracker {
             self.add(o.id, e);
         }
         est
+    }
+
+    fn nearest_keyframe(&self, x: f64, y: f64) -> Option<usize> {
+        (0..self.keyframes.len()).min_by(|&a, &b| {
+            let d = |k: &tb4_core::Pose2| (k.x - x).hypot(k.y - y);
+            d(&self.keyframes[a]).total_cmp(&d(&self.keyframes[b]))
+        })
+    }
+
+    /// new SLAM keyframe poses (index = keyframe id, append-only). Every view anchored to a keyframe that
+    /// moved (a loop closure re-optimized the graph) moves rigidly with it, so views from before and after
+    /// a closure stay one group. Returns the views moved
+    pub fn set_keyframes(&mut self, kfs: &[tb4_core::Pose2]) -> usize {
+        let mut moved = 0;
+        for v in self.estimates.values_mut() {
+            for e in v.iter_mut() {
+                let Some(k) = e.anchor else { continue };
+                let (Some(a), Some(b)) = (self.keyframes.get(k), kfs.get(k)) else { continue };
+                let dyaw = b.yaw - a.yaw;
+                if (b.x - a.x).hypot(b.y - a.y) < 1e-4 && dyaw.abs() < 1e-5 {
+                    continue;
+                }
+                let (s, c) = dyaw.sin_cos();
+                let (px, py) = (e.x - a.x, e.y - a.y);
+                e.x = b.x + c * px - s * py;
+                e.y = b.y + s * px + c * py;
+                e.dir = (c * e.dir.0 - s * e.dir.1, s * e.dir.0 + c * e.dir.1);
+                moved += 1;
+            }
+        }
+        // shorter list: SLAM restarted, the old indices mean nothing now
+        if kfs.len() < self.keyframes.len() {
+            for e in self.estimates.values_mut().flatten() {
+                e.anchor = None;
+            }
+        }
+        self.keyframes = kfs.to_vec();
+        moved
     }
 
     /// views per source, in Source order: raycast, pnp, scaled pnp
@@ -948,7 +1010,33 @@ pub struct Fused {
     pub consistency: f64,
 }
 
+/// a view's ray may only be crossed with others when their cameras stood far enough apart, as a share
+/// of the range: rays from one spot meet at the camera, not at the marker
+pub const MIN_CROSS_BASELINE: f64 = 0.15;
+
+/// camera spread of the views (diagonal of their cameras' bounding box) against their median range
+fn crossable(v: &[Estimate]) -> bool {
+    let cams = v.iter().map(|e| (e.x - e.dir.0 * e.range, e.y - e.dir.1 * e.range));
+    let (mut lo, mut hi) = ((f64::INFINITY, f64::INFINITY), (f64::NEG_INFINITY, f64::NEG_INFINITY));
+    for (x, y) in cams {
+        lo = (lo.0.min(x), lo.1.min(y));
+        hi = (hi.0.max(x), hi.1.max(y));
+    }
+    let base = (hi.0 - lo.0).hypot(hi.1 - lo.1);
+    base >= MIN_CROSS_BASELINE * median(v.iter().map(|e| e.range).collect())
+}
+
 pub fn fuse(v: &[Estimate]) -> Fused {
+    // views from (about) one spot: their tight across sigmas met where the rays cross, at the camera,
+    // and put the marker on the robot (replay 192924: id 175, two views 0.5 m out fused at the camera).
+    // there they count as round points with their along sigma
+    let round: Vec<Estimate>;
+    let v = if v.len() < 2 || crossable(v) {
+        v
+    } else {
+        round = v.iter().map(|e| Estimate { sigma_across: e.sigma_across.max(e.sigma_along), ..*e }).collect();
+        &round
+    };
     let med = (median(v.iter().map(|p| p.x).collect()), median(v.iter().map(|p| p.y).collect()));
     if v.len() < 2 {
         let s = v.first().map_or(f64::INFINITY, |e| e.sigma_along.max(e.sigma_across));
@@ -1206,7 +1294,7 @@ mod tests {
         let (dx, dy) = (m.0 - c.0, m.1 - c.1);
         let r = dx.hypot(dy);
         let u = (dx / r, dy / r);
-        Estimate { quality: 1.0, x: m.0 + u.0 * err, y: m.1 + u.1 * err, source, dir: u, sigma_along: 0.05, sigma_across: 0.02 }
+        Estimate { quality: 1.0, x: m.0 + u.0 * err, y: m.1 + u.1 * err, source, dir: u, sigma_along: 0.05, sigma_across: 0.02, anchor: None, range: 0.0 }
     }
 
     #[test]
@@ -1423,6 +1511,50 @@ mod tests {
             ordinary.add(7, &view_at((m.0 - 1.5 * a.cos(), m.1 - 1.5 * a.sin()), m, alt(k), Source::PnpRange));
         }
         assert!(ordinary.target(7).unwrap().confirmed, "{:?}", ordinary.pending(7));
+    }
+
+    #[test]
+    fn views_from_one_spot_never_fuse_onto_the_camera() {
+        // two pnp views 0.5 m out from one camera, bearings 9 degrees apart (replay 192924, id 175): the rays
+        // cross at the camera, where the fused point used to land
+        let view = |deg: f64| {
+            let (s, c) = deg.to_radians().sin_cos();
+            Estimate { quality: 1.0, x: 0.5 * c, y: 0.5 * s, source: Source::PnpRange, dir: (c, s), sigma_along: 0.25,
+                sigma_across: 0.006, anchor: None, range: 0.5 }
+        };
+        let f = fuse(&[view(-13.0), view(-4.0)]);
+        assert!((f.x.hypot(f.y) - 0.5).abs() < 0.05, "fused at ({:.2}, {:.2})", f.x, f.y);
+        // from two places 1 m apart the same rays do cross, at the marker
+        let at = |cam: (f64, f64)| {
+            let (dx, dy) = (2.0 - cam.0, 0.0 - cam.1);
+            let r = dx.hypot(dy);
+            Estimate { quality: 1.0, x: cam.0 + dx / r * 1.5, y: cam.1 + dy / r * 1.5, source: Source::PnpRange,
+                dir: (dx / r, dy / r), sigma_along: 0.7, sigma_across: 0.01, anchor: None, range: 1.5 }
+        };
+        let f = fuse(&[at((0.0, 0.5)), at((0.0, -0.5))]);
+        assert!((f.x - 2.0).hypot(f.y) < 0.05, "crossed at ({:.2}, {:.2})", f.x, f.y);
+    }
+
+    #[test]
+    fn views_follow_their_keyframe_when_a_loop_closure_moves_it() {
+        let g = wall_map();
+        let kf = |x: f64, y: f64, yaw: f64| tb4_core::Pose2 { x, y, yaw };
+        let mut t = Tracker::new(TrackParams::default());
+        t.set_keyframes(&[kf(-2.0, 0.0, 0.0), kf(0.0, 0.0, 0.0)]);
+        let e = t.observe(Some(&g), &obs(3.0), &LocateParams::default()).unwrap();
+        assert_eq!(e.anchor, Some(1));
+        let before = t.estimates(7)[0];
+        // the graph turns keyframe 1 by 0.1 rad and shifts it 0.2 m; keyframe 0 stays
+        let moved = t.set_keyframes(&[kf(-2.0, 0.0, 0.0), kf(0.2, 0.0, 0.1), kf(1.0, 0.0, 0.0)]);
+        assert_eq!(moved, 1);
+        let after = t.estimates(7)[0];
+        let (s, c) = 0.1f64.sin_cos();
+        assert!((after.x - (0.2 + c * before.x)).abs() < 1e-9 && (after.y - s * before.x).abs() < 1e-9, "{after:?}");
+        assert!((after.dir.1 - s).abs() < 1e-9);
+        // unchanged poses move nothing; a shorter list (SLAM restarted) drops the anchors
+        assert_eq!(t.set_keyframes(&[kf(-2.0, 0.0, 0.0), kf(0.2, 0.0, 0.1), kf(1.0, 0.0, 0.0)]), 0);
+        t.set_keyframes(&[kf(5.0, 5.0, 0.0)]);
+        assert_eq!(t.estimates(7)[0].anchor, None);
     }
 
     #[test]
@@ -1854,7 +1986,7 @@ explorer:
 
     #[test]
     fn few_precise_views_beat_more_weak_ones() {
-        let ray = Estimate { quality: 1.0, x: 2.0, y: 0.0, source: Source::Raycast, dir: (1.0, 0.0), sigma_along: 0.04, sigma_across: 0.02 };
+        let ray = Estimate { quality: 1.0, x: 2.0, y: 0.0, source: Source::Raycast, dir: (1.0, 0.0), sigma_along: 0.04, sigma_across: 0.02, anchor: None, range: 0.0 };
         let weak = |x: f64| Estimate { quality: 1.0, x, source: Source::PnpRange, sigma_along: 0.8, ..ray };
         let f = fuse(&[ray, weak(1.3), weak(1.4), ray, weak(1.2)]);
         assert!((f.x - 2.0).abs() < 0.03, "{f:?}");
@@ -1877,8 +2009,8 @@ explorer:
     #[test]
     fn fusion_trusts_each_view_in_its_good_direction() {
         // truth (2, 0). view A looks along x: range poor, across fine. view B looks along y: same
-        let a = Estimate { quality: 1.0, x: 2.3, y: 0.01, source: Source::PnpRange, dir: (1.0, 0.0), sigma_along: 0.3, sigma_across: 0.02 };
-        let b = Estimate { quality: 1.0, x: 2.01, y: -0.3, source: Source::PnpRange, dir: (0.0, 1.0), sigma_along: 0.3, sigma_across: 0.02 };
+        let a = Estimate { quality: 1.0, x: 2.3, y: 0.01, source: Source::PnpRange, dir: (1.0, 0.0), sigma_along: 0.3, sigma_across: 0.02, anchor: None, range: 0.0 };
+        let b = Estimate { quality: 1.0, x: 2.01, y: -0.3, source: Source::PnpRange, dir: (0.0, 1.0), sigma_along: 0.3, sigma_across: 0.02, anchor: None, range: 0.0 };
         let Fused { x, y, sigma, .. } = fuse(&[a, b, a, b]);
         assert!(sigma < 0.03, "{sigma}");
         assert!((x - 2.0).abs() < 0.03 && y.abs() < 0.03, "{x} {y}");
@@ -1889,13 +2021,13 @@ explorer:
         let mut t = Tracker::new(TrackParams::default());
         let good = |y: f64| {
             let r: f64 = 3.0f64.hypot(y);
-            Estimate { quality: 1.0, x: 3.0, y: 0.0, source: Source::Raycast, dir: (3.0 / r, -y / r), sigma_along: 0.03, sigma_across: 0.03 }
+            Estimate { quality: 1.0, x: 3.0, y: 0.0, source: Source::Raycast, dir: (3.0 / r, -y / r), sigma_along: 0.03, sigma_across: 0.03, anchor: None, range: 0.0 }
         };
         // pnp with wrong marker size: 25% short, but straight along the ray
         let weak = |y: f64| {
             let r: f64 = 3.0f64.hypot(y);
             let u = (3.0 / r, -y / r);
-            Estimate { quality: 1.0, x: 0.0 + u.0 * 0.75 * r, y: y + u.1 * 0.75 * r, source: Source::PnpRange, dir: u, sigma_along: 0.5 * r, sigma_across: 0.03 }
+            Estimate { quality: 1.0, x: 0.0 + u.0 * 0.75 * r, y: y + u.1 * 0.75 * r, source: Source::PnpRange, dir: u, sigma_along: 0.5 * r, sigma_across: 0.03, anchor: None, range: 0.0 }
         };
         for y in [-0.6, -0.3, 0.0, 0.3, 0.6, 0.9] {
             t.add(1, &weak(y));

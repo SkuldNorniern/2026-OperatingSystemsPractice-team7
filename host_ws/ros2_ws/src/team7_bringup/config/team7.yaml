@@ -64,9 +64,11 @@ marker_mapper:
 
 explorer:
   ros__parameters:
+    overlay_period: 0.5       # s, camera fog and banned grids for the viewer and the navigator
+    coverage_period: 0.05     # s, camera coverage follows the camera pose at 20 Hz (was 5 Hz); 0.4 ms per update
     map_frame: map
     base_frame: base_link
-    period: 0.5               # s per explorer tick: a finished goal is followed by the next one within 0.5 s (was 1 s, ~50x per run)
+    period: 0.25              # s per explorer tick (ticks also on every goal result); decide takes <= 30 ms
     goal_timeout: 75.0       # s per goal; above the navigator's 60 s so the navigator's limit applies
     approach_budget: 180.0   # s of approach trips for the whole run (3 min of marker search, per the task); 0 = no limit
     progress_timeout: 15.0    # s without 0.1 m of movement: give the goal up (field runs lost 30 s per stuck goal)
@@ -174,6 +176,7 @@ scan_filter:
 
 slam:
   ros__parameters:
+    map_min_period: 0.0      # s between two changed maps; 0 = every keyframe on the next transform tick (was capped at 1 Hz)
     map_frame: map
     odom_frame: odom
     base_frame: base_link
@@ -182,12 +185,12 @@ slam:
     loop_prefer_oldest: false  # loop edge to oldest keyframe in radius, matched on its own scans
     min_travel_yaw: 0.1
     max_range: 10.0          # was 8.0, matches scan_filter
-    map_publish_period: 1.0
+    map_publish_period: 1.0  # s, an unchanged map is repeated this often; a changed one goes out at once (map_min_period)
     map_odom_scan_stamp: 0.0  # 1.0 = stamp map->odom with the scan time (test on replay first); 0.0 = current live behaviour
     scan_time_offset: -0.15  # s added to the scan stamp for the odom lookup. Replay 184838 through the full launch:
                              # map->odom jump per update 6.0 -> 3.5 cm mean, 1.0 -> 0.5 deg; about one A1 rotation,
                              # so likely the driver stamping the end of the sweep (see stamp_at_end)
-    transform_publish_period: 0.05
+    transform_publish_period: 0.02  # s, map->odom at 50 Hz (was 20 Hz)
     # published map->odom blends each correction in with this time constant (s, 0 = off); corrections
     # beyond jump_lin (m) / jump_ang (rad) are applied at once. Offline replay of the 3 field bags:
     # visible robot hops (>1 cm or 0.3 deg per 50 ms tick) -60..-75 %, added lag mean 2-3 mm, p95 1-1.4 cm
@@ -212,6 +215,7 @@ slam:
 
 navigator:
   ros__parameters:
+    obstacle_period: 0.1      # s, scan obstacles into the MPPI field at 10 Hz, the lidar rate (was 5 Hz); 1-12 ms each
     action_name: /team7/navigate_to_pose
     follow_action: /follow_path
     controller_id: FollowPath
@@ -238,6 +242,12 @@ navigator:
     wz_max: 0.7
     goal_tolerance_xy: 0.15
     goal_tolerance_yaw: 0.3
+    banned_cost_factor: 8.0    # crossing the explorer's banned areas (/team7/banned_grid) costs up to 8x: paths go round them when there
+                               # is a fair way round, and still cross when there is none (never a trap); <= 1 = off
+    bump_ttl: 0.0              # s a bumper mark lasts; 0 = whole run: glass does not move, and expired marks (180 s) sent the robot into
+                               # the same pane again. The explorer gets them too (/team7/bump_marks): walls for frontiers and views
+    goal_settle_time: 3.0      # s standing still within goal_backoff (0.4 m) of the goal = reached: MPPI parks short of a goal in the
+                               # obstacle cost band, and the explorer used to cancel it at 15 s and ban the spot (sim glass seed 1)
     # forbidden_polygons (map-frame areas the planner never enters) is not set: no hand-drawn areas, the run is
     # autonomous. Glass (the lidar sees through it) is learnt in the run: bumper marks (navigator) and abort bans
     # (explorer). A polygon also only fits a map whose frame starts where the robot started when it was drawn

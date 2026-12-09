@@ -890,3 +890,23 @@ mod tests {
         assert_eq!(Coverage::new().bins_seen(&g, Cell { x: 20, y: 20 }), 0);
     }
 }
+
+impl CoverageParams {
+    /// the explorer node's camera coverage (team7.yaml `explorer`, camera_* and view_* keys, same defaults)
+    pub fn from_params(p: &impl tb4_core::ParamGet) -> Self {
+        CoverageParams {
+            half_fov: p.f64("camera_half_fov", 0.52),
+            range: p.f64("camera_range", 2.5),
+            standoff: p.f64("view_standoff", 1.6),
+            view_min_standoff: p.f64("view_min_standoff", 0.6),
+            max_cluster_cells: p.i64("view_max_cells", 32) as usize,
+            max_incidence: p.f64("camera_max_incidence", 1.3),
+            // near-wall rule: a marker must fit in the image (image half fov from camera_info); 0 = off
+            marker_half_width: p.f64("camera_marker_half_width", 0.0),
+            min_view_depth: p.f64("camera_min_depth", 0.0),
+            exposure: p.f64("camera_exposure", 0.0),
+            max_turn_rate: p.f64("camera_max_turn_rate", 0.0),
+            ..CoverageParams::default()
+        }
+    }
+}

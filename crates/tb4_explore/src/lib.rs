@@ -4,6 +4,7 @@ mod policy;
 pub use approach::{ApproachParams, MarkerHint, Viewpoint};
 pub use coverage::{Coverage, CoverageParams, View};
 pub use policy::{
+    CameraScale,
     Action, ActiveGoal, CancelReason, ExplorerParams, ExplorerPolicy, ExplorerStats, GoalKind, GoalRequest, NavStatus, TickInput,
 };
 

@@ -958,6 +958,7 @@ impl ExplorerPolicy {
                 .coverage
                 .views(m, (robot.x, robot.y), cp)
                 .into_iter()
+                .chain(self.coverage.floor_views(m, (robot.x, robot.y), cp))
                 .filter(|v| self.visited_views.iter().all(|t| dist(*t, v.target) > 0.6))
                 .filter(|v| v.distance >= p.view_min_distance || v.cells >= p.view_min_cells)
                 .filter(|v| blacklist.iter().all(|b| dist(*b, (v.x, v.y)) > p.explore.blacklist_radius))

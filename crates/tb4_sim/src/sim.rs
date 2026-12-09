@@ -140,12 +140,12 @@ impl SimConfig {
 }
 
 /// names `SimConfig::set` accepts
-pub const SET_NAMES: [&str; 53] = [
+pub const SET_NAMES: [&str; 55] = [
     "closing_timeout",
     "min_triangulation_spread",
     "min_free_fraction",
     "require_scale_all",
-    "max_consistency", "scale_tolerance", "scale_min_samples", "min_cluster_share", "strict_min_views", "min_view_quality", "min_confidence",
+    "max_consistency", "scale_tolerance", "scale_min_samples", "min_cluster_share", "strict_min_views", "min_view_quality", "min_confidence", "banned_cost_factor", "bump_ttl",
     "goal_timeout", "progress_timeout", "retry_delay", "blacklist_duration", "blacklist_max_duration", "turn_weight", "distance_weight",
     "size_weight", "min_goal_distance", "goal_standoff", "blacklist_radius", "camera_range", "view_standoff",
     "view_detour", "preempt_distance", "switch_cooldown", "min_unknown_area", "revisit_radius", "revisit_penalty", "approach_budget", "gain_weight", "gain_radius", "idle_fallback", "min_frontier_cells", "plan_with_scan", "look_around_turns", "camera_coverage", "vx_max", "wz_max",
@@ -235,6 +235,8 @@ impl SimConfig {
             }
             "path_switch_ratio" => self.nav.path_switch_ratio = x,
             "plan_with_scan" => self.nav.plan_with_scan = x != 0.0,
+            "banned_cost_factor" => self.nav.banned_cost_factor = x as f32,
+            "bump_ttl" => self.nav.bump_ttl = x,
             "slow_on_tentative" => self.slow.enabled = x != 0.0,
             "decoys" if x == 0.0 => self.world.decoys.clear(),
             "decoys" => {}
@@ -705,6 +707,8 @@ impl Sim {
 
     fn do_explore(&mut self) {
         let t = self.t;
+        // as the explorer node from /team7/bump_marks
+        self.explorer.set_marks(self.nav.bump_marks());
         let hints = self.marker_hints();
         let input = TickInput {
             costmap: self.map.as_ref(),
@@ -716,6 +720,10 @@ impl Sim {
             markers: &hints,
         };
         let actions = self.explorer.tick(t, input);
+        // as the explorer node publishes /team7/banned_grid for the navigator
+        if let Some(m) = self.map.as_ref() {
+            self.nav.set_banned(self.explorer.banned_grid(m));
+        }
         for a in actions {
             match a {
                 Action::Info(m) => self.note(format!("explorer: {m}")),
@@ -747,6 +755,13 @@ impl Sim {
             NavStatus::Aborted => tb4_explore::NavStatus::Aborted,
         };
         self.nav_result = Some((f.goal, status));
+        // as the navigator's NavigateToPose error_msg: why the plan failed
+        let cause = f.why.rsplit_once('(').and_then(|(_, c)| c.strip_suffix(')')).map(str::to_owned);
+        self.explorer.set_abort_cause(cause.filter(|_| f.status == NavStatus::Aborted));
+        // as the explorer node: a goal result wakes the decision at once, not at the next explorer_period
+        if self.t >= self.cfg.explorer_start {
+            self.next_explore = self.next_explore.min(self.t);
+        }
     }
 
     fn do_nav(&mut self) {

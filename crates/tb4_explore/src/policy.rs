@@ -1876,3 +1876,113 @@ mod tests {
         assert!(acts.iter().any(|a| matches!(a, Action::Info(t) if t.contains("waiting for map updates"))));
     }
 }
+
+impl ExplorerParams {
+    /// the explorer node's parameters (team7.yaml `explorer`, same keys and defaults), for the node and the sim
+    pub fn from_params(p: &impl tb4_core::ParamGet) -> Self {
+        use crate::{ApproachParams, CoverageParams, ExploreParams};
+        ExplorerParams {
+            goal_timeout: p.f64("goal_timeout", 60.0),
+            progress_timeout: p.f64("progress_timeout", 15.0),
+            closing_timeout: p.f64("closing_timeout", 30.0),
+            closing_epsilon: p.f64("closing_epsilon", 0.25),
+            progress_epsilon: p.f64("progress_epsilon", 0.1),
+            retry_delay: p.f64("retry_delay", 5.0),
+            blacklist_duration: p.f64("blacklist_duration", 45.0),
+            blacklist_max_duration: p.f64("blacklist_max_duration", 300.0),
+            abort_ban_radius: p.f64("abort_ban_radius", 2.0),
+            abort_ban_duration: p.f64("abort_ban_duration", 120.0),
+            abort_ban_max_radius: p.f64("abort_ban_max_radius", 6.0),
+            abort_single_duration: p.f64("abort_single_duration", 60.0),
+            view_min_distance: p.f64("view_min_distance", 0.5),
+            view_min_cells: p.i64("view_min_cells", 12) as usize,
+            ban_region_cost: p.i64("ban_region_cost", 0) as i8,
+            ban_region_max_cells: p.i64("ban_region_max_cells", 40_000) as usize,
+            turn_weight: p.f64("turn_weight", 0.5),
+            costmap_timeout: 5.0,
+            explore: ExploreParams {
+                free_threshold: p.i64("free_threshold", 50) as i8,
+                min_frontier_cells: p.i64("min_frontier_cells", 8) as usize,
+                size_weight: p.f64("size_weight", 1.0),
+                distance_weight: p.f64("distance_weight", 1.0),
+                blacklist_radius: p.f64("blacklist_radius", 0.5),
+                min_goal_distance: p.f64("min_goal_distance", 0.3),
+                goal_standoff: p.f64("goal_standoff", 0.25),
+                traversable_threshold: p.i64("traversable_threshold", 99) as i8,
+                frontier_segment_length: p.f64("frontier_segment_length", 1.2),
+                min_unknown_area: p.f64("min_unknown_area", 1.0),
+                revisit_radius: p.f64("revisit_radius", 0.0),
+                revisit_penalty: p.f64("revisit_penalty", 0.0),
+                gain_weight: p.f64("gain_weight", 0.0),
+                gain_radius: p.f64("gain_radius", 2.0),
+                goal_max_unknown: p.f64("goal_max_unknown", 0.15),
+                min_free_fraction: p.f64("min_free_fraction", 0.5),
+                // m from obstacles a frontier goal and its way must keep (the planner's robot_radius); 0 = off
+                clearance: p.f64("frontier_clearance", 0.0),
+            },
+            // after frontiers: go look at walls the camera has not seen, markers can be on any of them
+            coverage: p.bool("camera_coverage", true).then(|| CoverageParams::from_params(p)),
+            view_detour: p.f64("view_detour", 0.0),
+            look_around_turns: p.i64("look_around_turns", 3).max(0) as u32,
+            preempt_distance: p.f64("preempt_distance", 0.5),
+            switch_cooldown: p.f64("switch_cooldown", 20.0),
+            // rad: a mid-drive switch only takes a goal this close to the heading; PI = off
+            switch_max_turn: p.f64("switch_max_turn", std::f64::consts::PI),
+            // approach on sight: views of unconfirmed markers from close by and from three angles
+            approach_budget: p.f64("approach_budget", 0.0),
+            idle_fallback: p.bool("idle_fallback", false),
+            patrol: p.bool("patrol", false),
+            patrol_cooldown: p.f64("patrol_cooldown", 60.0),
+            lookahead: p.bool("lookahead", false),
+            approach: p.bool("approach_markers", true).then(|| {
+                let d = ApproachParams::default();
+                ApproachParams {
+                    standoff: p.f64("approach_standoff", d.standoff),
+                    max_standoff: p.f64("approach_max_standoff", d.max_standoff),
+                    spread: p.f64("approach_spread", d.spread),
+                    timeout: p.f64("approach_timeout", d.timeout),
+                    max_failures: p.i64("approach_max_failures", d.max_failures as i64).max(1) as u32,
+                    blacklist_duration: p.f64("approach_blacklist_duration", d.blacklist_duration),
+                    ..d
+                }
+            }),
+        }
+    }
+}
+
+/// how the coverage camera follows the preview size: markers are read `range` m far at `width` px, a bigger
+/// preview reads further; `standoff_ratio` > 0 puts views that share of the range from the wall
+#[derive(Debug, Clone, Copy)]
+pub struct CameraScale {
+    pub range: f64,
+    pub width: f64,
+    pub standoff_ratio: f64,
+}
+
+impl CameraScale {
+    pub fn from_params(p: &impl tb4_core::ParamGet) -> Self {
+        Self { range: p.f64("camera_range", 2.5), width: p.f64("camera_range_width", 250.0), standoff_ratio: p.f64("view_standoff_ratio", 0.0) }
+    }
+}
+
+impl ExplorerPolicy {
+    /// a camera_info: preview `width` px, focal length `fx` px. Sets the coverage range (and standoff) and the
+    /// image half fov (near-wall rule); returns both
+    pub fn set_camera(&mut self, s: &CameraScale, width: f64, fx: f64) -> (f64, f64) {
+        let r = s.range * width / s.width;
+        self.set_camera_range(r, s.standoff_ratio);
+        let half = if fx > 0.0 { (width / 2.0 / fx).atan() } else { 0.0 };
+        self.set_image_half_fov(half);
+        (r, half)
+    }
+}
+
+impl ExplorerParams {
+    /// as ExplorerPolicy::set_camera, on the params before the policy is made (the sim's fixed camera)
+    pub fn fit_camera(mut self, s: &CameraScale, width: f64, fx: f64) -> Self {
+        let mut pol = ExplorerPolicy::new(self.clone(), 0.0);
+        pol.set_camera(s, width, fx);
+        self.coverage = pol.params().coverage.clone();
+        self
+    }
+}

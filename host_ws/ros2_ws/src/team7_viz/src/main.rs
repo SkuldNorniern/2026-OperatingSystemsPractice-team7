@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use aurea::menu::MenuItem;
 use aurea::prelude::*;
-use aurea::ScrollSource;
+use aurea::{GesturePhase, ScrollSource};
 use aurea::render::{CpuRasterizer, Renderer, request_canvas_redraw};
 use team7_viz::app::{Action, App, Button as MouseKey, Tool};
 use team7_viz::chrome::{Chrome, HEALTH};
@@ -23,8 +23,12 @@ const H: u32 = 900;
 /// (aurea ed32453 lets it shrink after the first layout, but a tiled start then overflows)
 const MIN_W: u32 = 320;
 const MIN_H: u32 = 240;
-/// redraw at most this often (60 Hz) while data streams in, and at least every `IDLE_REDRAW` (clocks, ages)
-const FRAME: Duration = Duration::from_millis(16);
+/// redraw at most this often (20 Hz) while data streams in, and at least every `IDLE_REDRAW` (clocks, ages). Input
+/// redraws at once. At 16 ms (60 Hz) tf alone (80 Hz) kept it at 27 fps of full CPU frames: 540 % CPU during live
+/// 20261209_185031, next to the navigator and SLAM on the same machine
+const FRAME: Duration = Duration::from_millis(50);
+/// threads a CPU frame draws on (aurea's default is the cores, up to 8)
+const RASTER_THREADS: usize = 3;
 /// how often the pump looks for new data: short, so a camera frame is shown within a few ms
 const POLL: Duration = Duration::from_millis(4);
 const IDLE_REDRAW: Duration = Duration::from_millis(500);
@@ -106,7 +110,10 @@ fn shifted(e: &WindowEvent, ox: f64, oy: f64) -> WindowEvent {
             s.x -= ox;
             s.y -= oy;
         }
-        WindowEvent::Magnify { x, y, .. } | WindowEvent::Rotate { x, y, .. } | WindowEvent::LongPress { x, y } => {
+        WindowEvent::Magnify { x, y, .. }
+        | WindowEvent::Rotate { x, y, .. }
+        | WindowEvent::LongPress { x, y }
+        | WindowEvent::Gesture { x, y, .. } => {
             *x -= ox;
             *y -= oy;
         }
@@ -243,6 +250,7 @@ fn main() -> AureaResult<()> {
     let screens_dir = opts.screens_dir.clone().unwrap_or_else(|| outputs::runs_root().join("screens"));
     let mut window = Window::new("team7 viewer", W as i32, H as i32)?;
     let canvas = Canvas::new(MIN_W, MIN_H, RendererBackend::Cpu)?;
+    canvas.set_cpu_threads(Some(RASTER_THREADS))?;
     let id = canvas.id();
     let redraw = move || request_canvas_redraw(id);
 
@@ -526,6 +534,20 @@ fn main() -> AureaResult<()> {
             }
             // a mouse wheel (or ctrl + two fingers, how some touchpads pinch) zooms; two fingers on a touch screen
             // or a trackpad move the map with them, and pinching them (Magnify) zooms
+            // a touch screen sends two fingers as Gesture totals and as Scroll, Magnify and Rotate steps too: follow
+            // the totals only (touchpads send only the steps)
+            WindowEvent::Gesture { phase, x, y, dx, dy, scale, turn } => match phase {
+                GesturePhase::Began if in_map(x, y) => {
+                    let (lx, ly) = local(x, y);
+                    a.touch_began(lx, ly)
+                }
+                GesturePhase::Moved => a.touch_moved(dx, dy, scale, turn),
+                GesturePhase::Ended => a.touch_ended(true),
+                GesturePhase::Cancelled => a.touch_ended(false),
+                GesturePhase::Began => false,
+            },
+            WindowEvent::Scroll(s) if a.touching() && s.source == ScrollSource::Touch => false,
+            WindowEvent::Magnify { .. } | WindowEvent::Rotate { .. } if a.touching() => false,
             WindowEvent::Scroll(s) if in_map(s.x, s.y) => {
                 let (lx, ly) = local(s.x, s.y);
                 if s.source == ScrollSource::Wheel || s.clicks.is_some() || s.modifiers.ctrl {

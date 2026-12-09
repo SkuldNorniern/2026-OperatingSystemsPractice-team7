@@ -18,6 +18,19 @@ use crate::scene::{self, Cache, LAYERS, Layer, Layers};
 const MARGIN: f64 = 12.0;
 const ZOOM_STEP: f64 = 1.2;
 const ROTATE_STEP: f64 = std::f64::consts::PI / 12.0;
+/// a touch pinch zooms only past this much (ln of the finger spread, about 8 %), a twist turns only past this (rad)
+const TOUCH_ZOOM_DEAD: f64 = 0.08;
+const TOUCH_TURN_DEAD: f64 = 0.25;
+/// touchpad pinch steps: zoom past this (ln, 4 %); steps further apart than STEP_GAP are a new pinch
+const STEP_ZOOM_DEAD: f64 = 0.04;
+const STEP_GAP: Duration = Duration::from_millis(300);
+
+/// what a two-finger gesture does besides panning
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pinch {
+    Zoom,
+    Turn,
+}
 /// radians per pixel of a right-button drag
 const ROTATE_DRAG: f64 = 0.01;
 const MESSAGE_FOR: Duration = Duration::from_secs(6);
@@ -97,6 +110,13 @@ pub struct App {
     fit_bounds: Option<[f64; 4]>,
     frame: Option<Frame>,
     drag: Option<Drag>,
+    /// two fingers on a touch screen: the camera when they landed and where they met
+    touch: Option<(Camera, (f64, f64))>,
+    /// what this two-finger gesture does besides panning: zoom or turn, never both (a pinch's twist jitter turned the
+    /// map). Set by whichever passes its dead zone first
+    touch_mode: Option<Pinch>,
+    /// touchpad steps (Magnify / Rotate) of the current pinch: summed ln scale, summed turn, the last step, the mode
+    steps: Option<(f64, f64, Instant, Option<Pinch>)>,
     frames: (Instant, u32, f64),
     draw_time: f64,
 }
@@ -119,6 +139,9 @@ impl App {
             fit_bounds: None,
             frame: None,
             drag: None,
+            touch: None,
+            touch_mode: None,
+            steps: None,
             frames: (Instant::now(), 0, 0.0),
             draw_time: 0.0,
         }
@@ -324,22 +347,125 @@ impl App {
         true
     }
 
-    /// a pinch: grow by `factor` about canvas (x, y), like the wheel
+    /// true while two fingers are on a touch screen: their Gesture totals move the view, and the Magnify, Rotate and
+    /// Scroll copies of the same motion are dropped (applying all of them zoomed, turned and panned at once)
+    pub fn touching(&self) -> bool {
+        self.touch.is_some()
+    }
+
+    /// two fingers landed at canvas (x, y)
+    pub fn touch_began(&mut self, x: f64, y: f64) -> bool {
+        self.cancel_drag();
+        self.touch = Some((self.camera, (x, y)));
+        self.touch_mode = None;
+        false
+    }
+
+    /// two fingers moved: the view is solved from where it was when they landed, so it does not drift. Scale and
+    /// turn have dead zones, so a pan does not zoom or turn and a pinch does not turn, and they grow smoothly past them
+    pub fn touch_moved(&mut self, dx: f64, dy: f64, scale: f64, turn: f64) -> bool {
+        let Some((start, at)) = self.touch else { return false };
+        if !(dx.is_finite() && dy.is_finite() && scale.is_finite() && scale > 0.0 && turn.is_finite()) {
+            return false;
+        }
+        let ln = scale.ln();
+        if self.touch_mode.is_none() {
+            // relative to its dead zone: the one further past decides
+            let (z, t) = (ln.abs() / TOUCH_ZOOM_DEAD, turn.abs() / TOUCH_TURN_DEAD);
+            if z > 1.0 || t > 1.0 {
+                self.touch_mode = Some(if z >= t { Pinch::Zoom } else { Pinch::Turn });
+            }
+        }
+        let zoom = if self.touch_mode == Some(Pinch::Zoom) { (ln.abs() - TOUCH_ZOOM_DEAD).max(0.0).copysign(ln).exp() } else { 1.0 };
+        let twist = if self.touch_mode == Some(Pinch::Turn) { (turn.abs() - TOUCH_TURN_DEAD).max(0.0).copysign(turn) } else { 0.0 };
+        self.camera = start;
+        if zoom != 1.0
+            && let Some((vp, rect)) = self.viewport()
+        {
+            self.camera.zoom_at(&vp, rect, at, zoom);
+        }
+        if twist != 0.0
+            && let Some((vp, rect)) = self.viewport()
+        {
+            // about the fingers: turn about the middle, then put the point under the fingers back under them
+            let under = vp.to_world(at.0, at.1);
+            self.camera.rotate(&vp, rect, -twist);
+            if let Some((vp, rect)) = self.viewport() {
+                let (sx, sy) = vp.to_screen(under.0, under.1);
+                self.camera.pan(&vp, rect, at.0 - f64::from(sx), at.1 - f64::from(sy));
+            }
+        }
+        if (dx != 0.0 || dy != 0.0)
+            && let Some((vp, rect)) = self.viewport()
+        {
+            self.camera.pan(&vp, rect, dx, dy);
+        }
+        true
+    }
+
+    /// the fingers lifted (`keep`), or the system took them: the view goes back to where it was
+    pub fn touch_ended(&mut self, keep: bool) -> bool {
+        match self.touch.take() {
+            Some((start, _)) if !keep => {
+                self.camera = start;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// the touchpad pinch going on: steps more than STEP_GAP apart start a new one
+    fn step(&mut self, ln: f64, turn: f64) -> (f64, f64, Option<Pinch>) {
+        let now = Instant::now();
+        let (mut z, mut t, mut mode) = match self.steps {
+            Some((z, t, last, mode)) if now.duration_since(last) < STEP_GAP => (z, t, mode),
+            _ => (0.0, 0.0, None),
+        };
+        z += ln;
+        t += turn;
+        if mode.is_none() {
+            let (rz, rt) = (z.abs() / STEP_ZOOM_DEAD, t.abs() / TOUCH_TURN_DEAD);
+            if rz > 1.0 || rt > 1.0 {
+                mode = Some(if rz >= rt { Pinch::Zoom } else { Pinch::Turn });
+            }
+        }
+        self.steps = Some((z, t, now, mode));
+        (z, t, mode)
+    }
+
+    /// a touchpad pinch step: grow by `factor` about canvas (x, y). Zooms once the pinch has passed a small dead zone
+    /// (the steps before it are applied then, so nothing is lost), and not at all in a pinch that turned first
     pub fn pinch(&mut self, factor: f64, x: f64, y: f64) -> bool {
         let Some((vp, rect)) = self.viewport() else { return false };
         if !factor.is_finite() || factor <= 0.0 || factor == 1.0 {
             return false;
         }
-        self.camera.zoom_at(&vp, rect, (x, y), factor.clamp(0.5, 2.0));
+        let ln = factor.clamp(0.8, 1.25).ln();
+        let before = self.steps.and_then(|s| s.3);
+        let (z, _, mode) = self.step(ln, 0.0);
+        let apply = match (before, mode) {
+            (None, Some(Pinch::Zoom)) => z,
+            (Some(Pinch::Zoom), _) => ln,
+            _ => return false,
+        };
+        self.camera.zoom_at(&vp, rect, (x, y), apply.exp());
         true
     }
 
-    /// a two-finger twist: `radians` clockwise on screen (aurea's sign), the camera turns counterclockwise-positive
+    /// a touchpad twist step, `radians` clockwise on screen (aurea's sign); the camera turns counterclockwise-positive.
+    /// Turns only past TOUCH_TURN_DEAD, then smoothly from there, and not at all in a pinch that zoomed first
     pub fn twist(&mut self, radians: f64) -> bool {
         if !radians.is_finite() || radians == 0.0 {
             return false;
         }
-        self.rotate(-radians);
+        let before = self.steps.and_then(|s| s.3);
+        let (_, t, mode) = self.step(0.0, radians);
+        let apply = match (before, mode) {
+            (None, Some(Pinch::Turn)) => (t.abs() - TOUCH_TURN_DEAD).copysign(t),
+            (Some(Pinch::Turn), _) => radians,
+            _ => return false,
+        };
+        self.rotate(-apply);
         true
     }
 
@@ -756,17 +882,47 @@ pub(crate) mod tests {
         // touch: a pinch zooms about the fingers, a clockwise twist turns the map clockwise, two fingers pan
         let (vp, _) = app.viewport().unwrap();
         let under = vp.to_world(300.0, 250.0);
+        // a pinch step past the dead zone zooms (capped at 1.25 per step)
         assert!(app.pinch(1.5, 300.0, 250.0));
-        assert!((app.camera.zoom - 1.5 * ZOOM_STEP).abs() < 1e-9);
+        assert!((app.camera.zoom - 1.25 * ZOOM_STEP).abs() < 1e-9);
         let (vp, _) = app.viewport().unwrap();
         let still = vp.to_world(300.0, 250.0);
         assert!((still.0 - under.0).abs() < 1e-6 && (still.1 - under.1).abs() < 1e-6, "{under:?} -> {still:?}");
-        assert!(app.twist(0.25));
-        assert!((app.camera.rotation - 0.25).abs() < 1e-9);
+        // a twist in the same pinch does not turn the map
+        assert!(!app.twist(0.4));
+        assert!((app.camera.rotation - 0.5).abs() < 1e-9);
+        // a new gesture: a small twist is jitter, past the dead zone it turns from there on
+        app.steps = None;
+        assert!(!app.twist(0.1));
+        assert!(app.twist(0.4));
+        assert!((app.camera.rotation - (0.5 - 0.25)).abs() < 1e-9, "{}", app.camera.rotation);
+        // ... and the pinch in it does not zoom
+        let z = app.camera.zoom;
+        assert!(!app.pinch(1.2, 300.0, 250.0));
+        assert_eq!(app.camera.zoom, z);
         let before = app.camera.centre;
         assert!(app.scroll_pan(20.0, 0.0));
         assert_ne!(app.camera.centre, before);
         assert!(!app.pinch(1.0, 0.0, 0.0) && !app.twist(0.0) && !app.scroll_pan(0.0, 0.0));
+        // a touch gesture is solved from its start: the same totals twice give the same view, a small scale or turn
+        // (jitter while panning) does nothing, and a cancel puts the view back
+        let start = app.camera;
+        app.touch_began(300.0, 250.0);
+        assert!(app.touching());
+        app.touch_moved(30.0, 0.0, 1.02, 0.05);
+        let once = app.camera;
+        app.touch_moved(30.0, 0.0, 1.02, 0.05);
+        assert_eq!(app.camera, once);
+        assert_eq!(app.camera.zoom, start.zoom);
+        assert_eq!(app.camera.rotation, start.rotation);
+        app.touch_moved(0.0, 0.0, 2.0, 0.0);
+        assert!(app.camera.zoom > start.zoom * 1.5);
+        // the pinch decided zoom: a twist in it does not turn the map
+        app.touch_moved(0.0, 0.0, 2.0, 0.8);
+        assert_eq!(app.camera.rotation, start.rotation);
+        app.touch_ended(false);
+        assert_eq!(app.camera, start);
+        assert!(!app.touching());
         assert_eq!(app.key(KeyCode::F, Modifiers::default()), Action::Redraw);
         assert!(app.camera.follow);
         assert_eq!(app.key(KeyCode::P, Modifiers::default()), Action::Screenshot);

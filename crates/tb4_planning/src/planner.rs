@@ -554,3 +554,16 @@ fn nearest_free(
     }
     best.map(|b| b.1)
 }
+
+impl PlannerParams {
+    /// the navigator node's planner (team7.yaml `navigator`, same keys and defaults)
+    pub fn from_params(p: &impl tb4_core::ParamGet) -> Self {
+        PlannerParams {
+            allow_unknown: p.bool("allow_unknown", true),
+            unknown_cost: p.f64("unknown_cost", 1.0),
+            goal_tolerance: p.f64("goal_tolerance", 0.3),
+            start_tolerance: p.f64("start_tolerance", 0.4),
+            ..PlannerParams::default()
+        }
+    }
+}

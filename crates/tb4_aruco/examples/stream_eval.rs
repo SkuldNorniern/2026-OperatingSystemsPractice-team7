@@ -1,7 +1,8 @@
 // Detector evaluation on recorded camera frames, several parameter sets side by side.
 // stdin: frames as [u32 width][u32 height][f64 time][width*height gray bytes], little endian
 //   (host_ws/tools/bag_frames.py writes this from a rosbag)
-// stdout: one CSV line per detection: time,variant,id,side_px,hamming; a summary goes to stderr
+// stdout: one CSV line per detection: time,variant,id,side_px,hamming,quality,contrast,margin,aspect; a summary
+// goes to stderr
 // cargo run --release -p tb4_aruco --example stream_eval < frames.bin
 use std::io::{BufWriter, Read, Write};
 
@@ -33,7 +34,10 @@ fn side(c: &[[f32; 2]; 4]) -> f32 {
 
 fn main() {
     let dict = Dictionary::by_name(&std::env::args().nth(1).unwrap_or("ARUCO_ORIGINAL".into())).expect("dictionary");
-    let mut dets: Vec<_> = variants().into_iter().map(|(n, p)| (n, Detector::new(p))).collect();
+    // ONLY=name: just that variant (all of them take ~10x longer)
+    let only = std::env::var("ONLY").ok();
+    let mut dets: Vec<_> =
+        variants().into_iter().filter(|(n, _)| only.as_deref().is_none_or(|o| o == *n)).map(|(n, p)| (n, Detector::new(p))).collect();
     let mut input = std::io::stdin().lock();
     let mut out = BufWriter::new(std::io::stdout().lock());
     let mut head = [0u8; 16];
@@ -51,7 +55,8 @@ fn main() {
         for (k, (name, det)) in dets.iter_mut().enumerate() {
             for m in det.detect(&img, &dict) {
                 counts[k] += 1;
-                writeln!(out, "{t:.3},{name},{},{:.1},{}", m.id, side(&m.corners), m.hamming).unwrap();
+                let q = tb4_aruco::quality(&img, &m, 7.0);
+                writeln!(out, "{t:.3},{name},{},{:.1},{},{:.3},{:.3},{:.2},{:.2}", m.id, side(&m.corners), m.hamming, q.score, q.contrast, q.margin, q.aspect).unwrap();
             }
         }
     }

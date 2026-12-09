@@ -44,16 +44,19 @@ def has_rust_base_build(checkout, required_nodes):
             and all(installed_node(checkout, node) is not None for node in required_nodes))
 
 
-def rust_base_candidates(root, default, override):
+def registered_worktrees(root):
+    listing = subprocess.check_output(['git', 'worktree', 'list', '--porcelain', '-z'], cwd=root, text=True)
+    return [Path(field.removeprefix('worktree ')) for field in listing.split('\0') if field.startswith('worktree ')]
+
+
+def rust_base_candidates(root, default, override, worktrees):
     if override is not None:
         override = override.expanduser().resolve()
         if not has_rust_base_source(override):
             raise ValueError(f'{override} does not contain the rust_base demo.')
     candidates = [override] if override is not None else []
     candidates.extend((default, root.parent / 'rust_base'))
-    worktrees = subprocess.check_output(['git', 'worktree', 'list', '--porcelain', '-z'], cwd=root, text=True)
-    candidates.extend(Path(field.removeprefix('worktree '))
-                      for field in worktrees.split('\0') if field.startswith('worktree '))
+    candidates.extend(worktrees)
     for prefix in filter(None, os.environ.get('AMENT_PREFIX_PATH', '').split(os.pathsep)):
         path = Path(prefix)
         install = path if path.name == 'install' else path.parent
@@ -63,7 +66,7 @@ def rust_base_candidates(root, default, override):
     return list(dict.fromkeys(candidates))
 
 
-def prepare_rust_base(root, default, candidates, processes, *, rust_backend=False):
+def prepare_rust_base(root, default, candidates, processes, worktrees, *, rust_backend=False):
     def matches_revision(path):
         if not has_rust_base_source(path):
             return False
@@ -80,8 +83,15 @@ def prepare_rust_base(root, default, candidates, processes, *, rust_backend=Fals
                                     cwd=root, stderr=subprocess.DEVNULL)
         if ref_exists.returncode != 0:
             processes.run(['git', 'fetch', 'origin', f'refs/heads/rust_base:{RUST_BASE_REF}'], cwd=root)
-        processes.run(['git', 'worktree', 'add', '--detach', str(default), RUST_BASE_COMMIT], cwd=root)
         checkout = default
+        if default in worktrees:
+            # A moved or missing checkout may still own this path in Git.
+            suffix = 1
+            while checkout in worktrees or os.path.lexists(checkout):
+                checkout = default.with_name(f'{default.name}-{suffix}')
+                suffix += 1
+            print(f'Git still has {default} registered. Creating the checkout at {checkout}.', flush=True)
+        processes.run(['git', 'worktree', 'add', '--detach', str(checkout), RUST_BASE_COMMIT], cwd=root)
 
     workspace = checkout / WORKSPACE
     required_nodes = REQUIRED_NODES + RUST_NAVIGATION_NODES if rust_backend else REQUIRED_NODES
@@ -311,8 +321,9 @@ def run_demo(args, cfg, stack_args, mission_args, processes, *, rust_backend=Fal
                     break
                 except BlockingIOError:
                     time.sleep(.1)
-            candidates = rust_base_candidates(ROOT, default, override)
-            checkout = prepare_rust_base(ROOT, default, candidates, processes, rust_backend=rust_backend)
+            worktrees = registered_worktrees(ROOT)
+            candidates = rust_base_candidates(ROOT, default, override, worktrees)
+            checkout = prepare_rust_base(ROOT, default, candidates, processes, worktrees, rust_backend=rust_backend)
             if args.execute and not (ROOT / 'target/release/libtb4_aruco_gazebo.so').is_file():
                 processes.run(['bash', str(ROOT / 'host_ws/scripts/build_robot.sh')], cwd=ROOT)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:

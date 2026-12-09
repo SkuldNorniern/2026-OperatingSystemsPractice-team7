@@ -1,4 +1,5 @@
 import os
+import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -6,7 +7,57 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from run_rust_base_v1 import archive_recording, live_ros_environment, prepare_live_demo, save_desktop_logs
+from run_rust_base_v1 import (DEMO, REQUIRED_NODES, WORKSPACE, archive_recording, live_ros_environment,
+                              prepare_live_demo, prepare_rust_base, registered_worktrees, rust_base_candidates,
+                              save_desktop_logs)
+
+
+class WorktreeStartupTests(unittest.TestCase):
+    def test_missing_registered_checkout_uses_and_reuses_free_sibling(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder).resolve() / 'repo'
+            root.mkdir()
+
+            def git(*args, check=True):
+                return subprocess.run(['git', *args], cwd=root, capture_output=True, text=True, check=check)
+
+            git('init')
+            for file in (DEMO, WORKSPACE / 'src/team7_bringup/launch/team7.launch.py'):
+                (root / file).parent.mkdir(parents=True)
+                (root / file).touch()
+            git('add', '.')
+            git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'fixture')
+            revision = git('rev-parse', 'HEAD').stdout.strip()
+            default = root.with_name('repo-rust_base')
+            git('worktree', 'add', '--detach', str(default), revision)
+            default.rename(root.with_name('moved'))
+            self.assertNotEqual(git('worktree', 'add', '--detach', str(default), revision, check=False).returncode, 0)
+            # The mission runs from a newer revision than the pinned upstream demo.
+            git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', 'mission')
+            occupied = default.with_name(default.name + '-1')
+            occupied.write_text('existing file')
+
+            def run(command, *, cwd):
+                if command[0] == 'git':
+                    subprocess.run(command, cwd=cwd, capture_output=True, check=True)
+                else:
+                    self.assertEqual(command[0], 'colcon')
+                    install = cwd / 'install'
+                    nodes = install / 'lib/team7_nodes'
+                    nodes.mkdir(parents=True)
+                    for node in REQUIRED_NODES:
+                        (nodes / node).touch()
+                    (install / 'setup.bash').touch()
+
+            with (patch('run_rust_base_v1.RUST_BASE_COMMIT', revision),
+                  patch('run_rust_base_v1.shutil.which', return_value='colcon')):
+                for _ in range(2):
+                    registered = registered_worktrees(root)
+                    candidates = rust_base_candidates(root, default, None, registered)
+                    actual = prepare_rust_base(root, default, candidates, SimpleNamespace(run=run), registered)
+                    self.assertEqual(actual, default.with_name(default.name + '-2'))
+            self.assertIn(default, registered_worktrees(root))
+            self.assertEqual(occupied.read_text(), 'existing file')
 
 
 class LiveRosEnvironmentTests(unittest.TestCase):

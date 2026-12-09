@@ -186,6 +186,7 @@ class Mission:
         self.wall_wait_since = None
         self.wall_rescan_position = None
         self.wall_rescan_active = False
+        self.wall_probe_allowed = False
         self.state='WAIT_SENSORS';self.bounds=None;self.route=[];self.goal=None;self.path=[]
         self.last_pose=None;self.distance=0.;self.spin_total=0.;self.last_yaw=None;self.after_spin='PATROL'
         self.last_plan=-100;self.last_map=-100;self.last_save=-100;self.last_image=-100;self.status='running'
@@ -375,8 +376,12 @@ class Mission:
     def follow_wall(self, scan, pose, now):
         survey = self.wall_survey
         if self.wall_rescan_active:
-            if self.transport.turn(math.pi / 2, 'wall_map_refresh'):
+            finished = self.transport.turn(math.pi / 2, 'wall_map_refresh')
+            if finished is not False:
                 self.wall_rescan_active = False
+                self.wall_probe_allowed = finished is True
+                if not self.wall_probe_allowed:
+                    self.wall_rescan_position = self.wall_wait_since = None
                 self.next_wall_plan = now + 1.0
             return
         already_there = False
@@ -385,6 +390,10 @@ class Mission:
                 return
             self.next_wall_plan = now + .5
             step = survey.step(scan, pose)
+            if (step is None and self.wall_rescan_position is not None
+                    and self.wall_probe_allowed
+                    and math.dist(pose[:2], self.wall_rescan_position) < .35):
+                step = survey.recovery_step(pose)
             if step is not None:
                 if math.dist(pose[:2], step.target) <= .25:
                     goal = step.target
@@ -399,15 +408,15 @@ class Mission:
                     already_there = math.dist(pose[:2], goal) <= .25
                     self.event('wall_navigation_goal', goal=goal)
             if self.goal is None:
-                if step is None:
-                    self.wall_wait_since = None
-                elif self.nav2 and (self.wall_rescan_position is None
-                                   or math.dist(pose[:2], self.wall_rescan_position) >= .35):
+                if (self.nav2 and (step is not None or survey.home is not None)
+                        and (self.wall_rescan_position is None
+                             or math.dist(pose[:2], self.wall_rescan_position) >= .35)):
                     if self.wall_wait_since is None:
                         self.wall_wait_since = now
                     elif now - self.wall_wait_since >= 3.0:
                         self.wall_rescan_position = pose[:2]
                         self.wall_rescan_active = True
+                        self.wall_probe_allowed = False
                         self.event('wall_map_refresh', robot_xy=pose[:2])
                 if now - self.wait_print > 5:
                     self.event('waiting_for_wall_path', wall_step_found=step is not None,

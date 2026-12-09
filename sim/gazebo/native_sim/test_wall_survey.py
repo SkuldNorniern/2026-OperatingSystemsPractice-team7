@@ -115,6 +115,89 @@ class WallSurveyTests(unittest.TestCase):
         clutter = np.array([[[-.1, 0], [.1, 0]], [[-.05, .2], [.1, .2]], [[2, -2.2], [2.2, -2.2]]])
         self.assertEqual(list(trace(clutter, 1)), [])
 
+    def test_rounds_a_protrusion_and_finishes_only_on_the_return_to_home(self):
+        self.assert_full_wall_lap([(-8, 0), (3, 0), (3, 2), (6, 2), (6, 0),
+                                   (12, 0), (12, 8), (-8, 8), (-8, 0)])
+
+    def test_reacquires_the_setback_wall_when_there_is_no_straight_continuation(self):
+        self.assert_full_wall_lap([(-8, 0), (3, 0), (3, -1.5), (16, -1.5),
+                                   (16, 8), (-8, 8), (-8, 0)])
+
+    def assert_full_wall_lap(self, vertices):
+        room = edges(vertices)
+        mission = Mission.__new__(Mission)
+        mission.grid = Grid()
+        mission.grid.log[:] = -4
+        for start, end in room:
+            for x, y in np.linspace(start, end, 500):
+                col, row = mission.grid.cell(x, y)
+                mission.grid.log[row, col] = 4
+        mission.wall_survey = WallSurvey(.8)
+        mission.goal = mission.wall_step = mission.wall_wait_since = mission.wall_rescan_position = None
+        mission.next_wall_plan = mission.wait_print = 0.
+        mission.wall_rescan_active = False
+        mission.nav2 = True
+        mission.command, mission.event, mission.finish_perimeter = Mock(), Mock(), Mock()
+        pose = (-1., 1.2, 0.)
+
+        def navigate(goal, current, **kwargs):
+            nonlocal pose
+            self.assertEqual(mission.grid.observed_wall_goal(current[:2], goal), goal)
+            pose = (*goal, math.atan2(goal[1] - current[1], goal[0] - current[0]))
+            return True
+
+        def turn(angle, purpose):
+            nonlocal pose
+            self.assertEqual(purpose, 'wall_map_refresh')
+            pose = (*pose[:2], pose[2] + angle)
+            return True
+
+        mission.transport = Mock()
+        mission.transport.navigate.side_effect = navigate
+        mission.transport.turn.side_effect = turn
+        for now in range(160):
+            mission.follow_wall(synthetic_scan(room, pose), pose, float(now))
+            if mission.wall_survey.complete:
+                break
+        mission.finish_perimeter.assert_called_once()
+        self.assertGreater(mission.transport.turn.call_count, 0)
+        np.testing.assert_allclose(mission.wall_survey.corners, room[:, 1], atol=.12)
+        self.assertLess(math.dist(pose[:2], mission.wall_survey.home), .26)
+
+    def test_lost_wall_probe_requires_a_clear_route_and_stays_near_the_endpoint(self):
+        wall_end = edges([(-12, 0), (3, 0)])
+        survey = WallSurvey(.8)
+        pose = (2.9, .8, 0.)
+        survey.reached(survey.step(synthetic_scan(wall_end, pose), pose))
+        mission = Mission.__new__(Mission)
+        mission.wall_survey = survey
+        mission.grid = Grid()
+        mission.grid.log[:] = -4
+        mission.goal = mission.wall_step = mission.wall_wait_since = mission.wall_rescan_position = None
+        mission.wall_rescan_active = False
+        mission.next_wall_plan = mission.wait_print = 0.
+        mission.nav2 = True
+        mission.transport = Mock()
+        mission.transport.turn.side_effect = [None, True]
+        mission.transport.navigate.return_value = False
+        mission.event = Mock()
+        scan = synthetic_scan(wall_end, pose)
+        for now in range(1, 10):
+            mission.follow_wall(scan, pose, float(now))
+        mission.transport.turn.assert_called_once()
+        mission.transport.navigate.assert_not_called()
+        mission.grid.log[:] = 0
+        for now in range(10, 15):
+            mission.follow_wall(scan, pose, float(now))
+        self.assertEqual(mission.transport.turn.call_count, 2)
+        mission.transport.navigate.assert_not_called()
+        mission.grid.log[:] = -4
+        mission.follow_wall(scan, pose, 15.)
+        goal, _ = mission.transport.navigate.call_args.args
+        self.assertAlmostEqual(math.dist(goal, pose[:2]), .45)
+        self.assertTrue(mission.transport.navigate.call_args.kwargs['direct'])
+        self.assertIsNone(survey.recovery_step((4., .8, 0.)))
+
     def test_passes_a_recess_along_the_visible_outer_edge(self):
         recess = edges([(-12, 0), (3, 0), (3, -1.5), (8, -1.5), (8, 0), (16, 0)])
         route = list(trace(recess, 9))

@@ -569,6 +569,8 @@ impl Sim {
         if self.slam_dirty || self.map.is_none() {
             self.slam_dirty = false;
             self.map = Some(self.slam.occupancy());
+            // as marker_mapper on /team7/slam/keyframes: views move with their keyframe after a loop closure
+            self.tracker.set_keyframes(&self.slam.keyframes());
         }
         self.map_stamp = self.t;
         if let Some(m) = self.map.as_ref() {

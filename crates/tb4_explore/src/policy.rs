@@ -9,6 +9,8 @@ use crate::{Coverage, CoverageParams, ExploreParams, Frontier, View, find_fronti
 
 /// a lookahead pick still counts when a frontier this close to it is open when its goal succeeds (m)
 const CHAIN_RADIUS: f64 = 1.0;
+/// rad: a mid-drive switch to a farther frontier is fine when it lies this close to the bearing of the current goal
+const SAME_WAY: f64 = 0.5;
 /// s: longest hold at a reached view for a frame the marker mapper keeps (see `await_still`)
 const VIEW_HOLD: f64 = 1.5;
 
@@ -73,6 +75,12 @@ pub struct ExplorerParams {
     /// goal is finished and the next one picked from there. PI = off. Live 20261203_192924: switches flipped
     /// between frontiers 10 m apart on opposite sides (132-148 s), turning the robot round mid-drive each time.
     pub switch_max_turn: f64,
+    /// m: a goal switched to while driving may be at most this much further (free-space path) than the robot is
+    /// from the current goal, or lie within CHAIN_RADIUS of it; a farther frontier is picked only once the
+    /// current goal is reached. Negative = off. Live 20261203_195150: after "its frontier is explored" the
+    /// robot flipped between the ends of the map, 17-23 m each way ((-0.9, 1.5) -> (9.6, 15.7) -> (1.0, 16.8)
+    /// -> (10.1, 0.0) -> (9.6, 15.7) -> (0.5, 17.1)), undoing each drive
+    pub switch_max_extra: f64,
     /// approach on sight: markers the mapper holds but has not confirmed get close views from a few
     /// angles, before frontiers and camera views. None = off
     pub approach: Option<ApproachParams>,
@@ -143,6 +151,7 @@ impl Default for ExplorerParams {
             preempt_distance: 0.5,
             switch_cooldown: 20.0,
             switch_max_turn: std::f64::consts::PI,
+            switch_max_extra: -1.0,
             approach: Some(ApproachParams::default()),
             idle_fallback: false,
             patrol: false,
@@ -1079,12 +1088,21 @@ impl ExplorerPolicy {
         } else if let Some((current, why)) = preempt {
             let mut exclude = blacklist.clone();
             exclude.push(current);
-            // only frontiers ahead: no turning round mid-drive (see ExplorerParams::switch_max_turn)
+            // only frontiers ahead: no turning round mid-drive (see ExplorerParams::switch_max_turn), and none
+            // much farther than the goal being driven to (switch_max_extra)
+            let remaining = robot.distance_to(current.0, current.1);
             let ahead: Vec<Frontier> = frontiers
                 .iter()
                 .filter(|f| {
                     let a = (f.goal.1 - robot.y).atan2(f.goal.0 - robot.x) - robot.yaw;
                     a.sin().atan2(a.cos()).abs() <= p.switch_max_turn
+                })
+                .filter(|f| {
+                    let toward = |g: (f64, f64)| (g.1 - robot.y).atan2(g.0 - robot.x);
+                    let d = toward(f.goal) - toward(current);
+                    // further on the same way (a corridor going on) is fine; only turning to another part of the map is not
+                    let same_way = remaining > 1.0 && d.sin().atan2(d.cos()).abs() <= SAME_WAY;
+                    p.switch_max_extra < 0.0 || same_way || f.distance <= remaining + p.switch_max_extra || dist(f.goal, current) <= CHAIN_RADIUS
                 })
                 .cloned()
                 .collect();
@@ -1713,6 +1731,39 @@ mod tests {
         (next, e.stats().switched)
     }
 
+    /// driving north-east to a frontier that gets mapped on the way, with frontiers left only far behind (west)
+    /// and far ahead (east, further on the same way)
+    fn switch_far(switch_max_extra: f64, open_east: bool) -> (Option<GoalRequest>, u64) {
+        let p = ExplorerParams { switch_max_extra, look_around_turns: 0, ..params() };
+        let mut e = ExplorerPolicy::new(p, 0.0);
+        let g = corridor(2.5, 5.0, false, true);
+        let goal = sent(&e.tick(0.0, input(&g, Pose2::new(2.8, 1.5, 0.0), None, 0.0))).expect("east goal");
+        assert!(goal.x > 4.0, "first goal is the east end: {goal:?}");
+        e.goal_accepted((goal.x, goal.y));
+        // the east end is mapped on the way; the corridor goes on far west, or far east
+        let g = if open_east { corridor(2.5, 6.9, false, true) } else { corridor(0.1, 6.0, true, false) };
+        // robot faces the far frontier's side so the heading limit (switch_max_turn) is not what decides
+        let robot = Pose2::new(3.0, 1.5, if open_east { 0.0 } else { std::f64::consts::PI });
+        let mut next = None;
+        for k in 1..5 {
+            next = next.or(sent(&e.tick(k as f64, input(&g, robot, None, k as f64))));
+        }
+        (next, e.stats().switched)
+    }
+
+    #[test]
+    fn a_mid_drive_switch_does_not_jump_to_another_part_of_the_map() {
+        // off: the robot is sent 3 m back the other way at once
+        let (next, switched) = switch_far(-1.0, false);
+        assert!(next.is_some_and(|n| n.x < 1.0) && switched == 1, "{next:?}");
+        // 0.2 m: the far west frontier waits until the current goal is reached
+        let (next, switched) = switch_far(0.2, false);
+        assert!(next.is_none() && switched == 0, "jumped mid-drive: {next:?}");
+        // the corridor going on east, the same way: still switched to without stopping
+        let (next, switched) = switch_far(0.2, true);
+        assert!(next.is_some_and(|n| n.x > 6.0) && switched == 1, "{next:?}");
+    }
+
     #[test]
     fn a_mid_drive_switch_does_not_turn_the_robot_round() {
         // off (PI): the old switch sends the robot back west at once
@@ -2008,6 +2059,7 @@ impl ExplorerParams {
             switch_cooldown: p.f64("switch_cooldown", 20.0),
             // rad: a mid-drive switch only takes a goal this close to the heading; PI = off
             switch_max_turn: p.f64("switch_max_turn", std::f64::consts::PI),
+            switch_max_extra: p.f64("switch_max_extra", -1.0),
             // approach on sight: views of unconfirmed markers from close by and from three angles
             approach_budget: p.f64("approach_budget", 0.0),
             idle_fallback: p.bool("idle_fallback", false),

@@ -72,6 +72,29 @@ pub fn pose_msg(x: f64, y: f64, yaw: f64) -> r2r::geometry_msgs::msg::Pose {
 
 pub struct Params<'a>(pub &'a r2r::Node);
 
+/// node parameters for the shared builders (SlamParams::from_params, ...): the same values the methods below give
+impl tb4_core::ParamGet for Params<'_> {
+    fn get_f64(&self, name: &str) -> Option<f64> {
+        match self.raw(name) {
+            ParameterValue::Double(v) => Some(v),
+            ParameterValue::Integer(v) => Some(v as f64),
+            _ => None,
+        }
+    }
+    fn get_i64(&self, name: &str) -> Option<i64> {
+        match self.raw(name) {
+            ParameterValue::Integer(v) => Some(v),
+            _ => None,
+        }
+    }
+    fn get_bool(&self, name: &str) -> Option<bool> {
+        match self.raw(name) {
+            ParameterValue::Bool(v) => Some(v),
+            _ => None,
+        }
+    }
+}
+
 impl Params<'_> {
     fn raw(&self, name: &str) -> ParameterValue {
         self.0

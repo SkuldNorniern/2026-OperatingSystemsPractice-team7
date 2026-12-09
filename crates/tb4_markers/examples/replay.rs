@@ -113,6 +113,8 @@ fn main() {
     if let Some(v) = env("pnp_only_spread").and_then(|v| v.parse().ok()) { tp.pnp_only_spread = v; }
     if let Some(v) = env("pnp_only_max_consistency").and_then(|v| v.parse().ok()) { tp.pnp_only_max_consistency = v; }
     if let Some(v) = env("ray_agree_m").and_then(|v| v.parse().ok()) { tp.ray_agree_m = v; }
+    if let Some(v) = env("pnp_agree_m").and_then(|v| v.parse().ok()) { tp.pnp_agree_m = v; }
+    if let Some(v) = env("glass_max_resid").and_then(|v| v.parse().ok()) { tp.glass_max_resid = v; }
     if let Some(v) = env("cluster_radius").and_then(|v| v.parse().ok()) { tp.cluster_radius = v; }
     if let Some(v) = env("min_cluster_share").and_then(|v| v.parse().ok()) { tp.min_cluster_share = v; }
     if let Some(v) = env("strict_min_views").and_then(|v| v.parse().ok()) { tp.strict_min_views = v; }

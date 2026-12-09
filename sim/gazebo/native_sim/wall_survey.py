@@ -176,6 +176,8 @@ class WallSurvey:
         self.wall = None
         self.side_reference = None
         self.home = self.home_direction = None
+        self.left_home = False
+        self.turn_sum = 0.0
         self.corners = []
         self.complete = False
 
@@ -194,18 +196,25 @@ class WallSurvey:
 
     def corner_between(self, wall, following, walls):
         turn = cross(wall.direction, following.direction)
-        if turn < .75:
+        if abs(turn) < .75:
             return None
         station = cross(following.start - wall.start, following.direction) / turn
         corner = wall.position(station)
-        if station > wall.length + (.90 if wall.inferred else .55):
+        if abs(station - wall.length) > (.90 if wall.inferred else .55):
             return None
         next_station = following.station(corner)
         if not -(.90 if following.inferred else .55) < next_station < .65:
             return None
+        if turn < 0:
+            # A projecting corner needs two connected solid faces. A parallel
+            # continuation across a recess takes priority over entering it.
+            if wall.inferred or following.inferred:
+                return None
+            if self.visible_extent(wall, walls)[1] > station + .55:
+                return None
         if wall.inferred or following.inferred:
             # A row meeting the middle of either side forms a T, not a room corner.
-            if abs(wall.direction @ following.direction) > .26 or abs(station - wall.length) > .90:
+            if abs(wall.direction @ following.direction) > .26:
                 return None
             _, end = self.visible_extent(wall, walls)
             start, _ = self.visible_extent(following, walls)
@@ -235,6 +244,10 @@ class WallSurvey:
                         and (not wall.inferred or (self.on_same_line(self.side_reference, wall, position)
                                                   and self.aligned_row(self.wall, wall, position)))]
             if not matching:
+                if self.home is not None:
+                    turn = self.next_corner(self.wall, walls, self.wall.station(position))
+                    if turn is not None and math.dist(position, turn[1].target) <= self.lookahead:
+                        return turn[1]
                 return None
             self.wall = min(matching, key=lambda wall: wall.distance(position))
             if not self.wall.inferred:
@@ -248,21 +261,23 @@ class WallSurvey:
             point = wall.position(np.clip(along, 0, wall.length)) + self.standoff * wall.inward
             return WallStep(tuple(map(float, point)), direct=wall.inferred)
 
-        _, limit = self.visible_extent(wall, walls)
-        if len(self.corners) == 4:
-            if wall.direction @ self.home_direction < .90:
-                return None
-            home_along = wall.station(self.home)
-            if home_along - along <= self.lookahead:
-                return WallStep(self.home, closing=True, direct=wall.inferred or along < 0 or home_along > wall.length)
-            limit = min(limit, home_along)
-        else:
-            corner = self.next_corner(wall, walls, along)
-            if corner is not None:
-                target_along, turn = corner
-                if target_along - along <= self.lookahead:
-                    return turn
-                limit = min(limit, target_along)
+        start, limit = self.visible_extent(wall, walls)
+        if math.dist(position, self.home) > self.lookahead:
+            self.left_home = True
+        home_along = wall.station(self.home)
+        home_offset = (self.home - wall.position(home_along)) @ wall.inward
+        if (self.left_home and abs(self.turn_sum - math.tau) < .65
+                and wall.direction @ self.home_direction > .93
+                and abs(home_offset - self.standoff) < .25
+                and -.25 <= home_along - along <= self.lookahead
+                and start - .1 <= home_along <= limit + .1):
+            return WallStep(self.home, closing=True, direct=wall.inferred or along < 0 or home_along > wall.length)
+        corner = self.next_corner(wall, walls, along)
+        if corner is not None:
+            target_along, turn = corner
+            if target_along - along <= self.lookahead:
+                return turn
+            limit = min(limit, target_along)
 
         advance = min(limit, along + self.lookahead)
         if advance - along < .35:
@@ -289,16 +304,36 @@ class WallSurvey:
         turns = []
         for following in walls:
             corner = self.corner_between(wall, following, walls)
-            if corner is None or wall.station(corner) < along - .35:
+            if corner is None:
                 continue
-            if any(math.dist(corner, previous) < 1.0 for previous in self.corners):
+            if self.corners and math.dist(corner, self.corners[-1]) < .25:
                 continue
             bisector = wall.inward + following.inward
             target = corner + self.standoff * bisector / (1 + wall.inward @ following.inward)
             station = wall.station(target)
-            direct = wall.inferred or following.inferred
+            if station < along - .35:
+                continue
+            direct = wall.inferred or following.inferred or cross(wall.direction, following.direction) < 0
             turns.append((station, WallStep(tuple(map(float, target)), following, tuple(map(float, corner)), direct=direct)))
         return min(turns, key=lambda pair: pair[0], default=None)
+
+    def recovery_step(self, pose):
+        """Peek a short way past a tracked endpoint to see the adjoining face."""
+        wall = self.wall
+        if self.home is None or wall.inferred:
+            return None
+        position = np.asarray(pose[:2])
+        along = wall.station(position)
+        if not wall.length - self.standoff <= along < wall.length + self.standoff:
+            return None
+        offset = (position - wall.start) @ wall.inward
+        if abs(offset - self.standoff) > .35:
+            return None
+        station = min(along + .45, wall.length + self.standoff)
+        if station - along <= .25:
+            return None
+        target = wall.position(station) + self.standoff * wall.inward
+        return WallStep(tuple(map(float, target)), direct=True)
 
     def reached(self, step):
         if self.home is None:
@@ -307,6 +342,8 @@ class WallSurvey:
         elif step.closing:
             self.complete = True
         elif step.next_wall is not None:
+            self.turn_sum += math.atan2(cross(self.wall.direction, step.next_wall.direction),
+                                        self.wall.direction @ step.next_wall.direction)
             self.corners.append(step.corner)
             self.wall = self.side_reference = step.next_wall
 

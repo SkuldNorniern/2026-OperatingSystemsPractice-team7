@@ -425,7 +425,7 @@ class ROSAdapter:
             if purpose != 'wall_map_refresh':
                 raise
             self.mission.event('wall_map_refresh_failed', error=str(error))
-            return True
+            return None
     def close(self):
         if self.closed:return
         self.closed=True;self.gate.execute=False

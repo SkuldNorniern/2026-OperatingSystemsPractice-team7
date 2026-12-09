@@ -68,7 +68,8 @@ pub struct VirtualParams {
     pub bump_half_arc: f64,
     /// spacing of points along that arc (m)
     pub point_spacing: f64,
-    /// a mark is dropped after this long (s); the scene may change (a person, a moved chair)
+    /// a mark is dropped after this long (s); the scene may change (a person, a moved chair). 0 = never:
+    /// glass does not move, and an expired mark sent the robot into the same pane again
     pub ttl: f64,
     /// a new point closer than this to an existing one only refreshes it (m)
     pub merge_dist: f64,
@@ -148,6 +149,9 @@ impl VirtualObstacles {
     /// Drop points older than `ttl`.
     pub fn expire(&mut self, now: f64) {
         let ttl = self.params.ttl;
+        if ttl <= 0.0 {
+            return;
+        }
         let before = self.points.len();
         self.points.retain(|q| now - q.seen <= ttl);
         if self.points.len() != before {

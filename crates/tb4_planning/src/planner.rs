@@ -57,6 +57,26 @@ impl std::fmt::Display for PlanError {
 
 impl std::error::Error for PlanError {}
 
+/// below this much reachable space (m^2) the robot counts as sealed in (see `failure_cause`)
+pub const ENCLOSED_AREA: f64 = 2.0;
+
+/// Why a plan from `robot` failed, for the explorer (NavigateToPose result error_msg): "robot_enclosed" when the
+/// robot's own planning space is tiny or blocked (every goal fails from there; no goal is to blame),
+/// "goal_unreachable" when the robot has room but the goal is outside it (behind glass, a gap too narrow)
+pub fn failure_cause(cs: &crate::CSpace, robot: (f64, f64), e: PlanError, p: &PlannerParams) -> &'static str {
+    match e {
+        PlanError::StartBlocked => "robot_enclosed",
+        PlanError::NoPath | PlanError::GoalBlocked | PlanError::ExpansionLimit => {
+            if cs.reachable_area(robot.0, robot.1, p.start_tolerance, p.allow_unknown) < ENCLOSED_AREA {
+                "robot_enclosed"
+            } else {
+                "goal_unreachable"
+            }
+        }
+        PlanError::OutOfMap => "goal_unreachable",
+    }
+}
+
 const NONE: u32 = u32::MAX;
 const DIRS: [(i32, i32); 8] = [
     (1, 0),

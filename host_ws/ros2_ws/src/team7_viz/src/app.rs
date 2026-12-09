@@ -23,7 +23,7 @@ const ROTATE_DRAG: f64 = 0.01;
 const MESSAGE_FOR: Duration = Duration::from_secs(6);
 
 /// what the status bar says about the mouse and keys
-pub const HINTS: &str = "Left-drag: pan or tool   Middle-drag: pan   Right-drag: rotate   Wheel: zoom   F follow   0 fit   [ ] rotate   M measure   G goal   Esc";
+pub const HINTS: &str = "Left-drag: pan or tool   Middle-drag: pan   Right-drag: rotate   Wheel / pinch: zoom   Two fingers: pan, twist   F follow   0 fit   [ ] rotate   M measure   G goal   Esc";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
@@ -322,6 +322,44 @@ impl App {
         }
         self.camera.zoom_at(&vp, rect, (x, y), ZOOM_STEP.powf(dy.clamp(-5.0, 5.0)));
         true
+    }
+
+    /// a pinch: grow by `factor` about canvas (x, y), like the wheel
+    pub fn pinch(&mut self, factor: f64, x: f64, y: f64) -> bool {
+        let Some((vp, rect)) = self.viewport() else { return false };
+        if !factor.is_finite() || factor <= 0.0 || factor == 1.0 {
+            return false;
+        }
+        self.camera.zoom_at(&vp, rect, (x, y), factor.clamp(0.5, 2.0));
+        true
+    }
+
+    /// a two-finger twist: `radians` clockwise on screen (aurea's sign), the camera turns counterclockwise-positive
+    pub fn twist(&mut self, radians: f64) -> bool {
+        if !radians.is_finite() || radians == 0.0 {
+            return false;
+        }
+        self.rotate(-radians);
+        true
+    }
+
+    /// two fingers dragging (touch screen or trackpad): the map moves with them
+    pub fn scroll_pan(&mut self, dx: f64, dy: f64) -> bool {
+        let Some((vp, rect)) = self.viewport() else { return false };
+        if dx == 0.0 && dy == 0.0 {
+            return false;
+        }
+        self.camera.pan(&vp, rect, dx, dy);
+        true
+    }
+
+    /// the system took the touch (a gesture began, or a long press): the drag under it ends, nothing is sent
+    pub fn cancel_drag(&mut self) -> bool {
+        let had = self.drag.take();
+        if matches!(had, Some(Drag::Goal(_))) {
+            self.goal_pose = None;
+        }
+        had.is_some()
     }
 
     /// the whole canvas: map view, tool overlays, camera overlay, scale and hints
@@ -715,6 +753,20 @@ pub(crate) mod tests {
         assert!(!app.camera.follow);
         assert!(app.wheel(1.0, 200.0, 200.0));
         assert!((app.camera.zoom - ZOOM_STEP).abs() < 1e-9);
+        // touch: a pinch zooms about the fingers, a clockwise twist turns the map clockwise, two fingers pan
+        let (vp, _) = app.viewport().unwrap();
+        let under = vp.to_world(300.0, 250.0);
+        assert!(app.pinch(1.5, 300.0, 250.0));
+        assert!((app.camera.zoom - 1.5 * ZOOM_STEP).abs() < 1e-9);
+        let (vp, _) = app.viewport().unwrap();
+        let still = vp.to_world(300.0, 250.0);
+        assert!((still.0 - under.0).abs() < 1e-6 && (still.1 - under.1).abs() < 1e-6, "{under:?} -> {still:?}");
+        assert!(app.twist(0.25));
+        assert!((app.camera.rotation - 0.25).abs() < 1e-9);
+        let before = app.camera.centre;
+        assert!(app.scroll_pan(20.0, 0.0));
+        assert_ne!(app.camera.centre, before);
+        assert!(!app.pinch(1.0, 0.0, 0.0) && !app.twist(0.0) && !app.scroll_pan(0.0, 0.0));
         assert_eq!(app.key(KeyCode::F, Modifiers::default()), Action::Redraw);
         assert!(app.camera.follow);
         assert_eq!(app.key(KeyCode::P, Modifiers::default()), Action::Screenshot);

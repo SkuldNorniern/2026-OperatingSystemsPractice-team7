@@ -125,7 +125,11 @@ explorer:
     floor_view_square: 1.5    # m, floor squares the camera never swept get a camera view (markers on low boxes are not in the
                               # lidar map; live 20261209_174713 never looked into the desk area mid-room). 0 = off
     floor_view_min_cells: 400 # unswept free cells a square needs (0.64 m2 at 0.04 m cells)
-    view_detour: 0.0          # m, camera view of an unseen wall during the frontier phase; 0 = off: mapping first, fog clearing after the frontiers (was 1.0: short moves kept the robot near its spot and spinning)
+    view_detour: 1.5          # m, an unseen wall this close gets a camera view during the frontier phase (was 0: walls passed
+                              # close by were never looked at; 1.0 earlier kept the robot spinning on tiny pieces, hence:)
+    view_detour_min_cells: 20 # a detour needs 20+ unseen wall cells (0.8 m); floor views never detour
+    trail_skip_size: 1.5      # m, a frontier smaller than this next to where the robot was 10+ s ago is skipped (glass,
+                              # dark surface; live 20261209_181052 was sent 23.5 m back for a 1.2 m one it had passed). 0 = off
     preempt_distance: 0.5     # m, a frontier goal this close is replaced by the next one once its frontier starts to go
     switch_cooldown: 20.0     # s, a goal switched away from is not picked again (sim studio: 2 goals swapped for 8 min)
     switch_max_turn: 1.57     # rad, a mid-drive switch only takes a frontier within 90 deg of the heading; otherwise the

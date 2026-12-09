@@ -17,6 +17,10 @@ pub struct NavParams {
     pub use_scan_obstacles: bool,
     pub scan_obstacle_range: f64,
     pub path_switch_ratio: f64,
+    /// cost factor for crossing the explorer's banned areas (CSpace::penalize); <= 1 = off
+    pub banned_cost_factor: f32,
+    /// s a bumper mark lasts, 0 = the whole run
+    pub bump_ttl: f64,
     /// plan on the SLAM map plus the latest scan points (rebuilds the cspace at every replan).
     /// Off: no measurable gain in the studio over 3 seeds (markers readable 6/9 both ways)
     pub plan_with_scan: bool,
@@ -37,6 +41,8 @@ impl NavParams {
             use_scan_obstacles: p.bool("use_scan_obstacles", true),
             scan_obstacle_range: p.f64("scan_obstacle_range", 2.5),
             path_switch_ratio: p.f64("path_switch_ratio", 0.8),
+            banned_cost_factor: p.f64("banned_cost_factor", 0.0) as f32,
+            bump_ttl: p.f64("bump_ttl", VirtualParams::default().ttl),
             plan_with_scan: false,
             mppi: MppiParams::from_params(&p),
         }
@@ -110,6 +116,8 @@ pub struct Navigator {
     /// map and the obstacle field until they expire
     bumps: VirtualObstacles,
     marks_seen: u64,
+    /// the explorer's banned areas, as the node gets them on /team7/banned_grid
+    banned: Option<Grid>,
     cspace: Option<CSpace>,
     obstacles: Option<DistanceField>,
     last_obstacles: f64,
@@ -117,6 +125,7 @@ pub struct Navigator {
     goal: Option<Goal>,
     path: Vec<(f64, f64)>,
     last_plan: f64,
+    replan_now: bool,
     planner: Planner,
     mppi: Mppi,
     stopped: bool,
@@ -132,13 +141,15 @@ const EPS: f64 = 1e-9;
 
 impl Navigator {
     pub fn new(p: NavParams, now: f64) -> Self {
+        let bump_ttl = p.bump_ttl;
         Self {
             mppi: Mppi::new(p.mppi.clone()),
             p,
             map: None,
             map_dirty: false,
-            bumps: VirtualObstacles::new(VirtualParams::default()),
+            bumps: VirtualObstacles::new(VirtualParams { ttl: bump_ttl, ..VirtualParams::default() }),
             marks_seen: 0,
+            banned: None,
             cspace: None,
             obstacles: None,
             last_obstacles: now - 10.0,
@@ -146,6 +157,7 @@ impl Navigator {
             goal: None,
             path: Vec::new(),
             last_plan: now,
+            replan_now: false,
             planner: Planner::new(),
             stopped: true,
             speed_limit: (true, 0.0),
@@ -172,6 +184,23 @@ impl Navigator {
     /// bumper marks in force (for drawing)
     pub fn bump_marks(&self) -> Vec<(f64, f64)> {
         self.bumps.points().iter().map(|p| (p.x, p.y)).collect()
+    }
+
+    /// the explorer's banned_grid; a change rebuilds the planning space
+    pub fn set_banned(&mut self, g: Grid) {
+        if !self.banned.as_ref().is_some_and(|o| o.meta == g.meta && o.data == g.data) {
+            self.banned = Some(g);
+            self.map_dirty = true;
+        }
+    }
+
+    /// a planning space on `g` with the banned areas costed
+    fn cspace_for(&self, g: &Grid) -> CSpace {
+        let mut cs = CSpace::new(g, &self.p.cs);
+        if let Some(b) = self.banned.as_ref() {
+            cs.penalize(b, self.p.banned_cost_factor);
+        }
+        cs
     }
 
     /// map with the bumper marks stamped in, as the node plans on
@@ -252,8 +281,10 @@ impl Navigator {
         if self.map_dirty
             && let Some(m) = self.map.as_ref()
         {
-            self.cspace = Some(CSpace::new(&self.marked(m), &self.p.cs));
+            self.cspace = Some(self.cspace_for(&self.marked(m)));
             self.map_dirty = false;
+            // as the node: a new planning space replans at once
+            self.replan_now = true;
         }
         if now - self.last_obstacles >= self.p.obstacle_period - EPS {
             self.last_obstacles = now;
@@ -280,7 +311,7 @@ impl Navigator {
             return out;
         }
         if now - started > self.p.goal_timeout {
-            out.finished = self.finish(false, "aborted: timeout");
+            out.finished = self.finish(false, "aborted: timeout (timeout)");
             self.stop(&mut out);
             return out;
         }
@@ -289,7 +320,7 @@ impl Navigator {
             return out;
         };
 
-        let need_plan = self.path.is_empty() || now - self.last_plan >= self.p.replan_period - EPS;
+        let need_plan = self.path.is_empty() || self.replan_now || now - self.last_plan >= self.p.replan_period - EPS;
         // plan on the map plus the latest scan, like MPPI: thin chair legs barely reach the SLAM map
         if need_plan
             && self.p.plan_with_scan
@@ -301,7 +332,7 @@ impl Navigator {
                     g.set(c, 100);
                 }
             }
-            self.cspace = Some(CSpace::new(&g, &self.p.cs));
+            self.cspace = Some(self.cspace_for(&g));
         }
         if need_plan {
             let Some(cs) = self.cspace.take() else {
@@ -311,6 +342,7 @@ impl Navigator {
             };
             let res = self.planner.lazy_theta_star(&cs, (robot.x, robot.y), (gx, gy), &self.p.pp);
             self.last_plan = now;
+            self.replan_now = false;
             self.plans += 1;
             match res {
                 Ok(p) => {
@@ -334,10 +366,11 @@ impl Navigator {
                     }
                 }
                 Err(e) => {
+                    let cause = tb4_planning::failure_cause(&cs, (robot.x, robot.y), e, &self.p.pp);
                     self.cspace = Some(cs);
                     self.plan_failures += 1;
                     self.state = NavState::NoPath;
-                    out.finished = self.finish(false, &format!("aborted: {e}"));
+                    out.finished = self.finish(false, &format!("aborted: {e} ({cause})"));
                     self.stop(&mut out);
                     return out;
                 }

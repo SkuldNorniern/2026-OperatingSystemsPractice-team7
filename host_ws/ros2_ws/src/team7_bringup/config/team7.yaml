@@ -201,6 +201,8 @@ slam:
     publish_occupied_keep: 0.3
     icp_max_flatness: 0.1  # 0.3-0.6 makes icp engage on A1 data but was not better offline
     loop_max_unexplained: 0.2    # m, loop match translation odometry drift cannot explain (beyond rotation x path): aliasing, dropped.
+    loop_robust_phi: 3.0         # dynamic covariance scaling on loop edges: a loop the graph contradicts fades out. Sim 1.3 rad/s,
+                                 # drift gate off, 20 seeds: lost (>0.3 m) 2 -> 0; real bags: loops and corrections unchanged
     loop_unexplained_per_m: 0.02 # plus this per m of path since the anchor. Real bags' largest matches: <= 0.20 m; sim false loops 0.31-0.55 m
     prior_weight_ang: 1.0  # match score lost per rad away from odometry (was 1.0). The Create 3 gyro holds heading in
                            # turns; at 1.0 a wrong match could pull the heading 17-20 deg in one update during fast turns.

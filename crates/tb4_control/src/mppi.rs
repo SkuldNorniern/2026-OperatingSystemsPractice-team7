@@ -366,7 +366,11 @@ impl Mppi {
         // MPPI then parks short of it with a zero command until the explorer gives up and bans the spot
         // (sim studio_glass seed 1: 0.29 m short, 15 s, twice in the first minute). Standing still that close
         // for goal_settle_time is as close as it gets: reached.
-        let still = state.v.abs() < 0.02 && state.w.abs() < 0.15;
+        // still = not getting anywhere: a turn does not count. The Create 3 turns any command under ~0.26 rad/s at
+        // 0.26, so the small turns MPPI samples next to a goal overshoot and it hunts left and right in the cost band
+        // (live 20261209_184346: 22 s at 0.25 rad/s both ways, never "still"); reached, the direct turn (>= 0.3 rad/s)
+        // takes the final heading in one go
+        let still = state.v.abs() < 0.02;
         self.settled = if still && dgoal < self.params.goal_backoff.max(self.params.goal_tolerance_xy) { self.settled + 1 } else { 0 };
         if self.params.goal_settle_time > 0.0 && f64::from(self.settled) * self.params.dt >= self.params.goal_settle_time {
             self.xy_reached = true;

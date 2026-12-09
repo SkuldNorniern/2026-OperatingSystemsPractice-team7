@@ -430,6 +430,54 @@ impl Coverage {
         out
     }
 
+    /// heading to turn to on the spot: what the camera would cover from `pose` by turning alone (line of sight, within
+    /// its reading range), summed over a camera-wide window. Rays every 1.7 deg; on each an unseen wall hit scores
+    /// LOOK_WALL and unswept floor 1 per 0.2 m, so a wall in reach is not drowned by open floor (markers are on walls).
+    /// The best window outside the current view, with its score
+    pub fn look_turn(&self, g: &Grid, pose: (f64, f64, f64), p: &CoverageParams) -> Option<(f64, usize)> {
+        if self.res <= 0.0 || p.half_fov <= 0.0 {
+            return None;
+        }
+        const BINS: usize = 72;
+        let bin = std::f64::consts::TAU / BINS as f64;
+        let mut score = [0usize; BINS];
+        let res = g.meta.resolution;
+        for (i, s) in score.iter_mut().enumerate() {
+            for sub in 0..3 {
+                let a = (i as f64 + (sub as f64 + 0.5) / 3.0) * bin;
+                let (dx, dy) = (a.cos(), a.sin());
+                let hit = g.raycast(pose.0, pose.1, dx, dy, p.range, p.occupied_threshold);
+                let reach = hit.as_ref().map_or(p.range, |h| h.range.min(p.range));
+                let mut d = p.min_view_depth.max(0.3);
+                while d < reach {
+                    if let Some(c) = g.world_to_cell(pose.0 + dx * d, pose.1 + dy * d)
+                        && self.fog_at(g, c, p.occupied_threshold) == 100
+                    {
+                        *s += 1;
+                    }
+                    d += LOOK_FLOOR_STEP;
+                }
+                if let Some(h) = hit
+                    && let Some(c) = g.world_to_cell(h.x + dx * 0.5 * res, h.y + dy * 0.5 * res)
+                    && !self.is_seen(g, c)
+                {
+                    *s += LOOK_WALL;
+                }
+            }
+        }
+        let w = ((2.0 * p.half_fov / bin).round() as usize).clamp(1, BINS);
+        let (mut best, mut best_at) = (0usize, 0usize);
+        for start in 0..BINS {
+            let sum: usize = (0..w).map(|k| score[(start + k) % BINS]).sum();
+            if sum > best {
+                (best, best_at) = (sum, start);
+            }
+        }
+        let yaw = (best_at as f64 + w as f64 / 2.0) * bin;
+        let off = (yaw - pose.2).sin().atan2((yaw - pose.2).cos()).abs();
+        (best > 0 && off > p.half_fov).then_some((yaw.sin().atan2(yaw.cos()), best))
+    }
+
     /// post-mapping patrol for ArUco markers: a wall cell seen from fewer than `PATROL_COVERED_BINS`
     /// directions, viewed from one of its unseen bins at marker reading distance. Cells are ranked by
     /// fewest bins, then farthest from the unconfirmed marker hints `markers`, then farthest from `from`.
@@ -615,6 +663,10 @@ fn viewpoint(
     best
 }
 
+/// look_turn: score of an unseen wall hit on one ray, and the floor sample step (m)
+const LOOK_WALL: usize = 6;
+const LOOK_FLOOR_STEP: f64 = 0.2;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -657,6 +709,29 @@ mod tests {
         assert!(c.floor_views(&g, (1.0, 2.0), &p).is_empty());
         // off by default
         assert!(c.floor_views(&g, (1.0, 2.0), &CoverageParams::default()).is_empty());
+    }
+
+    #[test]
+    fn a_turn_on_the_spot_goes_toward_the_unseen_wall_in_reach() {
+        let g = room();
+        let p = CoverageParams { range: 1.2, ..CoverageParams::default() };
+        let mut c = Coverage::new();
+        // in the bottom right corner, looking west: the right and bottom walls 0.6 m away are unseen
+        let pose = (5.3, 0.6, std::f64::consts::PI);
+        c.update(&g, pose, &p);
+        let (yaw, first) = c.look_turn(&g, pose, &p).expect("a look turn");
+        let off = (yaw - pose.2).sin().atan2((yaw - pose.2).cos()).abs();
+        assert!(off > p.half_fov, "turn of {off:.2} rad stays in the current view");
+        // toward the corner: east to south
+        assert!((-std::f64::consts::FRAC_PI_2 - 0.6..=0.6).contains(&yaw), "yaw {yaw:.2}");
+        // looking there, what is left in reach scores less
+        c.update(&g, (pose.0, pose.1, yaw), &p);
+        assert!(c.look_turn(&g, (pose.0, pose.1, yaw), &p).is_none_or(|(_, s)| s < first));
+        // a full turn leaves nothing to turn to
+        for k in 0..24 {
+            c.update(&g, (pose.0, pose.1, k as f64 * std::f64::consts::TAU / 24.0), &p);
+        }
+        assert!(c.look_turn(&g, pose, &p).is_none_or(|(_, s)| s < first / 10), "{:?}", c.look_turn(&g, pose, &p));
     }
 
     /// wall cells (x = 5.95 m, the right wall) seen from a camera `d` m in front of it, facing it, as y values

@@ -9,6 +9,10 @@ use crate::{Coverage, CoverageParams, ExploreParams, Frontier, View, find_fronti
 
 /// a lookahead pick still counts when a frontier this close to it is open when its goal succeeds (m)
 const CHAIN_RADIUS: f64 = 1.0;
+/// m and count: at most LOOK_TURNS look turns within LOOK_SPOT of a spot (a view sees ~0.6 m of a 1.6 m wall piece
+/// at 0.6 m; the second turn takes the rest instead of driving to the next viewpoint)
+const LOOK_SPOT: f64 = 0.75;
+const LOOK_TURNS: usize = 2;
 /// m between trail points, and how near (m) and how long ago (s) a trail point must be for trail_skip_size
 const TRAIL_STEP: f64 = 0.5;
 const TRAIL_RADIUS: f64 = 1.5;
@@ -74,6 +78,10 @@ pub struct ExplorerParams {
     /// ago is skipped: the lidar has looked at it from close by and it stayed open, so it is glass or a dark
     /// surface, not a way on (live 20261209_181052: sent 23.5 m back for a 1.2 m frontier it had driven past). 0 = off
     pub trail_skip_size: f64,
+    /// before driving to the next goal, turn on the spot toward what the camera has not seen yet when a turn alone shows
+    /// at least this score (Coverage::look_turn: an unseen wall hit 6 a ray, unswept floor 1 per 0.2 m); at most LOOK_TURNS per spot (LOOK_SPOT
+    /// m). 0 = off. Live 20261209: walls and floor in reach of a simple turn were driven away from unseen
+    pub look_turn_min: usize,
     /// in-place turns (120 deg each) when nothing is left to explore, so SLAM gets new keyframes
     pub look_around_turns: u32,
     /// a frontier goal this close whose frontier has started to disappear is replaced by the next
@@ -160,6 +168,7 @@ impl Default for ExplorerParams {
             view_detour: 0.0,
             view_detour_min_cells: 0,
             trail_skip_size: 0.0,
+            look_turn_min: 0,
             look_around_turns: 3,
             preempt_distance: 0.5,
             switch_cooldown: 20.0,
@@ -319,6 +328,8 @@ pub struct ExplorerPolicy {
     reached: Vec<(f64, f64)>,
     /// where the robot has been: a point every TRAIL_STEP m, with the time
     trail: Vec<(f64, f64, f64)>,
+    /// spots a look turn was made from
+    look_spots: Vec<(f64, f64)>,
     /// approach-on-sight seconds spent this mission (see ExplorerParams::approach_budget)
     approach_spent: f64,
     last_tick: Option<f64>,
@@ -367,6 +378,7 @@ impl ExplorerPolicy {
             patrolled: Vec::new(),
             reached: Vec::new(),
             trail: Vec::new(),
+            look_spots: Vec::new(),
             approach_spent: 0.0,
             last_tick: None,
             active: None,
@@ -1165,7 +1177,20 @@ impl ExplorerPolicy {
                 return;
             }
             let detour = views.iter().find(|v| !v.floor && v.distance <= p.view_detour && v.cells >= p.view_detour_min_cells);
-            if let Some(v) = detour {
+            let turns_here = self.look_spots.iter().filter(|s| dist(**s, (robot.x, robot.y)) <= LOOK_SPOT).count();
+            let look = (p.look_turn_min > 0 && turns_here < LOOK_TURNS)
+                .then(|| p.coverage.as_ref().zip(input.map))
+                .flatten()
+                .and_then(|(cp, m)| self.coverage.look_turn(m, (robot.x, robot.y, robot.yaw), cp))
+                .filter(|(_, score)| *score >= p.look_turn_min);
+            if let Some((yaw, score)) = look {
+                self.look_spots.push((robot.x, robot.y));
+                out.push(Action::Info(format!(
+                    "looking round: turning to {:.0} deg, {score} unseen in reach of the camera from here",
+                    yaw.to_degrees()
+                )));
+                ((robot.x, robot.y), yaw, None, GoalKind::Turn)
+            } else if let Some(v) = detour {
                 out.push(Action::Info(format!(
                     "new goal ({:.2}, {:.2}) camera view detour, {} unseen wall cells, {:.1} m away",
                     v.x, v.y, v.cells, v.distance
@@ -2111,6 +2136,7 @@ impl ExplorerParams {
             view_detour: p.f64("view_detour", 0.0),
             view_detour_min_cells: p.i64("view_detour_min_cells", 0) as usize,
             trail_skip_size: p.f64("trail_skip_size", 0.0),
+            look_turn_min: p.i64("look_turn_min", 0) as usize,
             look_around_turns: p.i64("look_around_turns", 3).max(0) as u32,
             preempt_distance: p.f64("preempt_distance", 0.5),
             switch_cooldown: p.f64("switch_cooldown", 20.0),

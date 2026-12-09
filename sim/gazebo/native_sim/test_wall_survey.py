@@ -115,6 +115,25 @@ class WallSurveyTests(unittest.TestCase):
         clutter = np.array([[[-.1, 0], [.1, 0]], [[-.05, .2], [.1, .2]], [[2, -2.2], [2.2, -2.2]]])
         self.assertEqual(list(trace(clutter, 1)), [])
 
+    def test_late_inside_corner_turns_onto_next_wall_after_passing_offset_waypoint(self):
+        approach = (0., .8, 0.)
+        incoming = edges([(-6, 0), (4, 0)])
+        corner = edges([(-6, 0), (4, 0), (4, 6)])
+        for x in (3.62, 3.70):
+            with self.subTest(x=x):
+                survey = WallSurvey(.8)
+                survey.reached(survey.step(synthetic_scan(incoming, approach), approach))
+                pose = (x, .8, 0.)
+                turn = survey.step(synthetic_scan(corner, pose), pose)
+                self.assertIsNotNone(turn)
+                np.testing.assert_allclose(turn.corner, (4., 0.), atol=.03)
+                np.testing.assert_allclose(turn.target, (3.2, .8), atol=.03)
+                survey.reached(turn)
+                pose = (*turn.target, math.pi / 2)
+                forward = survey.step(synthetic_scan(corner, pose), pose)
+                self.assertGreater(forward.target[1], pose[1] + 1.)
+                self.assertAlmostEqual(forward.target[0], 3.2, places=2)
+
     def test_rounds_a_protrusion_and_finishes_only_on_the_return_to_home(self):
         self.assert_full_wall_lap([(-8, 0), (3, 0), (3, 2), (6, 2), (6, 0),
                                    (12, 0), (12, 8), (-8, 8), (-8, 0)])

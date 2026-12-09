@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use tb4_control::Rng;
-use tb4_core::{Grid, Pose2};
-use tb4_explore::{Action, ApproachParams, CoverageParams, ExploreParams, ExplorerParams, ExplorerPolicy, MarkerHint, TickInput};
+use tb4_core::{Grid, ParamGet, Pose2};
+use tb4_explore::{Action, ApproachParams, CameraScale, ExplorerParams, ExplorerPolicy, MarkerHint, TickInput};
 use tb4_markers::{LocateParams, Tracker};
 use tb4_slam::{Slam, SlamParams};
 
@@ -83,63 +83,12 @@ pub struct SimConfig {
     pub physics_dt: f64,
 }
 
-/// explorer section of team7.yaml (working tree values of 2026-11-19)
-pub fn team7_explorer_params() -> ExplorerParams {
-    // exposure as the sim camera (CameraParams::exposure): the coverage counts what blur still lets it read
-    let cov = CoverageParams { half_fov: 0.52, range: 1.5, max_incidence: 1.3, standoff: 1.0, max_cluster_cells: 32, exposure: 0.01,
-        // like team7.yaml: the mapper drops frames turning faster than 0.3 rad/s, so they see nothing
-        max_turn_rate: 0.3, ..Default::default() };
-    ExplorerParams {
-        abort_single_duration: 20.0,
-        view_min_distance: 0.5,
-        view_min_cells: 12,
-        approach_budget: 0.0,
-        idle_fallback: false,
-        patrol: false,
-        patrol_cooldown: 60.0,
-        lookahead: false,
-        goal_timeout: 120.0,
-        progress_timeout: 15.0,
-        closing_timeout: 30.0,
-        closing_epsilon: 0.25,
-        progress_epsilon: 0.1,
-        retry_delay: 5.0,
-        blacklist_duration: 45.0,
-        blacklist_max_duration: 300.0,
-        abort_ban_radius: 2.0,
-        abort_ban_duration: 120.0,
-        abort_ban_max_radius: 6.0,
-        ban_region_cost: 95,
-        ban_region_max_cells: 40_000,
-        turn_weight: 0.5,
-        costmap_timeout: 5.0,
-        explore: ExploreParams {
-            free_threshold: 50,
-            min_frontier_cells: 12,
-            size_weight: 1.0,
-            distance_weight: 1.5,
-            blacklist_radius: 0.7,
-            min_goal_distance: 0.65,
-            goal_standoff: 0.3,
-            traversable_threshold: 99,
-            frontier_segment_length: 1.2,
-            min_unknown_area: 1.0,
-            goal_max_unknown: 0.15,
-            revisit_radius: 0.0,
-            revisit_penalty: 0.0,
-            gain_weight: 0.0,
-            gain_radius: 2.0,
-                min_free_fraction: 0.5,
-            clearance: 0.0,
-        },
-        coverage: Some(cov),
-        view_detour: 1.0,
-        look_around_turns: 3,
-        preempt_distance: 0.5,
-        switch_cooldown: 20.0,
-        switch_max_turn: std::f64::consts::PI,
-        approach: Some(ApproachParams::default()),
-    }
+/// explorer section of team7.yaml, read with the node's mapping; the coverage camera fitted to the sim's
+/// preview as the node does on its first camera_info
+pub fn team7_explorer_params(cam: &CameraParams) -> ExplorerParams {
+    let p = crate::team7_section("explorer");
+    let width = 2.0 * cam.fx * (cam.hfov / 2.0).tan();
+    ExplorerParams::from_params(&p).fit_camera(&CameraScale::from_params(&p), width.round(), cam.fx)
 }
 
 /// SLAM that keeps the odometry pose: no scan matching, no ICP, no loop closures
@@ -164,20 +113,24 @@ impl SimConfig {
             lidar: LidarParams::default(),
             camera: CameraParams::default(),
             odom: OdomParams::default(),
-            slam: SlamParams { resolution: 0.05, min_travel_dist: 0.1, min_travel_yaw: 0.1, max_range: 8.0, loop_prefer_oldest: false,
+            slam: SlamParams {
                 // inline: sim time runs ~10x wall time, a background redraw would land seconds of sim time late
                 background_redraw: false,
-                // as team7.yaml: loop matches odometry cannot explain are aliasing
-                loop_max_unexplained: 0.2, loop_unexplained_per_m: 0.02, loop_robust_phi: 3.0, ..SlamParams::default() },
+                ..SlamParams::from_params(&crate::team7_section("slam"))
+            },
             nav: NavParams::team7(),
             chain: ChainParams::default(),
-            explorer: team7_explorer_params(),
+            explorer: team7_explorer_params(&CameraParams::default()),
             slow: SlowParams::default(),
-            vision: VisionParams::default(),
+            // frames turning faster than the mapper's max_turn_rate are dropped
+            vision: VisionParams {
+                max_turn_rate: crate::team7_section("marker_mapper").f64("max_turn_rate", 0.3),
+                ..VisionParams::default()
+            },
             locate: team7_locate_params(),
             track: team7_track_params(),
             explorer_start: 10.0,
-            explorer_period: 1.0,
+            explorer_period: crate::team7_section("explorer").f64("period", 1.0),
             coverage_period: 0.2,
             map_period: 1.0,
             nav_period: 0.05,
@@ -187,12 +140,12 @@ impl SimConfig {
 }
 
 /// names `SimConfig::set` accepts
-pub const SET_NAMES: [&str; 51] = [
+pub const SET_NAMES: [&str; 53] = [
     "closing_timeout",
     "min_triangulation_spread",
     "min_free_fraction",
     "require_scale_all",
-    "max_consistency", "scale_tolerance", "scale_min_samples", "min_cluster_share", "strict_min_views",
+    "max_consistency", "scale_tolerance", "scale_min_samples", "min_cluster_share", "strict_min_views", "min_view_quality", "min_confidence",
     "goal_timeout", "progress_timeout", "retry_delay", "blacklist_duration", "blacklist_max_duration", "turn_weight", "distance_weight",
     "size_weight", "min_goal_distance", "goal_standoff", "blacklist_radius", "camera_range", "view_standoff",
     "view_detour", "preempt_distance", "switch_cooldown", "min_unknown_area", "revisit_radius", "revisit_penalty", "approach_budget", "gain_weight", "gain_radius", "idle_fallback", "min_frontier_cells", "plan_with_scan", "look_around_turns", "camera_coverage", "vx_max", "wz_max",
@@ -290,6 +243,8 @@ impl SimConfig {
             "bearing_sigma_deg" => self.vision.bearing_sigma = x.to_radians(),
             "require_scale_all" => self.track.require_scale_all = x != 0.0,
             "max_consistency" => self.track.max_consistency = x,
+            "min_view_quality" => self.track.min_view_quality = x,
+            "min_confidence" => self.track.min_confidence = x,
             "min_cluster_share" => self.track.min_cluster_share = x,
             "strict_min_views" => self.track.strict_min_views = x as usize,
             "scale_tolerance" => self.track.scale_tolerance = x,
@@ -401,6 +356,8 @@ pub struct Sim {
     bump_points: Vec<(f64, f64)>,
     tracker: Tracker,
     vision_rng: Rng,
+    /// detection quality noise, its own stream so the other draws (and so every run) stay as they were
+    quality_rng: Rng,
     // metrics
     m: Metrics,
     stalls: StallTracker,
@@ -455,6 +412,7 @@ impl Sim {
             bump_points: Vec::new(),
             tracker: Tracker::new(cfg.track.clone()),
             vision_rng: Rng::stream(cfg.seed, 3, 0, 0),
+            quality_rng: Rng::stream(cfg.seed, 4, 0, 0),
             m,
             stalls: StallTracker::default(),
             area_next: 0,
@@ -678,10 +636,12 @@ impl Sim {
             return false;
         }
         for (i, mk) in self.cfg.world.markers.iter().chain(&self.cfg.world.decoys).enumerate() {
-            let Some((_, obs)) = detect(&self.cfg.world, truth, est, mk, &self.cfg.camera, &self.cfg.vision, self.robot.w, &mut self.vision_rng)
+            let Some((_, mut obs)) = detect(&self.cfg.world, truth, est, mk, &self.cfg.camera, &self.cfg.vision, self.robot.w, &mut self.vision_rng)
             else {
                 continue;
             };
+            let (qm, qs) = if i < n { self.cfg.vision.marker_quality } else { self.cfg.vision.decoy_quality };
+            obs.quality = (qm + qs * self.quality_rng.normal()).clamp(0.0, 1.0);
             let rec = if i < n { &mut self.m.markers[i] } else { &mut self.m.decoys[i - n] };
             rec.detections += 1;
             self.tracker.observe(self.map.as_ref(), &obs, &self.cfg.locate);

@@ -27,31 +27,28 @@ pub struct VisionParams {
     /// rad/s: frames taken while the robot turned faster are dropped, like marker_mapper's max_turn_rate
     /// (team7.yaml 0.3); 0 = off
     pub max_turn_rate: f64,
+    /// detection quality (tb4_aruco::quality) of printed markers and of decoy labels: mean and 1 sigma,
+    /// clamped to 0..1. 2026-12-03 bags with our detector: real ids 94-100 % >= 0.5 (median 1.0), false 1023s
+    /// 100 % < 0.2 (median 0)
+    pub marker_quality: (f64, f64),
+    pub decoy_quality: (f64, f64),
 }
 
 impl Default for VisionParams {
     fn default() -> Self {
-        Self { enabled: true, bearing_sigma: 1f64.to_radians(), pnp_sigma: 0.06, assumed_size: 0.10, p_detect: 0.95, p_detect_small: 0.2, max_turn_rate: 0.3 }
+        Self { enabled: true, bearing_sigma: 1f64.to_radians(), pnp_sigma: 0.06, assumed_size: 0.10, p_detect: 0.95, p_detect_small: 0.2, max_turn_rate: 0.3, marker_quality: (0.9, 0.15), decoy_quality: (0.05, 0.1) }
     }
 }
 
-/// marker_mapper locate parameters from team7.yaml
+/// marker_mapper locate parameters from team7.yaml, as the node reads them
 pub fn team7_locate_params() -> LocateParams {
-    LocateParams {
-        max_range: 4.0,
-        occupied_threshold: 65,
-        range_ratio_gate: 3.0,
-        allow_pnp_fallback: true,
-        max_abs_bearing_z: 0.8,
-        wall_fit_radius: 0.2,
-        min_range: 0.3,
-    }
+    LocateParams::from_params(&crate::team7_section("marker_mapper"))
 }
 
 /// marker_mapper tracker parameters, read from team7.yaml itself (as the node builds them) so the sim never
 /// drifts from the robot's config
 pub fn team7_track_params() -> TrackParams {
-    TrackParams::from_mapper_yaml(include_str!("../../../host_ws/ros2_ws/src/team7_bringup/config/team7.yaml"), |dict, flips| {
+    TrackParams::from_mapper_yaml(crate::TEAM7_YAML, |dict, flips| {
         tb4_aruco::Dictionary::by_name(dict).map(|d| d.barcode_ids(flips)).unwrap_or_default()
     })
 }
@@ -95,7 +92,7 @@ pub fn detect(
     let range3 = v.range.hypot(dz);
     let pnp_range = range3 * vp.assumed_size / mk.size * (1.0 + vp.pnp_sigma * rng.normal());
     let camera = (est.x + cam.offset_x * est.yaw.cos(), est.y + cam.offset_x * est.yaw.sin(), cam.height);
-    Some((v, Observation { id: mk.id as i64, camera, bearing, pnp_range: pnp_range.max(1e-3) }))
+    Some((v, Observation { quality: 1.0, id: mk.id as i64, camera, bearing, pnp_range: pnp_range.max(1e-3) }))
 }
 
 #[cfg(test)]

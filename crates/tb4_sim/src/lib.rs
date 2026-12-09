@@ -21,9 +21,44 @@ pub use metrics::Metrics;
 pub use sim::{SET_NAMES, Sim, SimConfig, SimState};
 pub use world::World;
 
+/// team7.yaml, the robot's config. The sim builds each node's params from its section with the node's own
+/// mapping (`SlamParams::from_params`, ...), so a yaml change reaches the sim as it reaches the robot
+pub const TEAM7_YAML: &str = include_str!("../../../host_ws/ros2_ws/src/team7_bringup/config/team7.yaml");
+
+/// one node's section of team7.yaml
+pub fn team7_section(node: &str) -> tb4_core::YamlSection {
+    tb4_core::YamlSection::new(TEAM7_YAML, node)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tb4_core::ParamGet;
+
+    #[test]
+    fn the_sim_config_is_team7_yaml() {
+        let c = SimConfig::team7(worlds::small());
+        let (ex, sl, nv, mm) = (team7_section("explorer"), team7_section("slam"), team7_section("navigator"), team7_section("marker_mapper"));
+        let nan = f64::NAN;
+        assert_eq!(c.slam.resolution, sl.f64("resolution", nan));
+        assert_eq!(c.slam.max_range, sl.f64("max_range", nan));
+        assert_eq!(c.slam.loop_robust_phi, sl.f64("loop_robust_phi", nan));
+        assert_eq!(c.explorer.abort_ban_radius, ex.f64("abort_ban_radius", nan));
+        assert_eq!(c.explorer.abort_ban_duration, ex.f64("abort_ban_duration", nan));
+        assert_eq!(c.explorer.view_detour, ex.f64("view_detour", nan));
+        assert_eq!(c.explorer.approach_budget, ex.f64("approach_budget", nan));
+        assert_eq!(c.explorer.explore.min_frontier_cells as i64, ex.i64("min_frontier_cells", -1));
+        assert_eq!(c.explorer_period, ex.f64("period", nan));
+        let cov = c.explorer.coverage.as_ref().expect("camera_coverage");
+        assert_eq!(cov.half_fov, ex.f64("camera_half_fov", nan));
+        // the 250 px sim preview reads markers camera_range far, as the robot's preview does
+        assert!((cov.range - ex.f64("camera_range", nan)).abs() < 1e-9, "{}", cov.range);
+        assert_eq!(c.nav.goal_timeout, nv.f64("goal_timeout", nan));
+        assert_eq!(c.nav.cs.robot_radius, nv.f64("robot_radius", nan));
+        assert_eq!(c.nav.mppi.vx_max, nv.f64("vx_max", nan));
+        assert_eq!(c.vision.max_turn_rate, mm.f64("max_turn_rate", nan));
+        assert_eq!(c.locate.max_range, mm.f64("max_range", nan));
+    }
 
     #[test]
     fn small_world_closed_loop_maps_and_moves_without_collision() {

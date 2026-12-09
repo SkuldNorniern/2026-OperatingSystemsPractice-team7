@@ -862,6 +862,11 @@ impl Sim {
             if let Some(z) = c.zone.filter(|_| self.robot.bumps > bumps_before) {
                 *self.m.bumps_by_zone.entry(z.frame_id().into()).or_default() += 1;
                 self.bump_points.push(c.point);
+                // as the navigator node on /hazard_detection: a mark where the zone touched, from the estimated pose
+                if let Some(angle) = tb4_planning::bump_zone_angle(z.frame_id()) {
+                    let est = self.estimate();
+                    self.nav.add_bump(est, angle, self.t);
+                }
             }
         }
         let after = self.robot.pose;

@@ -4,7 +4,7 @@
 
 use tb4_control::{Mppi, MppiParams, RobotState};
 use tb4_core::{DistanceField, Grid, Pose2};
-use tb4_planning::{CSpace, CSpaceParams, Planner, PlannerParams, remaining_free};
+use tb4_planning::{CSpace, CSpaceParams, Planner, PlannerParams, VirtualObstacles, VirtualParams, remaining_free};
 
 #[derive(Debug, Clone)]
 pub struct NavParams {
@@ -122,6 +122,10 @@ pub struct Navigator {
     pub p: NavParams,
     map: Option<Grid>,
     map_dirty: bool,
+    /// bumper marks (glass, low objects the lidar misses), as the node's `bumps`: stamped into the planning
+    /// map and the obstacle field until they expire
+    bumps: VirtualObstacles,
+    marks_seen: u64,
     cspace: Option<CSpace>,
     obstacles: Option<DistanceField>,
     last_obstacles: f64,
@@ -149,6 +153,8 @@ impl Navigator {
             p,
             map: None,
             map_dirty: false,
+            bumps: VirtualObstacles::new(VirtualParams::default()),
+            marks_seen: 0,
             cspace: None,
             obstacles: None,
             last_obstacles: now - 10.0,
@@ -172,6 +178,23 @@ impl Navigator {
             self.map = Some(g.clone());
             self.map_dirty = true;
         }
+    }
+
+    /// a bumper zone pressed (`angle`: tb4_planning::bump_zone_angle) at the estimated `pose`
+    pub fn add_bump(&mut self, pose: Pose2, angle: f64, now: f64) {
+        self.bumps.add_bump(pose, angle, now);
+    }
+
+    /// bumper marks in force (for drawing)
+    pub fn bump_marks(&self) -> Vec<(f64, f64)> {
+        self.bumps.points().iter().map(|p| (p.x, p.y)).collect()
+    }
+
+    /// map with the bumper marks stamped in, as the node plans on
+    fn marked(&self, m: &Grid) -> Grid {
+        let mut g = m.clone();
+        self.bumps.stamp(&mut g, 100);
+        g
     }
 
     /// /scan callback: scan endpoints already in the map frame
@@ -236,16 +259,22 @@ impl Navigator {
     /// 20 Hz timer; `robot` is the map -> base_link pose, (v, w) the odometry twist
     pub fn tick(&mut self, now: f64, robot: Option<Pose2>, v: f64, w: f64) -> NavOutput {
         let mut out = NavOutput::default();
+        // marks age out; a new or expired one rebuilds the planning map as a map change does
+        self.bumps.expire(now);
+        if self.bumps.revision() != self.marks_seen {
+            self.marks_seen = self.bumps.revision();
+            self.map_dirty = true;
+        }
         if self.map_dirty
             && let Some(m) = self.map.as_ref()
         {
-            self.cspace = Some(CSpace::new(m, &self.p.cs));
+            self.cspace = Some(CSpace::new(&self.marked(m), &self.p.cs));
             self.map_dirty = false;
         }
         if now - self.last_obstacles >= self.p.obstacle_period - EPS {
             self.last_obstacles = now;
             if let Some(m) = self.map.as_ref() {
-                let mut g = m.clone();
+                let mut g = self.marked(m);
                 for &(x, y) in &self.scan_points {
                     if let Some(c) = g.world_to_cell(x, y) {
                         g.set(c, 100);
@@ -282,7 +311,7 @@ impl Navigator {
             && self.p.plan_with_scan
             && let Some(m) = self.map.as_ref()
         {
-            let mut g = m.clone();
+            let mut g = self.marked(m);
             for &(x, y) in &self.scan_points {
                 if let Some(c) = g.world_to_cell(x, y) {
                     g.set(c, 100);

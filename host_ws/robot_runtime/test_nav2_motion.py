@@ -106,3 +106,16 @@ class MotionTests(unittest.TestCase):
         self.assertFalse(motion.turn(math.tau, 'scan', (2., 3., .25)))
         motion.pose_goal.assert_called_once_with((2., 3.), .25 + math.pi / 2)
         motion._request.assert_called_once_with(('spin', 'scan'), self.nav, motion.pose_goal.return_value, 65)
+
+    def test_rust_navigation_waypoint_does_not_require_a_final_turn(self):
+        motion = RustBaseMotion.__new__(RustBaseMotion)
+        waypoint, turn = SimpleNamespace(behavior_tree=''), SimpleNamespace(behavior_tree='')
+        motion.pose_goal = Mock(side_effect=[waypoint, turn])
+        motion._request = Mock(return_value=False)
+        motion.navigation = self.nav
+        pose = (2., 3., .25)
+        motion.navigate((3., 3.), pose)
+        motion.turn(.5, 'face_marker', pose)
+        self.assertEqual(waypoint.behavior_tree, 'xy_only')
+        self.assertEqual(turn.behavior_tree, '')
+        motion.pose_goal.assert_called_with(pose[:2], .75)

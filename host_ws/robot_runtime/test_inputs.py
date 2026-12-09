@@ -166,7 +166,19 @@ class InputTests(unittest.TestCase):
         for now in (10.0, 10.5, 11.0, 12.5, 13.0):
             adapter.update_marker_speed_limit(now)
         self.assertEqual([(m.percentage, m.speed_limit) for m in messages],
-                         [(True, 80.0), (True, 80.0), (True, 0.0)])
+                         [(True, 75.0), (True, 75.0), (True, 0.0)])
+
+    def test_marker_approach_keeps_a_lower_limit_until_the_turn(self):
+        adapter = self.adapter()
+        messages = []
+        adapter.SpeedLimit = NS
+        adapter.speed_limit_pub = NS(publish=messages.append)
+        adapter.mission = NS(state='VISIT_MARKER')
+        adapter.update_marker_speed_limit(10.0)
+        adapter.update_marker_speed_limit(15.0)
+        adapter.mission.state = 'FACE_MARKER'
+        adapter.update_marker_speed_limit(15.1)
+        self.assertEqual([message.speed_limit for message in messages], [60.0, 60.0, 0.0])
 
     def test_marker_array_matches_the_native_viewer_and_keeps_visited_color(self):
         class Marker(NS):

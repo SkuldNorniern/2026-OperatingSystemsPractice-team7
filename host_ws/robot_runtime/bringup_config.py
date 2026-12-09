@@ -23,12 +23,14 @@ def prepare_bringup(source, prefix, *, map_frame, map_topic, base_frame='base_li
     detector.update(image_transport='compressed' if compressed_camera else 'raw',
                     camera_info_topic=camera_info_topic)
     guard = params['velocity_guard']['ros__parameters']
-    guard.update(max_forward=.18, max_turn=.5)
+    max_forward = guard['max_forward']
+    max_turn = min(guard['max_turn'], .35)
+    guard['max_turn'] = max_turn
     if rust_backend:
         navigator = params['navigator']['ros__parameters']
         # A heading-only goal uses the current XY. Reject a blocked endpoint so
         # the planner cannot snap that goal to a different position.
-        navigator.update(vx_min=0., vx_max=.18, wz_max=.5, goal_tolerance=0.,
+        navigator.update(vx_min=0., vx_max=max_forward, wz_max=max_turn, goal_tolerance=0.,
                          goal_tolerance_yaw=RustBaseMotion.yaw_tolerance)
     config.write_text(yaml.safe_dump(params, sort_keys=False))
 
@@ -43,10 +45,14 @@ def prepare_bringup(source, prefix, *, map_frame, map_topic, base_frame='base_li
     nav_path = share / 'config/nav2.yaml'
     nav = yaml.safe_load(nav_path.read_text())
     controller = nav['controller_server']['ros__parameters']
+    controller['FollowPath'].update(desired_linear_vel=max_forward, rotate_to_heading_angular_vel=max_turn)
     controller['goal_checker_plugins'].append('position_only_checker')
     controller['position_only_checker'] = dict(controller['general_goal_checker'], yaw_goal_tolerance=math.pi)
+    behavior = nav['behavior_server']['ros__parameters']
+    behavior['max_rotational_vel'] = max_turn
+    behavior['min_rotational_vel'] = min(behavior['min_rotational_vel'], max_turn)
     smoother = nav['velocity_smoother']['ros__parameters']
-    smoother.update(max_velocity=[.18, 0., .5], min_velocity=[0., 0., -.5])
+    smoother.update(max_velocity=[max_forward, 0., max_turn], min_velocity=[0., 0., -max_turn])
     nav_path.write_text(yaml.safe_dump(nav, sort_keys=False))
     forward = share / 'config/navigate_forward.xml'
     tree = ET.parse(forward)

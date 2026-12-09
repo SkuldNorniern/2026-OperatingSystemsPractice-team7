@@ -12,6 +12,8 @@ class Nav2GoalError(RuntimeError):
 
 
 class Nav2Motion:
+    waypoint_tree = ''
+
     def __init__(self, node, map_frame, *, navigation_action='/navigate_to_pose', use_spin=True):
         from action_msgs.msg import GoalStatus
         from nav2_msgs.action import NavigateToPose, Spin
@@ -41,6 +43,7 @@ class Nav2Motion:
     def navigate(self, goal, pose):
         yaw = math.atan2(goal[1] - pose[1], goal[0] - pose[0])
         command = self.pose_goal(goal, yaw)
+        command.behavior_tree = self.waypoint_tree
         return self._request(('navigate', *goal), self.navigation, command, 180)
 
     def pose_goal(self, goal, yaw):
@@ -125,6 +128,8 @@ class Nav2Motion:
 
 
 class RustBaseMotion(Nav2Motion):
+    # Wall and marker waypoints need a position. Explicit turns set the heading.
+    waypoint_tree = 'xy_only'
     # Keep the tolerance here and in the Rust navigator's per-run config in sync.
     yaw_tolerance = .10
 

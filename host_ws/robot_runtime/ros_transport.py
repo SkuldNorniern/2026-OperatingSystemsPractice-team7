@@ -8,7 +8,8 @@ from interior_nav import EXPLORER_ACTION, InteriorNav
 from nav2_motion import Nav2GoalError, Nav2Motion, RustBaseMotion
 from visualization import MARKER_TOPIC
 
-MARKER_SLOW_PERCENT = 80.0
+MARKER_SLOW_PERCENT = 75.0
+MARKER_APPROACH_PERCENT = 60.0
 MARKER_SLOW_HOLD = 2.5
 NAV2_RUNNING_ODOM_TIMEOUT = 1.5
 
@@ -24,7 +25,7 @@ class ROSAdapter:
         self.pose_source_time = -math.inf
         self.speed_limit_pub = None
         self.slow_until = self.last_speed_limit = 0.0
-        self.marker_slow_active = False
+        self.marker_speed_limit = 0.0
         self.nav_destination = self.nav_step = None
         self.next_nav_check = self.next_nav_notice = 0.0
         self.nav_failures = 0
@@ -131,12 +132,16 @@ class ROSAdapter:
     def update_marker_speed_limit(self, now):
         if self.speed_limit_pub is None:
             return
-        active = not self.closed and now < self.slow_until
-        if active != self.marker_slow_active or (active and now - self.last_speed_limit >= 1.0):
-            limit = MARKER_SLOW_PERCENT if active else 0.0
+        limit = 0.0
+        if not self.closed:
+            if self.mission is not None and self.mission.state == 'VISIT_MARKER':
+                limit = MARKER_APPROACH_PERCENT
+            elif now < self.slow_until:
+                limit = MARKER_SLOW_PERCENT
+        if limit != self.marker_speed_limit or (limit and now - self.last_speed_limit >= 1.0):
             message = self.SpeedLimit(percentage=True, speed_limit=limit)
             self.speed_limit_pub.publish(message)
-            self.marker_slow_active, self.last_speed_limit = active, now
+            self.marker_speed_limit, self.last_speed_limit = limit, now
 
     def age(self,header):
         then=header.stamp.sec+header.stamp.nanosec*1e-9

@@ -57,7 +57,8 @@ fn main() {
         .skip(1)
         .filter_map(|l| {
             let v: Vec<f64> = l.split(',').map(|x| x.parse().ok()).collect::<Option<_>>()?;
-            Some(Observation { id: v[1] as i64, camera: (v[2], v[3], v[4]), bearing: (v[5], v[6], v[7]), pnp_range: v[8] })
+            // 10th column: detection quality (newer recordings); older ones: unknown
+            Some(Observation { quality: v.get(9).copied().unwrap_or(f64::NAN), id: v[1] as i64, camera: (v[2], v[3], v[4]), bearing: (v[5], v[6], v[7]), pnp_range: v[8] })
         })
         .collect();
     let lp = LocateParams::default();

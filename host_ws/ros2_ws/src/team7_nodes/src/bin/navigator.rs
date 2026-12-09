@@ -89,10 +89,14 @@ struct Cfg {
     path_switch_ratio: f64,
     /// areas the planner and MPPI never enter (glass walls); goals inside are aborted
     forbidden: ForbiddenZones,
+    /// cost factor for crossing the explorer's banned areas (CSpace::penalize); <= 1 = off
+    banned_cost_factor: f32,
 }
 
 struct State {
     map: Option<Grid>,
+    /// the explorer's banned areas (/team7/banned_grid), costed in the planning space
+    banned: Option<Grid>,
     map_dirty: bool,
     cspace: Option<Arc<CSpace>>,
     /// CSpace being built on a worker thread: (result, build time). The 20 Hz tick never waits for a
@@ -117,6 +121,10 @@ struct State {
     goal: Option<Goal>,
     path: Vec<(f64, f64)>,
     last_plan: Instant,
+    /// a new planning space is in (map, marks, banned areas): replan now instead of at the next replan_period
+    replan_now: bool,
+    /// error_msg for the next abort: why the plan failed (tb4_planning::failure_cause)
+    abort_msg: String,
     /// None while a plan runs on a worker thread (it owns the planner's buffers then)
     planner: Option<Planner>,
     plan_job: Option<PlanJob>,
@@ -169,6 +177,8 @@ struct Io {
     traj: r2r::Publisher<PathMsg>,
     local: r2r::Publisher<OccupancyGrid>,
     global: r2r::Publisher<OccupancyGrid>,
+    /// bumper marks in force, one POINTS marker: the explorer treats them as walls
+    marks: r2r::Publisher<r2r::visualization_msgs::msg::MarkerArray>,
     follow: ActionClient<Follow>,
 }
 
@@ -260,6 +270,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let p = Params(&node);
     // read before the node is borrowed mutably below (Params borrows it)
     let ir_on = p.bool("ir_enabled", false);
+    let bump_ttl = p.f64("bump_ttl", VirtualParams::default().ttl);
     let cliff_marks = p.bool("cliff_marks", false);
     let ir_threshold = p.i64("ir_threshold", 1000) as i32;
     let ir_range = p.f64("ir_range", 0.10);
@@ -286,6 +297,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         controller_id: p.string("controller_id", "FollowPath"),
         path_switch_ratio: p.f64("path_switch_ratio", 0.8),
         forbidden,
+        banned_cost_factor: p.f64("banned_cost_factor", 0.0) as f32,
     });
     let mp = MppiParams::from_params(&p);
     let action_name = p.string("action_name", "/team7/navigate_to_pose");
@@ -304,6 +316,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let state = Rc::new(RefCell::new(State {
         map: None,
+        banned: None,
         map_dirty: false,
         cspace: None,
         cspace_job: None,
@@ -311,7 +324,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         last_obstacles: Instant::now() - Duration::from_secs(10),
         last_global: Instant::now() - Duration::from_secs(10),
         scan_points: Vec::new(),
-        bumps: VirtualObstacles::new(VirtualParams::default()),
+        // bump_ttl 0 = marks last the whole run (glass does not move)
+        bumps: VirtualObstacles::new(VirtualParams { ttl: bump_ttl, ..VirtualParams::default() }),
         ir_marks: VirtualObstacles::new(VirtualParams { ttl: 2.0, ..VirtualParams::default() }),
         marks_seen: 0,
         cliff_on: cliff_marks,
@@ -321,6 +335,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         goal: None,
         path: Vec::new(),
         last_plan: Instant::now(),
+        replan_now: false,
+        abort_msg: String::new(),
         planner: Some(Planner::new()),
         plan_job: None,
         coast_until: None,
@@ -344,6 +360,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             && !s.map.as_ref().is_some_and(|o| o.meta == g.meta && o.data == g.data)
         {
             s.map = Some(g);
+            s.map_dirty = true;
+        }
+        futures::future::ready(())
+    }))?;
+
+    let st = state.clone();
+    let bans = node.subscribe::<OccupancyGrid>("/team7/banned_grid", QosProfile::default())?;
+    spawner.spawn_local(bans.for_each(move |m| {
+        let mut s = st.borrow_mut();
+        if let Some(g) = grid_from_msg(&m)
+            && !s.banned.as_ref().is_some_and(|o| o.meta == g.meta && o.data == g.data)
+        {
+            s.banned = Some(g);
             s.map_dirty = true;
         }
         futures::future::ready(())
@@ -526,6 +555,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         traj: node.create_publisher::<PathMsg>("/team7/mppi/trajectory", QosProfile::default())?,
         local: node.create_publisher::<OccupancyGrid>("/team7/mppi/local_cost", QosProfile::default())?,
         global: node.create_publisher::<OccupancyGrid>("/global_costmap/costmap", QosProfile::default().reliable().transient_local())?,
+        marks: node.create_publisher("/team7/bump_marks", QosProfile::default().reliable().transient_local())?,
         follow: node.create_action_client::<Follow>(&follow_action)?,
     });
 
@@ -582,6 +612,7 @@ fn tick(
         match rx.try_recv() {
             Ok((cs, took)) => {
                 s.cspace = Some(Arc::new(cs));
+                s.replan_now = true;
                 s.timing[1].add_dur(took);
                 s.cspace_job = None;
             }
@@ -600,9 +631,13 @@ fn tick(
         cfg.forbidden.stamp(&mut planner_grid, 100);
         let (tx, rx) = std::sync::mpsc::channel();
         let p = cfg.cs;
+        let (banned, factor) = (s.banned.clone(), cfg.banned_cost_factor);
         std::thread::spawn(move || {
             let t = Instant::now();
-            let cs = CSpace::new(&planner_grid, &p);
+            let mut cs = CSpace::new(&planner_grid, &p);
+            if let Some(b) = banned.as_ref() {
+                cs.penalize(b, factor);
+            }
             let _ = tx.send((cs, t.elapsed()));
         });
         s.cspace_job = Some(rx);
@@ -643,6 +678,12 @@ fn tick(
             if global_due {
                 global_sent = true;
                 let _ = io.global.publish(&global_cost_msg(&cfg.map_frame, m, &df, &now));
+                let mut mk = team7_nodes::viz::base(&cfg.map_frame, "bump_marks", 0, team7_nodes::viz::POINTS);
+                mk.scale.x = 0.04;
+                mk.scale.y = 0.04;
+                mk.color = team7_nodes::viz::color(1.0, 0.2, 0.6, 0.9);
+                mk.points = s.bumps.points().iter().map(|q| r2r::geometry_msgs::msg::Point { x: q.x, y: q.y, z: 0.05 }).collect();
+                let _ = io.marks.publish(&r2r::visualization_msgs::msg::MarkerArray { markers: vec![mk] });
             }
             s.obstacles = Some(df);
             // publish here, not in the MPPI branch: that branch needs a valid path
@@ -661,7 +702,7 @@ fn tick(
 
     let finish = |s: &mut State, ok: bool, why: &str| {
         if let Some(mut g) = s.goal.take() {
-            let r = NavigateToPose::Result::default();
+            let r = NavigateToPose::Result { error_msg: std::mem::take(&mut s.abort_msg), ..Default::default() };
             let _ = if g.cancel {
                 g.handle.cancel(r)
             } else if ok {
@@ -696,7 +737,8 @@ fn tick(
         return;
     }
     if started.elapsed() > cfg.goal_timeout {
-        finish(&mut s, false, "aborted: timeout");
+        s.abort_msg = "timeout".into();
+        finish(&mut s, false, "aborted: timeout (timeout)");
         stop(&mut s, io, cfg, &now);
         return;
     }
@@ -731,7 +773,9 @@ fn tick(
                             log_info!(log, "no path with the bump/IR marks: planned on the map without them");
                         }
                         if let Err(e) = use_plan(&mut s, state, io, cfg, spawner, &now, (robot.x, robot.y), gyaw, out.res, &out.cs) {
-                            finish(&mut s, false, &format!("aborted: {e}"));
+                            let cause = tb4_planning::failure_cause(&out.cs, (robot.x, robot.y), e, &cfg.pp);
+                            s.abort_msg = cause.to_owned();
+                            finish(&mut s, false, &format!("aborted: {e} ({cause})"));
                             stop(&mut s, io, cfg, &now);
                             return;
                         }
@@ -742,12 +786,13 @@ fn tick(
     }
 
     // start the next plan on a worker thread; the tick goes on with the path it has
-    let need_plan = s.path.is_empty() || s.last_plan.elapsed() >= cfg.replan_period;
+    let need_plan = s.path.is_empty() || s.replan_now || s.last_plan.elapsed() >= cfg.replan_period;
     if need_plan
         && s.plan_job.is_none()
         && let (Some(cs), Some(uuid)) = (s.cspace.clone(), s.goal.as_ref().map(|g| g.handle.uuid.as_u128()))
         && let Some(mut planner) = s.planner.take()
     {
+        s.replan_now = false;
         // no path with the bump / IR marks: they are short-lived contacts that can seal a tight spot the
         // robot is standing in. The worker retries once on the map and forbidden zones alone.
         let marked = !s.bumps.points().is_empty() || !s.ir_marks.points().is_empty();

@@ -33,11 +33,42 @@ pub struct Viewer {
     pub ui: UiState<Wid>,
     pub theme: Theme,
     map: Option<(GridMeta, Vec<i8>, Image)>,
+    /// camera fog and banned-area tints, rebuilt at most every OVERLAY_PERIOD s of sim time
+    overlays: Option<(f64, Option<Image>, Option<Image>)>,
+    pub show_fog: bool,
+    pub show_banned: bool,
 }
+
+/// s of sim time between overlay rebuilds (the fog walks the whole map)
+const OVERLAY_PERIOD: f64 = 0.5;
+/// as team7_viz: camera fog of war (not yet seen close enough to read a marker) and banned areas
+const FOG: [u8; 4] = [25, 28, 40, 220];
+const BANNED: [u8; 4] = [235, 45, 45, 200];
 
 impl Viewer {
     pub fn new(app: App) -> Self {
-        Self { app, ui: UiState::new(), theme: Theme::dark(), map: None }
+        Self { app, ui: UiState::new(), theme: Theme::dark(), map: None, overlays: None, show_fog: true, show_banned: true }
+    }
+
+    /// camera fog and banned areas over the SLAM map, as the explorer node publishes them for team7_viz
+    fn overlay_images(&mut self) -> (Option<Image>, Option<Image>) {
+        let sim = &self.app.sim;
+        let t = sim.time();
+        if self.overlays.as_ref().is_none_or(|(at, _, _)| t < *at || t - *at >= OVERLAY_PERIOD) {
+            let state = sim.state();
+            let (fog, ban) = match state.map {
+                Some(g) => {
+                    let ex = sim.explorer();
+                    let fog = ex.params().coverage.as_ref().and_then(|_| tb4_draw::tint_image(&g.meta, &ex.coverage().fog(g, 65), FOG, 0.6));
+                    let ban = tb4_draw::tint_image(&g.meta, &ex.banned_grid(g).data, BANNED, 0.6);
+                    (fog, ban)
+                }
+                None => (None, None),
+            };
+            self.overlays = Some((t, fog, ban));
+        }
+        let (_, f, b) = self.overlays.as_ref().unwrap();
+        (f.clone().filter(|_| self.show_fog), b.clone().filter(|_| self.show_banned))
     }
 
     /// the map image, rebuilt only when the SLAM map changed
@@ -61,7 +92,12 @@ impl Viewer {
             KeyCode::Key2 => a.opts.speed = 1,
             KeyCode::Key3 => a.opts.speed = 2,
             KeyCode::Key4 => a.opts.speed = 3,
-            KeyCode::R => a.reset(),
+            KeyCode::R => {
+                a.reset();
+                self.overlays = None;
+            }
+            KeyCode::F => self.show_fog = !self.show_fog,
+            KeyCode::B => self.show_banned = !self.show_banned,
             KeyCode::W => a.set_world((a.world_index() + 1) % worlds::NAMES.len()),
             KeyCode::LeftBracket | KeyCode::Minus => a.set_seed(a.opts.seed.saturating_sub(1).max(1)),
             KeyCode::RightBracket | KeyCode::Equals => a.set_seed(a.opts.seed + 1),
@@ -89,6 +125,14 @@ impl Viewer {
 
         if let (Some(g), Some(img)) = (state.map, image.as_ref()) {
             tb4_draw::draw_map(ctx, img, &scene::map_layer(g, state.map_origin, &vp))?;
+        }
+        let (fog, ban) = self.overlay_images();
+        let sim = &self.app.sim;
+        let state = sim.state();
+        if let Some(g) = state.map {
+            for img in [fog, ban].iter().flatten() {
+                tb4_draw::draw_map(ctx, img, &scene::map_layer(g, state.map_origin, &vp))?;
+            }
         }
 
         let trajectory = sim.navigator().trajectory();
@@ -127,6 +171,7 @@ impl Viewer {
             ("camera views", colors::VIEW),
             ("active goal", colors::GOAL),
             ("bumps", colors::BUMP),
+            ("camera fog (f) / banned areas (b)", BANNED),
             ("marker readable / <2 m / not seen", colors::MARKER_READABLE),
         ] {
             // the legend gives way to the key help in a short window
@@ -144,7 +189,7 @@ impl Viewer {
             &fill(colors::TEXT_DIM),
         )?;
         ctx.draw_text_with_font(
-            "w world  [ ] seed  s step  q quit",
+            "w world  [ ] seed  s step  f fog  b ban  q quit",
             Point::new(px + 14.0, h - 12.0),
             &font,
             &fill(colors::TEXT_DIM),

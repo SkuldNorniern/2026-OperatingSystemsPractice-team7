@@ -168,7 +168,7 @@ impl SimConfig {
                 // inline: sim time runs ~10x wall time, a background redraw would land seconds of sim time late
                 background_redraw: false,
                 // as team7.yaml: loop matches odometry cannot explain are aliasing
-                loop_max_unexplained: 0.2, loop_unexplained_per_m: 0.02, ..SlamParams::default() },
+                loop_max_unexplained: 0.2, loop_unexplained_per_m: 0.02, loop_robust_phi: 3.0, ..SlamParams::default() },
             nav: NavParams::team7(),
             chain: ChainParams::default(),
             explorer: team7_explorer_params(),
@@ -217,6 +217,7 @@ impl SimConfig {
                 "prior_weight_lin" => self.slam.prior_weight_lin = x,
                 "search_ang" => self.slam.search_ang = x,
                 "loop_max_unexplained" => self.slam.loop_max_unexplained = x,
+                "loop_robust_phi" => self.slam.loop_robust_phi = x,
                 "loop_unexplained_per_m" => self.slam.loop_unexplained_per_m = x,
                 _ => return Err(format!("--set {kv}: unknown slam parameter")),
             }

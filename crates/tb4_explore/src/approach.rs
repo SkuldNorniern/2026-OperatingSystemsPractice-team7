@@ -146,9 +146,12 @@ pub(crate) fn viewpoints(a: &Approach, g: &Grid, clearance: &DistanceField, p: &
         if a.tried[slot] {
             continue;
         }
-        let dir = a.facing + k * p.spread;
         let rings = [p.standoff, 0.8 * p.standoff, (1.25 * p.standoff).min(p.max_standoff)];
-        for r in rings.into_iter().filter(|r| *r <= p.max_standoff) {
+        // the slot's own direction first, then a little either side: near walls and clutter the exact spot is
+        // often blocked, and a slot with no spot was never tried (live 20261209_181052: marker 16 got one of its
+        // three views, the approach sat until its timeout)
+        let dirs = [0.0, 0.15, -0.15, 0.3, -0.3].map(|d| a.facing + k * p.spread + d);
+        'slot: for (dir, r) in dirs.iter().flat_map(|d| rings.iter().filter(|r| **r <= p.max_standoff).map(move |r| (*d, *r))) {
             let (x, y) = (a.pos.0 + r * dir.cos(), a.pos.1 + r * dir.sin());
             let Some(c) = g.world_to_cell(x, y) else { continue };
             if !(0..p.occupied_threshold).contains(&g.get(c)) || (clearance.get(c) as f64) < p.min_clearance {
@@ -161,7 +164,7 @@ pub(crate) fn viewpoints(a: &Approach, g: &Grid, clearance: &DistanceField, p: &
                 continue;
             }
             out.push(Viewpoint { x, y, yaw: dy.atan2(dx), slot });
-            break;
+            break 'slot;
         }
     }
     out

@@ -706,6 +706,15 @@ impl ExplorerPolicy {
         for i in open {
             let a = &mut self.approaches[i];
             let mut vps = approach::viewpoints(a, grid, &clearance, &ap);
+            // close by, where the map is known: a slot with no clear spot will not get one, count it done so the
+            // approach ends (or goes on to the next slot) instead of waiting for its timeout
+            if robot.distance_to(a.pos.0, a.pos.1) < 3.0 {
+                for slot in 0..a.tried.len() {
+                    if !vps.iter().any(|v| v.slot == slot) {
+                        a.tried[slot] = true;
+                    }
+                }
+            }
             // standing at one already: it counts as done
             for v in vps.iter().filter(|v| robot.distance_to(v.x, v.y) < 0.25 && (robot.yaw - v.yaw).sin().atan2((robot.yaw - v.yaw).cos()).abs() < 0.35) {
                 a.tried[v.slot] = true;

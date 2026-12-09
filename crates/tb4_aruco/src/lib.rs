@@ -4,6 +4,7 @@ mod dict;
 mod dict_tables;
 mod geom;
 mod image;
+mod quality;
 mod refine;
 pub mod synth;
 
@@ -11,6 +12,7 @@ pub use camera::{CameraModel, estimate_range, marker_bearing};
 pub use detect::{Detector, DetectorParams, stripe_flips};
 pub use dict::{Dictionary, Match};
 pub use image::GrayImage;
+pub use quality::{Quality, quality};
 
 // Corners: top-left, top-right, bottom-right, bottom-left of the printed marker, pixel centres at integers.
 #[derive(Clone, Copy, Debug, PartialEq)]

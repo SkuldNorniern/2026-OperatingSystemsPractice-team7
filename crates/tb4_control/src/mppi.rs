@@ -58,6 +58,8 @@ pub struct Mppi {
     goal_yaw: Option<f64>,
     path_idx: Option<usize>,
     xy_reached: bool,
+    /// control periods the robot has stood still within goal_backoff of the goal (goal_settle_time)
+    settled: u32,
     rotating: bool,
     /// turn rate of the last returned command; a direct turn's acceleration limit counts from it (see `direct_turn`)
     last_w: f64,
@@ -196,6 +198,7 @@ impl Mppi {
             goal_yaw: None,
             path_idx: None,
             xy_reached: false,
+            settled: 0,
             rotating: false,
             last_w: 0.0,
             step: 0,
@@ -227,6 +230,7 @@ impl Mppi {
         self.goal_yaw = goal_yaw;
         self.path_idx = None;
         self.xy_reached = false;
+        self.settled = 0;
         self.rotating = false;
     }
 
@@ -241,6 +245,7 @@ impl Mppi {
         self.traj.clear();
         self.path_idx = None;
         self.xy_reached = false;
+        self.settled = 0;
         self.rotating = false;
         self.last_w = 0.0;
         self.step = 0;
@@ -355,6 +360,15 @@ impl Mppi {
         let goal = *self.path.pts.last().unwrap();
         let dgoal = pose.distance_to(goal.0, goal.1);
         if dgoal < self.params.goal_tolerance_xy {
+            self.xy_reached = true;
+        }
+        // A goal with just enough clearance to keep (goal_clearance) can still sit in the obstacle cost band:
+        // MPPI then parks short of it with a zero command until the explorer gives up and bans the spot
+        // (sim studio_glass seed 1: 0.29 m short, 15 s, twice in the first minute). Standing still that close
+        // for goal_settle_time is as close as it gets: reached.
+        let still = state.v.abs() < 0.02 && state.w.abs() < 0.15;
+        self.settled = if still && dgoal < self.params.goal_backoff.max(self.params.goal_tolerance_xy) { self.settled + 1 } else { 0 };
+        if self.params.goal_settle_time > 0.0 && f64::from(self.settled) * self.params.dt >= self.params.goal_settle_time {
             self.xy_reached = true;
         }
         if self.xy_reached {

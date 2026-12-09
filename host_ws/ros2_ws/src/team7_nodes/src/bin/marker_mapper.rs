@@ -69,15 +69,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let (state, detections_topic, map_topic, tf_topic, tf_static_topic, slow, time_offset, max_turn_rate, origin_shift) = {
         let p = Params(&node);
-        let locate = LocateParams {
-            max_range: p.f64("max_range", 4.0),
-            occupied_threshold: p.i64("occupied_threshold", 65) as i8,
-            range_ratio_gate: p.f64("range_ratio_gate", 3.0),
-            allow_pnp_fallback: p.bool("allow_pnp_fallback", true),
-            max_abs_bearing_z: p.f64("max_abs_bearing_z", 0.8),
-            wall_fit_radius: p.f64("wall_fit_radius", 0.2),
-            min_range: p.f64("min_range", 0.3),
-        };
+        let locate = LocateParams::from_params(&p);
         let track = TrackParams {
             min_views: p.i64("min_views", 5) as usize,
             min_wall_views: p.i64("min_wall_views", 3) as usize,
@@ -120,6 +112,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             min_cluster_share: p.f64("min_cluster_share", 0.0),
             // views a barcode-like id needs before the share check may confirm it
             strict_min_views: p.i64("strict_min_views", 0) as usize,
+            // detection quality (aruco_detector): below this a detection is dropped; 0 = off
+            min_view_quality: p.f64("min_view_quality", 0.0),
+            // confidence (from view quality) needed to confirm; barcode-like ids judged on it. 0 = off
+            min_confidence: p.f64("min_confidence", 0.0),
         };
         let out_dir = team7_nodes::expand_home(&p.string("output_dir", "~/team7_run"));
         let state = State {
@@ -145,7 +141,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let path = out_dir.join("observations.csv");
                 std::fs::create_dir_all(&out_dir).ok()?;
                 let mut f = std::io::BufWriter::new(std::fs::File::create(path).ok()?);
-                writeln!(f, "stamp,id,cam_x,cam_y,cam_z,bear_x,bear_y,bear_z,pnp_range").ok()?;
+                writeln!(f, "stamp,id,cam_x,cam_y,cam_z,bear_x,bear_y,bear_z,pnp_range,quality").ok()?;
                 Some(f)
             }).flatten(),
             track_log: p.bool("tracker_log", true).then(|| {
@@ -262,7 +258,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 continue;
             }
             let b = cam.rotation * (t_cam / range);
-            let obs = Observation { id, camera: (origin.x, origin.y, origin.z), bearing: (b.x, b.y, b.z), pnp_range: range };
+            // aruco_detector puts 1 + detection quality in the otherwise unused orientation.x; 0 (other
+            // detectors, older recordings) = unknown
+            let qx = m.pose.orientation.x;
+            let quality = if (1.0..=2.0).contains(&qx) { qx - 1.0 } else { f64::NAN };
+            let obs = Observation { quality, id, camera: (origin.x, origin.y, origin.z), bearing: (b.x, b.y, b.z), pnp_range: range };
             let st = &mut *s;
             if b.x.hypot(b.y) > 1e-6 {
                 if st.views.len() == VIEW_RING {
@@ -272,8 +272,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 views_added = true;
             }
             if let Some(f) = st.obs_log.as_mut() {
-                let _ = writeln!(f, "{:.3},{id},{:.4},{:.4},{:.4},{:.6},{:.6},{:.6},{:.4}", t_img.0 as f64 * 1e-9,
-                    origin.x, origin.y, origin.z, b.x, b.y, b.z, range);
+                let _ = writeln!(f, "{:.3},{id},{:.4},{:.4},{:.4},{:.6},{:.6},{:.6},{:.4},{:.3}", t_img.0 as f64 * 1e-9,
+                    origin.x, origin.y, origin.z, b.x, b.y, b.z, range, obs.quality);
             }
             let est = st.tracker.observe(st.grid.as_ref(), &obs, &st.locate);
             if let Some(e) = est.as_ref() {

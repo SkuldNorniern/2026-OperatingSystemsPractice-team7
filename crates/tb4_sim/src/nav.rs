@@ -3,7 +3,7 @@
 //! smoothing and the route hysteresis, MPPI, goal timeout. Keep this in step with the node.
 
 use tb4_control::{Mppi, MppiParams, RobotState};
-use tb4_core::{DistanceField, Grid, Pose2};
+use tb4_core::{DistanceField, Grid, ParamGet, Pose2};
 use tb4_planning::{CSpace, CSpaceParams, Planner, PlannerParams, VirtualObstacles, VirtualParams, remaining_free};
 
 #[derive(Debug, Clone)]
@@ -24,39 +24,23 @@ pub struct NavParams {
 }
 
 impl NavParams {
-    /// team7.yaml navigator section on top of the node defaults
+    /// team7.yaml navigator section, read with the node's mapping (same keys and defaults)
     pub fn team7() -> Self {
+        let p = crate::team7_section("navigator");
         Self {
-            replan_period: 2.0,
-            obstacle_period: 0.2,
-            goal_timeout: 90.0,
-            cs: CSpaceParams {
-                robot_radius: 0.18,
-                safety_margin: 0.05,
-                occupied_threshold: 65,
-                unknown_is_obstacle: false,
-                cost_scaling_dist: 0.5,
-                cost_weight: 2.0,
-            },
-            pp: PlannerParams { allow_unknown: true, unknown_cost: 1.0, goal_tolerance: 0.3, start_tolerance: 0.4, ..PlannerParams::default() },
-            smooth_iterations: 2,
-            use_scan_obstacles: true,
-            scan_obstacle_range: 2.5,
-            path_switch_ratio: 0.8,
+            replan_period: p.f64("replan_period", 2.0),
+            obstacle_period: p.f64("obstacle_period", 0.2),
+            goal_timeout: p.f64("goal_timeout", 90.0),
+            cs: CSpaceParams::from_params(&p),
+            pp: PlannerParams::from_params(&p),
+            smooth_iterations: p.i64("smooth_iterations", 2) as usize,
+            use_scan_obstacles: p.bool("use_scan_obstacles", true),
+            scan_obstacle_range: p.f64("scan_obstacle_range", 2.5),
+            path_switch_ratio: p.f64("path_switch_ratio", 0.8),
             plan_with_scan: false,
-            mppi: MppiParams {
-                samples: 1000,
-                horizon: 40,
-                threads: 4,
-                vx_max: 0.26,
-                wz_max: 0.7,
-                goal_tolerance_xy: 0.15,
-                goal_tolerance_yaw: 0.3,
-                ..MppiParams::default()
-            },
+            mppi: MppiParams::from_params(&p),
         }
-    }
-}
+    }}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavStatus {

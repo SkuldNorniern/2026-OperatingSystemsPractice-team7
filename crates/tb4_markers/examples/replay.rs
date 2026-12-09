@@ -121,6 +121,7 @@ fn main() {
     if let Some(v) = env("ray_resid_m").and_then(|v| v.parse().ok()) { tp.ray_resid_m = v; }
     if let Some(v) = env("tri_position").and_then(|v| v.parse::<i32>().ok()) { tp.tri_position = v != 0; }
     if let Some(v) = env("strict_ids").map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect::<Vec<i64>>()) { tp.strict_ids = v; }
+    if std::env::var("SHOWTP").is_ok() { eprintln!("strict {:?} scale_all {} gap {}", tp.strict_ids, tp.require_scale_all, tp.max_triangulation_gap); }
     let mut tr = Tracker::new(tp);
     let mut first_confirm: BTreeMap<i64, usize> = BTreeMap::new();
     let mut per_id: BTreeMap<i64, usize> = BTreeMap::new();

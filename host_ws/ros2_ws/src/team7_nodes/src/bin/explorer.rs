@@ -264,12 +264,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let now = clock.get_now().map(|t| r2r::Clock::to_builtin_time(&t)).unwrap_or_default();
                     let fog = Grid::new(m.meta, s.policy.coverage().fog(m, 65));
                     let _ = fog_pub.publish(&team7_nodes::grid_msg(&fog, &mf, &now));
-                    let mut bg = banned_grid(m, &s.policy.banned());
-                    for (x, y) in s.policy.banned_cells() {
-                        if let Some(c) = bg.world_to_cell(x, y) {
-                            bg.set(c, 100);
-                        }
-                    }
+                    let bg = s.policy.banned_grid(m);
                     let _ = ban_pub.publish(&team7_nodes::grid_msg(&bg, &mf, &now));
                 }
             }
@@ -472,27 +467,6 @@ fn tick(io: &Io, state: &Rc<RefCell<State>>, tf: &TfBuffer) {
 }
 
 /// banned areas on the map grid: 100 inside a navigator abort zone, 60 inside a failed spot, else 0
-fn banned_grid(m: &Grid, areas: &[((f64, f64), f64, bool)]) -> Grid {
-    let mut g = Grid::new(m.meta, vec![0; m.data.len()]);
-    let res = m.meta.resolution;
-    for ((cx, cy), r, zone) in areas {
-        let v = if *zone { 100 } else { 60 };
-        let k = (r / res).ceil() as i64;
-        let Some(c) = m.world_to_cell(*cx, *cy) else { continue };
-        for dy in -k..=k {
-            for dx in -k..=k {
-                if (dx * dx + dy * dy) as f64 * res * res <= r * r
-                    && let Some(n) = g.cell_checked(c.x as i64 + dx, c.y as i64 + dy)
-                    && g.get(n) < v
-                {
-                    g.set(n, v);
-                }
-            }
-        }
-    }
-    g
-}
-
 fn frontier_markers(frame: &str, frontiers: &[Frontier], _views: &[View], unseen: &[(f64, f64)], chained: Option<(f64, f64)>) -> MarkerArray {
     // the lookahead goal (picked during the current goal, sent after it): a green sphere
     let mut next = viz::base(frame, "chained_goal", 0, viz::SPHERE);

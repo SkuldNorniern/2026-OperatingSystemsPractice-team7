@@ -31,6 +31,10 @@ struct State {
     /// accepted goal and its handle, for cancelling
     handle: Option<((f64, f64), ActionClientGoal<Nav>)>,
     result: Option<((f64, f64), NavStatus)>,
+    /// the navigator's error_msg with an abort (why the plan failed)
+    abort_cause: Option<String>,
+    /// wakes the decision loop at once (a goal result): the next goal goes out without waiting for the timer
+    wake: futures::channel::mpsc::UnboundedSender<()>,
     viz_seq: u64,
     /// tentative markers from marker_mapper (/team7/marker_approach)
     markers: Vec<MarkerHint>,
@@ -61,6 +65,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let camera_scale = CameraScale::from_params(&p);
     let info_topic = p.string("camera_info_topic", "/oakd/rgb/preview/camera_info");
     let period = Duration::from_secs_f64(p.f64("period", 1.0));
+    let coverage_period = Duration::from_secs_f64(p.f64("coverage_period", 0.2));
+    let overlay_period = Duration::from_secs_f64(p.f64("overlay_period", 1.0));
     let costmap_topic = p.string("costmap_topic", "/global_costmap/costmap");
     let nav_action = p.string("nav_action", "/navigate_to_pose");
     let tf_topic = p.string("tf_topic", "/tf");
@@ -71,12 +77,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tf = Rc::new(RefCell::new(TfBuffer::new(10.0, 0.2)));
     spawn_tf_listener(&mut node, &spawner, tf.clone(), &tf_topic, &tf_static_topic)?;
 
+    let (wake, mut wake_rx) = futures::channel::mpsc::unbounded::<()>();
     let state = Rc::new(RefCell::new(State {
+        wake,
         policy: ExplorerPolicy::new(params, 0.0),
         t0: Instant::now(),
         grid: None,
         map: None,
         grid_received: 0.0,
+        abort_cause: None,
         done: false,
         handle: None,
         result: None,
@@ -106,6 +115,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         futures::future::ready(())
     }))?;
 
+    // the navigator's bumper marks (glass, low obstacles): walls for frontiers and views
+    let marks_sub = node.subscribe::<MarkerArray>("/team7/bump_marks", QosProfile::default().reliable().transient_local())?;
+    let st = state.clone();
+    spawner.spawn_local(marks_sub.for_each(move |m| {
+        let pts = m.markers.iter().filter(|mk| mk.ns == "bump_marks").flat_map(|mk| mk.points.iter().map(|p| (p.x, p.y))).collect();
+        st.borrow_mut().policy.set_marks(pts);
+        futures::future::ready(())
+    }))?;
     let costmap = node.subscribe::<OccupancyGrid>(&costmap_topic, QosProfile::default().reliable().transient_local())?;
     let st = state.clone();
     spawner.spawn_local(costmap.for_each(move |m| {
@@ -166,16 +183,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     })?;
 
     // what the camera saw, 5 Hz; fog of war and banned areas as grids at 1 Hz
-    let mut cov_timer = node.create_wall_timer(Duration::from_millis(200))?;
+    // camera coverage follows the camera pose at this rate (was a fixed 5 Hz); fog and banned grids every overlay_period
+    let mut cov_timer = node.create_wall_timer(coverage_period)?;
     let fog_pub = node.create_publisher::<OccupancyGrid>("/team7/camera_fog", QosProfile::default())?;
     let ban_pub = node.create_publisher::<OccupancyGrid>("/team7/banned_grid", QosProfile::default())?;
     let mut clock = r2r::Clock::create(r2r::ClockType::RosTime)?;
     let (st, tfc, mf, bf) = (state.clone(), tf.clone(), map_frame.clone(), base_frame.clone());
     spawner.spawn_local(async move {
-        let mut n = 0u32;
+        let mut last_overlay = Instant::now();
         while cov_timer.tick().await.is_ok() {
-            n += 1;
-            if n % 5 == 0 {
+            if last_overlay.elapsed() >= overlay_period {
+                last_overlay = Instant::now();
                 let s = st.borrow();
                 if let Some(m) = s.map.as_ref() {
                     let now = clock.get_now().map(|t| r2r::Clock::to_builtin_time(&t)).unwrap_or_default();
@@ -216,9 +234,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         log_info!(&log, "Nav2 is up, exploring");
         let io = Io { log: &log, map_frame: &map_frame, base_frame: &base_frame, client: &client, spawner: &sp, pubs: &pubs };
         loop {
-            if timer.tick().await.is_err() {
-                return;
+            // the timer, or a goal result: whichever comes first
+            {
+                let t = timer.tick();
+                futures::pin_mut!(t);
+                match futures::future::select(t, wake_rx.next()).await {
+                    futures::future::Either::Left((Err(_), _)) | futures::future::Either::Right((None, _)) => return,
+                    _ => {}
+                }
             }
+            while wake_rx.try_recv().is_ok() {}
             let t = Instant::now();
             tick(&io, &state, &tf.borrow());
             let mut s = state.borrow_mut();
@@ -284,6 +309,8 @@ fn tick(io: &Io, state: &Rc<RefCell<State>>, tf: &TfBuffer) {
         .lookup(io.map_frame, io.base_frame, Stamp::LATEST)
         .map(|t| Pose2::from_isometry(&t))
         .map_err(|e| e.to_string());
+    let cause = s.abort_cause.take();
+    s.policy.set_abort_cause(cause);
     let input = TickInput {
         costmap: s.grid.as_ref(),
         costmap_stamp: s.grid_received,
@@ -351,16 +378,22 @@ fn tick(io: &Io, state: &Rc<RefCell<State>>, tf: &TfBuffer) {
                         s.handle = Some((goal, handle));
                     }
                 }
-                let status = match result.await {
-                    Ok((GoalStatus::Succeeded, _)) => NavStatus::Succeeded,
-                    Ok((GoalStatus::Canceled, _)) => NavStatus::Canceled,
-                    _ => NavStatus::Aborted,
+                let (status, cause) = match result.await {
+                    Ok((GoalStatus::Succeeded, _)) => (NavStatus::Succeeded, None),
+                    Ok((GoalStatus::Canceled, _)) => (NavStatus::Canceled, None),
+                    Ok((_, r)) => (NavStatus::Aborted, Some(r.error_msg).filter(|m| !m.is_empty())),
+                    Err(_) => (NavStatus::Aborted, None),
                 };
-                st.borrow_mut().result = Some((goal, status));
+                let mut s = st.borrow_mut();
+                s.result = Some((goal, status));
+                s.abort_cause = cause;
+                let _ = s.wake.unbounded_send(());
             }
             Err(e) => {
                 log_warn!(&log, "goal rejected: {e}");
-                st.borrow_mut().result = Some((goal, NavStatus::Aborted));
+                let mut s = st.borrow_mut();
+                s.result = Some((goal, NavStatus::Aborted));
+                let _ = s.wake.unbounded_send(());
             }
         }
     });

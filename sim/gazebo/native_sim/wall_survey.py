@@ -245,7 +245,7 @@ class WallSurvey:
                                                   and self.aligned_row(self.wall, wall, position)))]
             if not matching:
                 if self.home is not None:
-                    turn = self.next_corner(self.wall, walls, self.wall.station(position))
+                    turn = self.next_corner(self.wall, walls, position)
                     if turn is not None and math.dist(position, turn[1].target) <= self.lookahead:
                         return turn[1]
                 return None
@@ -272,7 +272,7 @@ class WallSurvey:
                 and -.25 <= home_along - along <= self.lookahead
                 and start - .1 <= home_along <= limit + .1):
             return WallStep(self.home, closing=True, direct=wall.inferred or along < 0 or home_along > wall.length)
-        corner = self.next_corner(wall, walls, along)
+        corner = self.next_corner(wall, walls, position)
         if corner is not None:
             target_along, turn = corner
             if target_along - along <= self.lookahead:
@@ -300,7 +300,8 @@ class WallSurvey:
                 start, end = min(start, lo), max(end, hi)
         return start, end
 
-    def next_corner(self, wall, walls, along):
+    def next_corner(self, wall, walls, position):
+        along = wall.station(position)
         turns = []
         for following in walls:
             corner = self.corner_between(wall, following, walls)
@@ -312,7 +313,11 @@ class WallSurvey:
             target = corner + self.standoff * bisector / (1 + wall.inward @ following.inward)
             station = wall.station(target)
             if station < along - .35:
-                continue
+                # A late view of the adjoining face can put the offset waypoint
+                # behind the robot even though the physical corner is still ahead.
+                if (wall.inferred or following.inferred or cross(wall.direction, following.direction) <= 0
+                        or along > wall.station(corner) or math.dist(position, target) > self.standoff):
+                    continue
             direct = wall.inferred or following.inferred or cross(wall.direction, following.direction) < 0
             turns.append((station, WallStep(tuple(map(float, target)), following, tuple(map(float, corner)), direct=direct)))
         return min(turns, key=lambda pair: pair[0], default=None)

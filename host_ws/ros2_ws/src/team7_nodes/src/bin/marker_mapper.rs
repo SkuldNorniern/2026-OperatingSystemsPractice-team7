@@ -10,7 +10,7 @@ use futures::executor::LocalPool;
 use futures::task::LocalSpawnExt;
 use r2r::QosProfile;
 use r2r::aruco_opencv_msgs::msg::ArucoDetection;
-use r2r::geometry_msgs::msg::Point;
+use r2r::geometry_msgs::msg::{Point, PoseArray};
 use r2r::nav2_msgs::msg::SpeedLimit;
 use r2r::nav_msgs::msg::OccupancyGrid;
 use r2r::visualization_msgs::msg::MarkerArray;
@@ -198,6 +198,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             g.meta.origin_y += origin_shift;
             g
         });
+        futures::future::ready(())
+    }))?;
+
+    // SLAM keyframe poses: views are anchored to the keyframe they were taken near and move with it after a
+    // loop closure, so views from before and after the closure stay one group
+    let kf_sub = node.subscribe::<PoseArray>("/team7/slam/keyframes", QosProfile::default().keep_last(1).reliable().transient_local())?;
+    let st = state.clone();
+    let log5 = log.clone();
+    spawner.spawn_local(kf_sub.for_each(move |m| {
+        let kfs: Vec<tb4_core::Pose2> = m
+            .poses
+            .iter()
+            .map(|p| {
+                let q = &p.orientation;
+                let yaw = (2.0 * (q.w * q.z + q.x * q.y)).atan2(1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+                tb4_core::Pose2 { x: p.position.x + origin_shift, y: p.position.y + origin_shift, yaw }
+            })
+            .collect();
+        let moved = st.borrow_mut().tracker.set_keyframes(&kfs);
+        if moved > 0 {
+            log_info!(&log5, "loop closure moved {moved} marker views with their keyframes ({} keyframes)", kfs.len());
+        }
         futures::future::ready(())
     }))?;
 

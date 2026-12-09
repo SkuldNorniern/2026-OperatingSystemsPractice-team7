@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use futures::StreamExt;
 use futures::executor::LocalPool;
 use futures::task::LocalSpawnExt;
-use r2r::geometry_msgs::msg::{Point, TransformStamped};
+use r2r::geometry_msgs::msg::{Point, PoseArray, TransformStamped};
 use r2r::nav_msgs::msg::OccupancyGrid;
 use r2r::sensor_msgs::msg::LaserScan;
 use r2r::tf2_msgs::msg::TFMessage;
@@ -158,6 +158,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let map_pub = node.create_publisher::<OccupancyGrid>("/map", QosProfile::default().keep_last(1).reliable().transient_local())?;
     let graph_pub = node.create_publisher::<MarkerArray>("/team7/slam/graph", QosProfile::default())?;
+    // keyframe poses, index = keyframe id (append-only): marker_mapper moves each marker view with the
+    // keyframe it was taken near when a loop closure re-optimizes the graph
+    let kf_pub = node.create_publisher::<PoseArray>("/team7/slam/keyframes", QosProfile::default().keep_last(1).reliable().transient_local())?;
     let tf_pub = node.create_publisher::<TFMessage>("/tf", QosProfile::default().keep_last(100))?;
     let clock = node.get_ros_clock();
     let mut timer = node.create_wall_timer(tf_period)?;
@@ -211,6 +214,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     shared.lock().unwrap().map_dirty = false;
                     s.grid = Some(team7_nodes::grid_msg(&sl.published_map(), &map_frame, &now));
                     let _ = graph_pub.publish(&graph_markers(&sl, &map_frame));
+                    let mut kfs = PoseArray::default();
+                    kfs.header.frame_id = map_frame.clone();
+                    kfs.header.stamp = now.clone();
+                    kfs.poses = sl.keyframes().iter().map(|k| pose_msg(k.x, k.y, k.yaw)).collect();
+                    let _ = kf_pub.publish(&kfs);
                 }
                 s.last_map = Instant::now();
                 if let Some(g) = s.grid.as_mut() {

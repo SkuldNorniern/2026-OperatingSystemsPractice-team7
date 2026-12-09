@@ -406,6 +406,22 @@ impl ExplorerPolicy {
         (&self.frontiers, &self.views, self.viz_seq)
     }
 
+    /// the explorer's orange dots: unseen free floor (camera fog over free map cells) on a `spacing` m lattice.
+    /// Display only: view goals go to unseen walls (Coverage::views)
+    pub fn unseen_floor_dots(&self, m: &Grid, spacing: f64, occupied_threshold: i8) -> Vec<(f64, f64)> {
+        let step = ((spacing / m.meta.resolution).round() as usize).max(1);
+        let mut pts = Vec::new();
+        for y in (0..m.meta.height).step_by(step) {
+            for x in (0..m.meta.width).step_by(step) {
+                let c = tb4_core::Cell { x, y };
+                if m.get(c) < occupied_threshold && self.coverage().fog_at(m, c, occupied_threshold) == 100 {
+                    pts.push(m.cell_to_world(c));
+                }
+            }
+        }
+        pts
+    }
+
     /// the goal picked during the current goal (lookahead), sent as soon as the current one finishes
     pub fn next_goal(&self) -> Option<(f64, f64)> {
         self.pending_next.map(|(g, _)| g)

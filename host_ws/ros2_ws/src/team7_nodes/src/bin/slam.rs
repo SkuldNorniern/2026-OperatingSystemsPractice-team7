@@ -52,6 +52,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let odom_frame = p.string("odom_frame", "odom");
     let base_frame = p.string("base_frame", "base_link");
     let map_period = Duration::from_secs_f64(p.f64("map_publish_period", 1.0));
+    // shortest time between two changed maps; 0 = every change on the next transform tick
+    let map_min_period = Duration::from_secs_f64(p.f64("map_min_period", 0.0));
     // off: stamp map->odom slightly ahead of the clock (current live behaviour)
     // on: stamp it with the latest scan time, so it lines up with the odometry
     let scan_stamp_tf = p.f64("map_odom_scan_stamp", 0.0) > 0.5;
@@ -199,8 +201,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             t.transform.rotation = pm.orientation;
             let _ = tf_pub.publish(&TFMessage { transforms: vec![t] });
 
-            if s.last_map.elapsed() >= map_period {
-                let dirty = shared.lock().unwrap().map_dirty;
+            // a changed map goes out on the next tick (was: at most once per map_period, so the planner and
+            // the explorer saw a new keyframe up to 1 s late); an unchanged one is repeated every map_period
+            let dirty = shared.lock().unwrap().map_dirty;
+            if ((dirty || s.grid.is_none()) && s.last_map.elapsed() >= map_min_period) || s.last_map.elapsed() >= map_period {
                 if dirty || s.grid.is_none() {
                     // never wait for the worker: when it is mid-update, try again next tick
                     let Ok(mut sl) = slam.try_lock() else { continue };

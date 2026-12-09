@@ -285,6 +285,9 @@ pub struct ActiveGoal {
 
 pub struct ExplorerPolicy {
     p: ExplorerParams,
+    /// bumper marks from the navigator (glass, low obstacles the lidar misses): walls in every grid the
+    /// explorer reads, so frontiers and views behind them are not chased again
+    marks: Vec<(f64, f64)>,
     coverage: Coverage,
     /// targets of view goals reached: a view of the same patch is not sent again
     visited_views: Vec<(f64, f64)>,
@@ -300,6 +303,8 @@ pub struct ExplorerPolicy {
     blacklist: Vec<((f64, f64), f64)>,
     /// areas around goals the navigator aborted, with the time the ban ends
     zones: Vec<((f64, f64), f64, f64)>,
+    /// why the navigator aborted the last goal (set_abort_cause)
+    abort_cause: Option<String>,
     /// cut-off regions behind aborted goals: cells (costmap index space at `region_res`) and ban end
     regions: Vec<(std::collections::HashSet<(i64, i64)>, f64)>,
     region_res: f64,
@@ -332,6 +337,7 @@ pub struct ExplorerPolicy {
 impl ExplorerPolicy {
     pub fn new(p: ExplorerParams, now: f64) -> Self {
         Self {
+            marks: Vec::new(),
             coverage: Coverage::new(),
             visited_views: Vec::new(),
             patrolled: Vec::new(),
@@ -342,6 +348,7 @@ impl ExplorerPolicy {
             blacklist: Vec::new(),
             strikes: Vec::new(),
             zones: Vec::new(),
+            abort_cause: None,
             regions: Vec::new(),
             region_res: 0.0,
             recent: Vec::new(),
@@ -420,6 +427,12 @@ impl ExplorerPolicy {
             }
         }
         pts
+    }
+
+    /// why the navigator aborted the goal that just finished (NavigateToPose result error_msg,
+    /// tb4_planning::failure_cause); read by the next tick
+    pub fn set_abort_cause(&mut self, cause: Option<String>) {
+        self.abort_cause = cause;
     }
 
     /// the goal picked during the current goal (lookahead), sent as soon as the current one finishes
@@ -518,6 +531,9 @@ impl ExplorerPolicy {
     /// mark wall cells the camera sees from `pose` (x, y, yaw) while turning at `turn_rate` rad/s (motion
     /// blur, `CoverageParams::exposure`); the node calls this at 5 Hz
     pub fn update_coverage(&mut self, map: &Grid, pose: (f64, f64, f64), turn_rate: f64) {
+        // the camera does not see through what the bumper found (and the marks count as wall to look at)
+        let marked = (!self.marks.is_empty()).then(|| self.with_marks(map));
+        let map = marked.as_ref().unwrap_or(map);
         if let Some(cp) = self.p.coverage.as_ref() {
             if Coverage::blur_depth(turn_rate, cp) > 0.0 {
                 self.still_frame = true;
@@ -542,7 +558,33 @@ impl ExplorerPolicy {
 
     pub fn tick(&mut self, now: f64, input: TickInput) -> Vec<Action> {
         let mut out = Vec::new();
-        self.tick_inner(now, input, &mut out);
+        if self.marks.is_empty() {
+            self.tick_inner(now, input, &mut out);
+        } else {
+            let cm = input.costmap.map(|g| self.with_marks(g));
+            let m = input.map.map(|g| self.with_marks(g));
+            self.tick_inner(now, TickInput { costmap: cm.as_ref(), map: m.as_ref(), ..input }, &mut out);
+        }
+        out
+    }
+
+    /// the navigator's bumper marks (map frame), all of them in force now
+    pub fn set_marks(&mut self, marks: Vec<(f64, f64)>) {
+        self.marks = marks;
+    }
+
+    pub fn marks(&self) -> &[(f64, f64)] {
+        &self.marks
+    }
+
+    /// `g` with the bumper marks as occupied cells
+    fn with_marks(&self, g: &Grid) -> Grid {
+        let mut out = g.clone();
+        for &(x, y) in &self.marks {
+            if let Some(c) = out.world_to_cell(x, y) {
+                out.set(c, 100);
+            }
+        }
         out
     }
 
@@ -719,6 +761,13 @@ impl ExplorerPolicy {
             if let Some((key, slot)) = finished.and_then(|a| a.approach) {
                 self.approach_result(key, slot, status, cancel_ok, now, out);
             }
+            // the navigator found the robot sealed in its planning space: every goal fails from there, no goal is
+            // to blame (live 192924: 38 of 43 bans came in bursts, a goal every 1.5-2 s while the robot stood still)
+            let cause = if status == NavStatus::Aborted { self.abort_cause.take() } else { None };
+            let robot_side = cause.as_deref() == Some("robot_enclosed");
+            // the goal took longer than the navigator's goal_timeout: slow, not proven unreachable (replays: every
+            // goal the bag robot does not drive to). Only the spot is blacklisted, no abort zone
+            let timed_out = cause.as_deref() == Some("timeout");
             let p = &self.p;
             // field runs lost about 5 s at every goal: chain straight on after a success,
             // wait only after a failure so the map / blacklist can change first
@@ -759,6 +808,21 @@ impl ExplorerPolicy {
                             goal.0, goal.1
                         ))),
                     }
+                }
+                NavStatus::Aborted if timed_out => {
+                    self.stats.aborted += 1;
+                    self.ban(goal, now);
+                    out.push(Action::Info(format!(
+                        "navigator timed out on ({:.2}, {:.2}): the spot is blacklisted, no abort zone",
+                        goal.0, goal.1
+                    )));
+                }
+                NavStatus::Aborted if robot_side => {
+                    self.stats.aborted += 1;
+                    out.push(Action::Info(format!(
+                        "navigator aborted ({:.2}, {:.2}): the robot is sealed in its planning space, not the goal's fault; no ban",
+                        goal.0, goal.1
+                    )));
                 }
                 NavStatus::Aborted => {
                     self.stats.aborted += 1;

@@ -12,7 +12,8 @@ use r2r::{ActionClient, ActionClientGoal, GoalStatus, QosProfile, log_info, log_
 use team7_nodes::{Params, grid_from_msg, pose_msg, spawn_tf_listener, viz};
 use tb4_core::{Grid, Pose2, Stamp, TfBuffer};
 use tb4_explore::{
-    Action, ApproachParams, CoverageParams, ExploreParams, ExplorerParams, ExplorerPolicy, Frontier, MarkerHint, NavStatus, TickInput,
+    CameraScale,
+    Action, ExplorerParams, ExplorerPolicy, Frontier, MarkerHint, NavStatus, TickInput,
     View,
 };
 
@@ -52,92 +53,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let log = node.logger().to_owned();
 
     let p = Params(&node);
-    let params = ExplorerParams {
-        goal_timeout: p.f64("goal_timeout", 60.0),
-        progress_timeout: p.f64("progress_timeout", 15.0),
-        closing_timeout: p.f64("closing_timeout", 30.0),
-        closing_epsilon: p.f64("closing_epsilon", 0.25),
-        progress_epsilon: p.f64("progress_epsilon", 0.1),
-        retry_delay: p.f64("retry_delay", 5.0),
-        blacklist_duration: p.f64("blacklist_duration", 45.0),
-        blacklist_max_duration: p.f64("blacklist_max_duration", 300.0),
-        abort_ban_radius: p.f64("abort_ban_radius", 2.0),
-        abort_ban_duration: p.f64("abort_ban_duration", 120.0),
-        abort_ban_max_radius: p.f64("abort_ban_max_radius", 6.0),
-        abort_single_duration: p.f64("abort_single_duration", 60.0),
-        view_min_distance: p.f64("view_min_distance", 0.5),
-        view_min_cells: p.i64("view_min_cells", 12) as usize,
-        ban_region_cost: p.i64("ban_region_cost", 0) as i8,
-        ban_region_max_cells: p.i64("ban_region_max_cells", 40_000) as usize,
-        turn_weight: p.f64("turn_weight", 0.5),
-        costmap_timeout: 5.0,
-        explore: ExploreParams {
-            free_threshold: p.i64("free_threshold", 50) as i8,
-            min_frontier_cells: p.i64("min_frontier_cells", 8) as usize,
-            size_weight: p.f64("size_weight", 1.0),
-            distance_weight: p.f64("distance_weight", 1.0),
-            blacklist_radius: p.f64("blacklist_radius", 0.5),
-            min_goal_distance: p.f64("min_goal_distance", 0.3),
-            goal_standoff: p.f64("goal_standoff", 0.25),
-            traversable_threshold: p.i64("traversable_threshold", 99) as i8,
-            frontier_segment_length: p.f64("frontier_segment_length", 1.2),
-            min_unknown_area: p.f64("min_unknown_area", 1.0),
-            revisit_radius: p.f64("revisit_radius", 0.0),
-            revisit_penalty: p.f64("revisit_penalty", 0.0),
-            gain_weight: p.f64("gain_weight", 0.0),
-            gain_radius: p.f64("gain_radius", 2.0),
-            goal_max_unknown: p.f64("goal_max_unknown", 0.15),
-            min_free_fraction: p.f64("min_free_fraction", 0.5),
-            // m from obstacles a frontier goal and its way must keep (the planner's robot_radius); 0 = off
-            clearance: p.f64("frontier_clearance", 0.0),
-        },
-        // after frontiers: go look at walls the camera has not seen, markers can be on any of them
-        coverage: p.bool("camera_coverage", true).then(|| CoverageParams {
-            half_fov: p.f64("camera_half_fov", 0.52),
-            range: p.f64("camera_range", 2.5),
-            standoff: p.f64("view_standoff", 1.6),
-            view_min_standoff: p.f64("view_min_standoff", 0.6),
-            max_cluster_cells: p.i64("view_max_cells", 32) as usize,
-            max_incidence: p.f64("camera_max_incidence", 1.3),
-            // near-wall rule: a marker must fit in the image (image half fov from camera_info); 0 = off
-            marker_half_width: p.f64("camera_marker_half_width", 0.0),
-            min_view_depth: p.f64("camera_min_depth", 0.0),
-            exposure: p.f64("camera_exposure", 0.0),
-            max_turn_rate: p.f64("camera_max_turn_rate", 0.0),
-            ..CoverageParams::default()
-        }),
-        view_detour: p.f64("view_detour", 0.0),
-        look_around_turns: p.i64("look_around_turns", 3).max(0) as u32,
-        preempt_distance: p.f64("preempt_distance", 0.5),
-        switch_cooldown: p.f64("switch_cooldown", 20.0),
-        // rad: a mid-drive switch only takes a goal this close to the heading; PI = off
-        switch_max_turn: p.f64("switch_max_turn", std::f64::consts::PI),
-        // approach on sight: views of unconfirmed markers from close by and from three angles
-        approach_budget: p.f64("approach_budget", 0.0),
-        idle_fallback: p.bool("idle_fallback", false),
-        patrol: p.bool("patrol", false),
-        patrol_cooldown: p.f64("patrol_cooldown", 60.0),
-        lookahead: p.bool("lookahead", false),
-        approach: p.bool("approach_markers", true).then(|| {
-            let d = ApproachParams::default();
-            ApproachParams {
-                standoff: p.f64("approach_standoff", d.standoff),
-                max_standoff: p.f64("approach_max_standoff", d.max_standoff),
-                spread: p.f64("approach_spread", d.spread),
-                timeout: p.f64("approach_timeout", d.timeout),
-                max_failures: p.i64("approach_max_failures", d.max_failures as i64).max(1) as u32,
-                blacklist_duration: p.f64("approach_blacklist_duration", d.blacklist_duration),
-                ..d
-            }
-        }),
-    };
+    let params = ExplorerParams::from_params(&p);
     let approach_topic = p.string("approach_topic", "/team7/marker_approach");
     let map_frame = Rc::new(p.string("map_frame", "map"));
     let base_frame = Rc::new(p.string("base_frame", "base_link"));
     let map_topic = p.string("coverage_map_topic", "/map");
-    // the camera reads markers `camera_range` far at `camera_range_width` px; a bigger preview reads further
-    let (base_range, base_width) = (p.f64("camera_range", 2.5), p.f64("camera_range_width", 250.0));
-    let standoff_ratio = p.f64("view_standoff_ratio", 0.0);
+    let camera_scale = CameraScale::from_params(&p);
     let info_topic = p.string("camera_info_topic", "/oakd/rgb/preview/camera_info");
     let period = Duration::from_secs_f64(p.f64("period", 1.0));
     let costmap_topic = p.string("costmap_topic", "/global_costmap/costmap");
@@ -231,11 +152,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         while let Some(i) = infos.next().await {
             if i.width > 0 && i.width != last {
                 last = i.width;
-                let r = base_range * f64::from(i.width) / base_width;
-                st.borrow_mut().policy.set_camera_range(r, standoff_ratio);
-                // image half fov from the focal length: the near-wall readability limit (coverage)
-                let half = if i.k[0] > 0.0 { (f64::from(i.width) / 2.0 / i.k[0]).atan() } else { 0.0 };
-                st.borrow_mut().policy.set_image_half_fov(half);
+                let (r, half) = st.borrow_mut().policy.set_camera(&camera_scale, f64::from(i.width), i.k[0]);
                 let so = st.borrow().policy.params().coverage.as_ref().map_or(0.0, |c| c.standoff);
                 log_info!(
                     &lg,

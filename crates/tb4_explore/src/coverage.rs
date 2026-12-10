@@ -511,6 +511,18 @@ impl Coverage {
     /// LOOK_WALL and unswept floor 1 per 0.2 m, so a wall in reach is not drowned by open floor (markers are on walls).
     /// The best window outside the current view, with its score
     pub fn look_turn(&self, g: &Grid, pose: (f64, f64, f64), p: &CoverageParams) -> Option<(f64, usize)> {
+        self.look_turn_toward(g, pose, None, p)
+    }
+
+    /// `look_turn`, only among headings that add at most `max_extra` rad of turning to a turn the robot makes to
+    /// heading `toward` anyway (turn there, then on to `toward`, against turning straight to `toward`)
+    pub fn look_turn_toward(
+        &self,
+        g: &Grid,
+        pose: (f64, f64, f64),
+        toward: Option<(f64, f64)>,
+        p: &CoverageParams,
+    ) -> Option<(f64, usize)> {
         if self.res <= 0.0 || p.half_fov <= 0.0 {
             return None;
         }
@@ -547,8 +559,15 @@ impl Coverage {
             }
         }
         let w = ((2.0 * p.half_fov / bin).round() as usize).clamp(1, BINS);
+        let wrap = |a: f64| a.sin().atan2(a.cos());
+        let extra = |yaw: f64| {
+            toward.map_or(0.0, |(to, _)| wrap(yaw - pose.2).abs() + wrap(to - yaw).abs() - wrap(to - pose.2).abs())
+        };
         let (mut best, mut best_at) = (0usize, 0usize);
         for start in 0..BINS {
+            if toward.is_some_and(|(_, max)| extra((start as f64 + w as f64 / 2.0) * bin) > max) {
+                continue;
+            }
             let sum: usize = (0..w).map(|k| score[(start + k) % BINS]).sum();
             if sum > best {
                 (best, best_at) = (sum, start);
@@ -852,6 +871,26 @@ mod tests {
             c.update(&g, (pose.0, pose.1, k as f64 * std::f64::consts::TAU / 24.0), &p);
         }
         assert!(c.look_turn(&g, pose, &p).is_none_or(|(_, s)| s < first / 10), "{:?}", c.look_turn(&g, pose, &p));
+    }
+
+    #[test]
+    fn a_glance_on_the_way_only_turns_where_the_robot_turns_anyway() {
+        use std::f64::consts::{FRAC_PI_2, PI};
+        let g = room();
+        let p = CoverageParams { range: 1.2, ..CoverageParams::default() };
+        let mut c = Coverage::new();
+        // bottom right corner, looking west: the unseen corner is east to south
+        let pose = (5.3, 0.6, PI);
+        c.update(&g, pose, &p);
+        let wrap = |a: f64| a.sin().atan2(a.cos());
+        // heading on west: the corner is a turn round, no glance
+        assert!(c.look_turn_toward(&g, pose, Some((PI, 0.5)), &p).is_none());
+        // heading on south: a turn the robot makes anyway passes the corner, so the glance is taken on the way
+        let (yaw, _) = c.look_turn_toward(&g, pose, Some((-FRAC_PI_2, 0.5)), &p).expect("a glance");
+        let extra = wrap(yaw - pose.2).abs() + wrap(-FRAC_PI_2 - yaw).abs() - wrap(-FRAC_PI_2 - pose.2).abs();
+        assert!(extra <= 0.5 + 1e-9, "yaw {yaw:.2} adds {extra:.2} rad");
+        // no limit: the plain look turn
+        assert_eq!(c.look_turn_toward(&g, pose, None, &p), c.look_turn(&g, pose, &p));
     }
 
     #[test]

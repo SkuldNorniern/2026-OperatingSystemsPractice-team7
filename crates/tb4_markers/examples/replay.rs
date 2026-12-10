@@ -114,6 +114,9 @@ fn main() {
     if let Some(v) = env("pnp_only_max_consistency").and_then(|v| v.parse().ok()) { tp.pnp_only_max_consistency = v; }
     if let Some(v) = env("ray_agree_m").and_then(|v| v.parse().ok()) { tp.ray_agree_m = v; }
     if let Some(v) = env("pnp_agree_m").and_then(|v| v.parse().ok()) { tp.pnp_agree_m = v; }
+    if let Some(v) = env("follow_ratio").and_then(|v| v.parse().ok()) { tp.follow_ratio = v; }
+    if let Some(v) = env("min_view_quality").and_then(|v| v.parse().ok()) { tp.min_view_quality = v; }
+    if let Some(v) = env("min_confidence").and_then(|v| v.parse().ok()) { tp.min_confidence = v; }
     if let Some(v) = env("glass_max_resid").and_then(|v| v.parse().ok()) { tp.glass_max_resid = v; }
     if let Some(v) = env("cluster_radius").and_then(|v| v.parse().ok()) { tp.cluster_radius = v; }
     if let Some(v) = env("min_cluster_share").and_then(|v| v.parse().ok()) { tp.min_cluster_share = v; }
@@ -160,6 +163,9 @@ fn main() {
             t.id, t.x, t.y, t.views, per_id[&t.id], tr.scale(t.id).map(|s| (s * 1000.0).round() / 1000.0), f.sigma, f.consistency, t.confirmed, first_confirm.get(&t.id));
         if !t.confirmed {
             println!("         still failing: {}", tr.pending(t.id).join(", "));
+        }
+        if let Some(r) = tb4_markers::follow_ratio(est) {
+            println!("         follow ratio {r:.2} (views' spread along the bearing / the cameras')");
         }
         if std::env::var("VIEWS").is_ok() {
             for e in est {

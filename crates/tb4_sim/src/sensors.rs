@@ -116,7 +116,7 @@ impl Default for CameraParams {
             vfov: 63.8f64.to_radians(),
             offset_x: 0.1,
             height: 0.25,
-            max_incidence: 75f64.to_radians(),
+            max_incidence: 60f64.to_radians(),
             min_side_px: 12.0,
             detect_min_side_px: 8.0,
             exposure: 0.01,

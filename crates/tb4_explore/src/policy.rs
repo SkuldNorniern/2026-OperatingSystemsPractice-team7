@@ -19,6 +19,10 @@ const APPROACH_DWELL: f64 = 4.0;
 const RETIRE_RADIUS: f64 = 0.45;
 /// s a turn in place may take (a full turn at the 0.26 rad/s floor is 24 s; look turns are at most half that)
 const TURN_TIMEOUT: f64 = 15.0;
+/// s a sent goal may wait for the navigator's accept reply; then it is dropped and a goal sent again. The goal timers
+/// only run once a goal is accepted, so a lost reply (live 20261210_214110: "accept failed: RCL_RET_TIMEOUT" on the
+/// first goal) left the robot standing for the whole run
+const ACCEPT_TIMEOUT: f64 = 5.0;
 /// s without a robot pose that counts as a gap rather than a slow tick
 const POSE_GAP: f64 = 1.0;
 /// m and count: at most LOOK_TURNS look turns within LOOK_SPOT of a spot (a view sees ~0.6 m of a 1.6 m wall piece
@@ -1116,6 +1120,15 @@ impl ExplorerPolicy {
             cost(a).total_cmp(&cost(b))
         });
 
+        if let Some(g) = self.active.as_ref().filter(|a| !a.accepted && !a.cancelling && now - a.started > ACCEPT_TIMEOUT).map(|a| a.goal) {
+            out.push(Action::Warn(format!(
+                "goal ({:.2}, {:.2}) not accepted in {ACCEPT_TIMEOUT:.0} s (navigator reply lost?): sending a goal again",
+                g.0, g.1
+            )));
+            self.active = None;
+            self.pending_next = None;
+            self.next_goal_after = now + p.retry_delay;
+        }
         let mut abandon = None;
         if let Some(a) = self.active.as_mut() {
             // Moving around a wall can increase distance to the goal. Measure real
@@ -1769,7 +1782,12 @@ mod tests {
         let radius = e.params().abort_ban_radius;
         for k in 3..200 {
             // a look-around turn in place is fine; a frontier or view goal must be outside the zone
-            if let Some(next) = sent(&e.tick(k as f64, input(&g, r, None, k as f64)))
+            // the navigator accepts what it is sent (an unaccepted goal is dropped after ACCEPT_TIMEOUT)
+            let next = sent(&e.tick(k as f64, input(&g, r, None, k as f64)));
+            if let Some(n) = next {
+                e.goal_accepted((n.x, n.y));
+            }
+            if let Some(next) = next
                 && next.kind != GoalKind::Turn
             {
                 assert!((next.x - goal.x).hypot(next.y - goal.y) > radius, "{next:?} too close to {goal:?}");
@@ -2123,6 +2141,29 @@ mod tests {
         // nothing else left: the passed frontier is still gone to, not lost
         let east = corridor(1.0, 6.5, false, true);
         assert!(run(&east, true).is_some_and(|n| n.x > 5.0), "on, alone: still visited");
+    }
+
+    #[test]
+    fn a_goal_the_navigator_never_accepts_is_sent_again() {
+        let g = corridor(1.0, 5.0, false, true);
+        let robot = Pose2::new(3.6, 1.5, 0.0);
+        let mut e = ExplorerPolicy::new(ExplorerParams { look_around_turns: 0, ..params() }, 0.0);
+        let first = sent(&e.tick(0.0, input(&g, robot, None, 0.0))).expect("first goal");
+        // no accept reply: nothing new while waiting, then a warning and the goal again
+        let mut again = None;
+        let mut warned = false;
+        for k in 1..=80 {
+            let t = k as f64 * 0.25;
+            let acts = e.tick(t, input(&g, robot, None, t));
+            warned |= acts.iter().any(|a| matches!(a, Action::Warn(w) if w.contains("not accepted")));
+            if let Some(r) = sent(&acts) {
+                again = Some((t, r));
+                break;
+            }
+        }
+        let (t, r) = again.expect("sent again");
+        assert!(warned && t > ACCEPT_TIMEOUT && t <= ACCEPT_TIMEOUT + params().retry_delay + 0.5, "at {t}");
+        assert!((r.x - first.x).abs() < 0.5 && (r.y - first.y).abs() < 0.5, "{r:?} vs {first:?}");
     }
 
     #[test]

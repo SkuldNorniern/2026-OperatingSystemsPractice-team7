@@ -324,6 +324,11 @@ pub struct TrackParams {
     /// 0 = off. Real markers of the 12-03 room stand on things the lidar does not see: pnp range right
     /// (true/pnp 1.06), map rays land on the wall behind and bearings alone crossed at the camera (200023)
     pub pnp_agree_m: f64,
+    /// a marker whose view points move with the camera never confirms: along the mean bearing the points' spread is
+    /// at least this share of the cameras' (and the cameras moved FOLLOW_MIN_TRAVEL m). A fixed marker stays put as
+    /// the camera comes closer (ratio near 0); floor lane lines decoded as 1023 stay a fixed distance ahead of it
+    /// (live 20261209_185031: 1023 "at" x 2.9-5.8 m along a corridor, confirmed). 0 = off
+    pub follow_ratio: f64,
     /// for a confirmed marker: fuse only the views whose bearing passes within this distance (m) of the
     /// fused position (a real marker's rays all point at it; a view off the marker is left out). 0 = off.
     pub ray_agree_m: f64,
@@ -369,6 +374,7 @@ impl Default for TrackParams {
             pnp_only_max_consistency: 14.0,
             glass_max_resid: 0.0,
             pnp_agree_m: 0.0,
+            follow_ratio: 0.0,
             ray_agree_m: 0.0,
             ray_resid_m: 0.0,
             tri_position: false,
@@ -755,6 +761,7 @@ impl Tracker {
         // once confirmed, keep it unless views clearly fall apart (mission already counted it)
         let loose = if self.sticky.contains(&id) { 2.0 } else { 1.0 };
         let p = &self.params;
+        let follows = p.follow_ratio > 0.0 && follow_ratio(v).is_some_and(|r| r >= p.follow_ratio);
         let wall = v.iter().filter(|e| e.source == Source::Raycast).count();
         let raw = if p.ray_resid_m > 0.0 { triangulate_robust(v, p.ray_resid_m) } else { triangulate(v) };
         let tri = raw.filter(|t| (t.x - f.x).hypot(t.y - f.y) <= loose * p.max_triangulation_gap);
@@ -768,7 +775,7 @@ impl Tracker {
                 && v.len() >= p.min_views
                 && median(v.iter().map(|e| perp_dist(e, (t.x, t.y))).collect()) <= p.glass_max_resid
         });
-        if let Some(t) = glass {
+        if let Some(t) = glass.filter(|_| !follows) {
             return Some(Target { id, x: t.x, y: t.y, views: v.len(), spread: p.glass_max_resid, confirmed: true, confidence: self.confidence(id) });
         }
         // lidar-backed: enough wall views, and every id that needs it has a consistent learned size
@@ -789,13 +796,14 @@ impl Tracker {
         } else {
             f
         };
-        let by_rules = v.len() >= self.min_views(id)
+        let by_rules = !follows
+            && v.len() >= self.min_views(id)
             && (wall_ok || cam_ok)
             && (p.min_triangulation_spread <= 0.0 || tri.is_some_and(|t| t.spread >= p.min_triangulation_spread))
             && f.sigma <= loose * p.max_spread
             && f.consistency <= loose * if wall_ok { p.max_consistency } else { p.pnp_only_max_consistency };
         // camera-only by size: placed where the pnp points meet, the map rays of such a marker hit what is behind it
-        let by_size = if by_rules { None } else { self.pnp_spot(id) };
+        let by_size = if by_rules || follows { None } else { self.pnp_spot(id) };
         let (x, y) = by_size.unwrap_or((shown.x, shown.y));
         Some(Target {
             id,
@@ -806,7 +814,9 @@ impl Tracker {
             // barcode-like ids (strict) confirm only under the cluster share check: a wall-learned size alone
             // let decoy 1023 through, but a real 1023 exists too (run 202144). Latched like every confirmation
             // (a real 1023 among false decodes elsewhere ends near the share limit)
-            confirmed: self.sticky.contains(&id) || self.identity_ok(id) && (by_rules || by_size.is_some()),
+            // a latched confirmation still falls to `follows`: it could not be judged before the camera had moved
+            // (live 20261209_185031: the floor-lane 1023 confirmed at observation 44, the ratio was 1.02 by the end)
+            confirmed: !follows && (self.sticky.contains(&id) || self.identity_ok(id) && (by_rules || by_size.is_some())),
             confidence: self.confidence(id),
         })
     }
@@ -1246,6 +1256,7 @@ impl TrackParams {
             pnp_only_max_consistency: f("pnp_only_max_consistency", 14.0),
             glass_max_resid: f("glass_max_resid", 0.0),
             pnp_agree_m: f("pnp_agree_m", 0.0),
+            follow_ratio: f("follow_ratio", 0.0),
             ray_agree_m: f("ray_agree_m", 0.0),
             ray_resid_m: f("ray_resid_m", 0.0),
             tri_position: b("tri_position", false),
@@ -1258,9 +1269,61 @@ impl TrackParams {
     }
 }
 
+
+/// m the cameras must have moved along the bearing before follow_ratio judges
+pub const FOLLOW_MIN_TRAVEL: f64 = 0.6;
+
+/// along the views' mean bearing: spread (std) of the view points over that of the cameras they were seen from, when
+/// the cameras moved at least FOLLOW_MIN_TRAVEL that way. Near 0: a fixed place; near 1: it moved with the camera
+pub fn follow_ratio(v: &[Estimate]) -> Option<f64> {
+    let views: Vec<&Estimate> = v.iter().filter(|e| e.range > 0.0).collect();
+    if views.len() < 3 {
+        return None;
+    }
+    let (sx, sy) = views.iter().fold((0.0, 0.0), |a, e| (a.0 + e.dir.0, a.1 + e.dir.1));
+    let n = sx.hypot(sy);
+    if n < 1e-9 {
+        return None;
+    }
+    let u = (sx / n, sy / n);
+    let along = |x: f64, y: f64| x * u.0 + y * u.1;
+    let std = |xs: &[f64]| {
+        let m = xs.iter().sum::<f64>() / xs.len() as f64;
+        (xs.iter().map(|x| (x - m).powi(2)).sum::<f64>() / xs.len() as f64).sqrt()
+    };
+    let pts: Vec<f64> = views.iter().map(|e| along(e.x, e.y)).collect();
+    let cams: Vec<f64> = views.iter().map(|e| along(e.x - e.range * e.dir.0, e.y - e.range * e.dir.1)).collect();
+    let travel = std(&cams);
+    (travel >= FOLLOW_MIN_TRAVEL / 2.0).then(|| std(&pts) / travel)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// views from cameras driving along -x at y 0, each placing the point `range(cam_x)` ahead
+    fn driving_views(range: impl Fn(f64) -> f64) -> Vec<Estimate> {
+        (0..12)
+            .map(|k| {
+                let cx = 6.0 - 0.25 * k as f64;
+                let r = range(cx);
+                Estimate { x: cx - r, y: 0.01 * k as f64, source: Source::PnpRange, dir: (-1.0, 0.0), range: r, ..Estimate::point(0.0, 0.0, Source::PnpRange) }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_point_that_keeps_ahead_of_the_camera_follows_it_and_a_fixed_one_does_not() {
+        // a marker at x = 1: the range shrinks as the camera comes closer
+        let fixed = driving_views(|cx| cx - 1.0 + 0.05 * (cx * 7.0).sin());
+        assert!(follow_ratio(&fixed).unwrap() < 0.2, "{:?}", follow_ratio(&fixed));
+        // a floor lane dash read 0.7 m ahead wherever the camera is
+        let lane = driving_views(|cx| 0.7 + 0.05 * (cx * 7.0).sin());
+        assert!(follow_ratio(&lane).unwrap() > 0.8, "{:?}", follow_ratio(&lane));
+        // the camera hardly moved: no verdict
+        let still: Vec<Estimate> = driving_views(|_| 0.7).into_iter().take(2).collect();
+        assert!(follow_ratio(&still).is_none());
+    }
     use tb4_core::grid::{Grid, GridMeta};
 
     fn wall_map() -> Grid {

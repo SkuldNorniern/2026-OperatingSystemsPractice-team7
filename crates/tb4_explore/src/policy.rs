@@ -90,10 +90,17 @@ pub struct ExplorerParams {
     /// ago is skipped: the lidar has looked at it from close by and it stayed open, so it is glass or a dark
     /// surface, not a way on (live 20261209_181052: sent 23.5 m back for a 1.2 m frontier it had driven past). 0 = off
     pub trail_skip_size: f64,
+    /// a frontier of any size the robot passed that way (TRAIL_RADIUS, TRAIL_AGE) and that stayed open waits until
+    /// nothing else is left, camera views included: going back cannot close it either (live 20261210_205355: sent
+    /// 22.6 m and 26 m back across the map to frontiers it had driven by, before any camera view)
+    pub trail_defer: bool,
     /// before driving to the next goal, turn on the spot toward what the camera has not seen yet when a turn alone shows
     /// at least this score (Coverage::look_turn: an unseen wall hit 6 a ray, unswept floor 1 per 0.2 m); at most LOOK_TURNS per spot (LOOK_SPOT
     /// m). 0 = off. Live 20261209: walls and floor in reach of a simple turn were driven away from unseen
     pub look_turn_min: usize,
+    /// while mapping, a look turn may add at most this much turning (rad) to the turn toward the next frontier goal:
+    /// a glance at a corner on the way, not a stop to look round (live 20261210_162834: 63 s of look turns). Large = any
+    pub look_turn_max_extra: f64,
     /// in-place turns (120 deg each) when nothing is left to explore, so SLAM gets new keyframes
     pub look_around_turns: u32,
     /// a frontier goal this close whose frontier has started to disappear is replaced by the next
@@ -180,7 +187,9 @@ impl Default for ExplorerParams {
             view_detour: 0.0,
             view_detour_min_cells: 0,
             trail_skip_size: 0.0,
+            trail_defer: false,
             look_turn_min: 0,
+            look_turn_max_extra: std::f64::consts::TAU,
             look_around_turns: 3,
             preempt_distance: 0.5,
             switch_cooldown: 20.0,
@@ -1002,10 +1011,16 @@ impl ExplorerPolicy {
         if self.trail.last().is_none_or(|t| dist((t.0, t.1), (robot.x, robot.y)) >= TRAIL_STEP) {
             self.trail.push((robot.x, robot.y, now));
         }
-        if p.trail_skip_size > 0.0 {
+        let mut deferred: Vec<Frontier> = Vec::new();
+        if p.trail_skip_size > 0.0 || p.trail_defer {
             let trail = &self.trail;
             let passed = |g: (f64, f64)| trail.iter().any(|t| now - t.2 >= TRAIL_AGE && dist((t.0, t.1), g) <= TRAIL_RADIUS);
             frontiers.retain(|f| f.size_m >= p.trail_skip_size || !passed(f.goal));
+            if p.trail_defer {
+                let (d, keep): (Vec<Frontier>, Vec<Frontier>) = frontiers.drain(..).partition(|f| passed(f.goal));
+                deferred = d;
+                frontiers = keep;
+            }
         }
         // revisit penalty: frontiers near a goal already reached score lower, so new places come first
         if p.explore.revisit_radius > 0.0 && p.explore.revisit_penalty > 0.0 && !self.reached.is_empty() {
@@ -1021,6 +1036,7 @@ impl ExplorerPolicy {
         let blacklist: Vec<_> = self.blacklist.iter().chain(&self.recent).map(|(goal, _)| *goal).collect();
         let in_zone = |pt: (f64, f64)| self.zones.iter().any(|(z, r, _)| dist(*z, pt) <= *r) || self.in_region(pt);
         let pickable: Vec<Frontier> = frontiers.iter().filter(|f| !in_zone(f.goal)).cloned().collect();
+        let deferred: Vec<Frontier> = deferred.into_iter().filter(|f| !in_zone(f.goal)).collect();
         // ban audit: how many frontiers the ban zones are removing right now, logged when the number changes,
         // so a replay shows whether a ban removes good frontiers (false positive) or only bad ones
         let blocked_now = frontiers.iter().filter(|f| in_zone(f.goal)).count();
@@ -1272,7 +1288,10 @@ impl ExplorerPolicy {
             // detours and look-round turns are for the mapping phase, while frontiers remain: after it, checked before
             // the tour, they crawled the walls ~1 m per stop with one or two turns between (lab sim, 600 px camera:
             // 160-415 s along the south wall), and the tour hardly chose
-            let mapping = pick().is_some();
+            let next = pick();
+            let mapping = next.is_some();
+            // the heading the robot turns to anyway for the next frontier goal
+            let toward = next.map(|f| ((f.goal.1 - robot.y).atan2(f.goal.0 - robot.x), p.look_turn_max_extra));
             let detour = views
                 .iter()
                 .find(|v| mapping && !v.floor && v.distance <= p.view_detour && v.cells >= p.view_detour_min_cells);
@@ -1280,7 +1299,7 @@ impl ExplorerPolicy {
             let look = (mapping && p.look_turn_min > 0 && turns_here < LOOK_TURNS)
                 .then(|| p.coverage.as_ref().zip(input.map))
                 .flatten()
-                .and_then(|(cp, m)| self.coverage.look_turn(m, (robot.x, robot.y, robot.yaw), cp))
+                .and_then(|(cp, m)| self.coverage.look_turn_toward(m, (robot.x, robot.y, robot.yaw), toward, cp))
                 .filter(|(_, score)| *score >= p.look_turn_min);
             if let Some((yaw, score)) = look {
                 self.look_spots.push((robot.x, robot.y));
@@ -1322,6 +1341,15 @@ impl ExplorerPolicy {
                     views.len().min(TOUR_MAX)
                 )));
                 ((v.x, v.y), v.yaw, Some(v.target), GoalKind::View)
+            } else if let Some(f) =
+                select_goal_with_heading(&deferred, &blacklist, &p.explore, (robot.x, robot.y), robot.yaw, p.turn_weight)
+            {
+                let yaw = (f.centroid.1 - f.goal.1).atan2(f.centroid.0 - f.goal.0);
+                out.push(Action::Info(format!(
+                    "new goal ({:.2}, {:.2}) yaw={yaw:.2}, frontier {:.1} m passed before and left for last, free-space path {:.1} m",
+                    f.goal.0, f.goal.1, f.size_m, f.distance
+                )));
+                (f.goal, yaw, None, GoalKind::Frontier)
             } else if self.spins_left > 0 {
                 // Standing still, SLAM adds no keyframes and the map never grows, so the explorer would wait
                 // forever (field run 20261118_184838 sat 75 s at the start). Turn in place to see more.
@@ -2062,6 +2090,31 @@ mod tests {
     }
 
     #[test]
+    fn a_frontier_the_robot_passed_waits_until_nothing_else_is_left() {
+        // the robot waits 12 s at the east end of a corridor open at both ends: the east frontier stays open
+        let run = |g: &Grid, trail_defer: bool| {
+            let p = ExplorerParams { trail_skip_size: 0.5, trail_defer, look_around_turns: 0, ..params() };
+            let mut e = ExplorerPolicy::new(p, 0.0);
+            let robot = Pose2::new(5.8, 1.5, 0.0);
+            let goal = sent(&e.tick(0.0, input(g, robot, None, 0.0))).expect("first goal");
+            assert!(goal.x > 5.0, "{goal:?}");
+            e.goal_accepted((goal.x, goal.y));
+            let done = Some(((goal.x, goal.y), NavStatus::Succeeded));
+            let mut next = sent(&e.tick(12.0, input(g, robot, done, 12.0)));
+            for k in 13..16 {
+                next = next.or(sent(&e.tick(k as f64, input(g, robot, None, k as f64))));
+            }
+            next
+        };
+        let both = corridor(0.5, 6.5, true, true);
+        assert!(run(&both, false).is_some_and(|n| n.x > 5.0), "off: the passed east end again");
+        assert!(run(&both, true).is_some_and(|n| n.x < 2.0), "on: the west end first");
+        // nothing else left: the passed frontier is still gone to, not lost
+        let east = corridor(1.0, 6.5, false, true);
+        assert!(run(&east, true).is_some_and(|n| n.x > 5.0), "on, alone: still visited");
+    }
+
+    #[test]
     fn a_silent_robot_pauses_the_goal_instead_of_failing_it() {
         let g = corridor(1.0, 5.0, false, true);
         let robot = Pose2::new(3.6, 1.5, 0.0);
@@ -2394,7 +2447,9 @@ impl ExplorerParams {
             view_detour: p.f64("view_detour", 0.0),
             view_detour_min_cells: p.i64("view_detour_min_cells", 0) as usize,
             trail_skip_size: p.f64("trail_skip_size", 0.0),
+            trail_defer: p.bool("trail_defer", false),
             look_turn_min: p.i64("look_turn_min", 0) as usize,
+            look_turn_max_extra: p.f64("look_turn_max_extra", std::f64::consts::TAU),
             look_around_turns: p.i64("look_around_turns", 3).max(0) as u32,
             preempt_distance: p.f64("preempt_distance", 0.5),
             switch_cooldown: p.f64("switch_cooldown", 20.0),

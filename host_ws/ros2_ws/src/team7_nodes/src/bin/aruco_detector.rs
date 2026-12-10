@@ -21,6 +21,8 @@ struct State {
     dict: Dictionary,
     markers: Vec<Marker>,
     frames: u64,
+    // older frames dropped because a newer one had arrived by the time the node got to them
+    skipped: u64,
     total_ms: f64,
     warned: bool,
     rgb: Option<(usize, usize, Vec<u8>)>,
@@ -75,6 +77,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         dict,
         markers: Vec::new(),
         frames: 0,
+        skipped: 0,
         total_ms: 0.0,
         warned: false,
     }));
@@ -105,7 +108,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         s.total_ms += t0.elapsed().as_secs_f64() * 1e3;
         s.frames += 1;
         if s.frames % 300 == 0 {
-            log_info!(&log, "{} frames, mean detect {:.2} ms", s.frames, s.total_ms / s.frames as f64);
+            log_info!(&log, "{} frames ({} older ones skipped), mean detect {:.2} ms", s.frames, s.skipped, s.total_ms / s.frames as f64);
         }
 
         let mut out = ArucoDetection { header: header.clone(), ..Default::default() };
@@ -134,13 +137,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
+    // newest frame only: frames that queued up while one was being handled (a Wi-Fi burst, a slow debug publish)
+    // are dropped, so each detection runs on the newest frame that has arrived. In the 12/09 run the node added
+    // 25 ms per frame (median) and 1.3 s at worst, on top of images already 0.85 s old on arrival.
     let st = state.clone();
     if compressed {
         let images = node.subscribe::<CompressedImage>(&format!("{image_topic}/compressed"), QosProfile::sensor_data())?;
         let mut bad = false;
-        spawner.spawn_local(images.for_each(move |m| {
+        spawner.spawn_local(images.ready_chunks(16).for_each(move |mut batch| {
+            let Some(m) = batch.pop() else { return futures::future::ready(()) };
             let mut guard = st.borrow_mut();
             let s = &mut *guard;
+            s.skipped += batch.len() as u64;
             match decode_jpeg_gray(&m.data) {
                 Some((w, h, gray)) if s.img.set_mono8(w, h, w, &gray) => {
                     s.rgb = decode_jpeg_rgb(&m.data);
@@ -157,9 +165,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         let images = node.subscribe::<Image>(&image_topic, QosProfile::sensor_data())?;
         let mut bad = false;
-        spawner.spawn_local(images.for_each(move |m| {
+        spawner.spawn_local(images.ready_chunks(16).for_each(move |mut batch| {
+            let Some(m) = batch.pop() else { return futures::future::ready(()) };
             let mut guard = st.borrow_mut();
             let s = &mut *guard;
+            s.skipped += batch.len() as u64;
             let (w, h, step) = (m.width as usize, m.height as usize, m.step as usize);
             // colour kept for the debug view, so the box is green on this transport too
             let ok = match m.encoding.as_str() {

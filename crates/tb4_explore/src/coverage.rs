@@ -101,7 +101,7 @@ impl Default for CoverageParams {
             min_clearance: 0.35,
             floor_square: 0.0,
             floor_min_cells: 300,
-            max_incidence: 1.3,
+            max_incidence: 1.05,
             image_half_fov: 0.0,
             marker_half_width: 0.05,
             min_view_depth: 0.0,
@@ -237,6 +237,20 @@ impl Coverage {
         for i in 0..=n {
             let a = pose.2 - p.half_fov + 2.0 * p.half_fov * i as f64 / n as f64;
             let hit = g.raycast(cx, cy, a.cos(), a.sin(), p.range, p.occupied_threshold);
+            // a ray that meets a wall beyond max_incidence of its normal counts nothing, its floor neither: where a
+            // wall runs along one side of the camera, the cone loses that side by the wall's own angle (from the map)
+            #[cfg(test)]
+            let plain = p.plain_range;
+            #[cfg(not(test))]
+            let plain = false;
+            let grazing = !plain
+                && hit.as_ref().is_some_and(|h| {
+                    wall_direction(g, (h.x + a.cos() * 1e-3, h.y + a.sin() * 1e-3), p.occupied_threshold)
+                        .is_some_and(|(wx, wy)| (a.cos() * wy - a.sin() * wx).abs() < p.max_incidence.cos())
+                });
+            if grazing {
+                continue;
+            }
             // the floor this ray crossed, to the wall or as far as a marker could be read
             let reach = hit.as_ref().map_or(p.range, |h| h.range.min(p.range));
             let step = 0.5 * g.meta.resolution;
@@ -457,9 +471,14 @@ impl Coverage {
                     }
                     d += LOOK_FLOOR_STEP;
                 }
+                // only a wall the camera could read from here: the seen rule's angle and range, or the turn
+                // faced a wall it would see edge-on
                 if let Some(h) = hit
                     && let Some(c) = g.world_to_cell(h.x + dx * 0.5 * res, h.y + dy * 0.5 * res)
                     && !self.is_seen(g, c)
+                    && wall_direction(g, (h.x + dx * 1e-3, h.y + dy * 1e-3), p.occupied_threshold)
+                        .map(|(wx, wy)| (dx * wy - dy * wx).abs())
+                        .is_some_and(|cos_inc| cos_inc >= p.max_incidence.cos() && h.range <= p.range * cos_inc)
                 {
                     *s += LOOK_WALL;
                 }
@@ -774,6 +793,21 @@ mod tests {
     }
 
     #[test]
+    fn a_wall_along_one_side_narrows_the_cone_on_that_side() {
+        let g = room();
+        let p = CoverageParams { range: 2.0, ..CoverageParams::default() };
+        let mut c = Coverage::new();
+        // driving east 0.3 m from the south wall: the rays to the right meet that wall almost sideways
+        let pose = (1.0, 0.3, 0.0);
+        c.update(&g, pose, &p);
+        let fog = |x: f64, y: f64| c.fog_at(&g, g.world_to_cell(x, y).unwrap(), p.occupied_threshold);
+        assert_eq!(fog(1.9, 0.3), 0, "floor straight ahead is seen");
+        // the sliver by the wall on the right, inside the flat cone: its rays end on the wall at > 60 deg
+        assert_eq!(fog(1.9, 0.08), 100, "floor along the grazed wall is not");
+        assert!(!c.is_seen(&g, g.world_to_cell(1.9, 0.0).unwrap()), "nor the wall");
+    }
+
+    #[test]
     fn a_view_of_a_pillar_side_face_looks_at_it_not_along_it() {
         // a 0.4 x 0.6 m pillar on the north wall of the room; target the middle of its east face
         let mut g = room();
@@ -1060,7 +1094,9 @@ mod tests {
     fn wall_cell_records_the_bins_it_is_seen_from() {
         let g = corner_block();
         let corner = Cell { x: 20, y: 20 };
-        let p = CoverageParams { range: 4.0, half_fov: 0.02, cam_offset: 0.0, ..Default::default() };
+        // bins, not the angle rule: a corner cell's neighbours are a square, so its wall direction is arbitrary (east);
+        // the 202.5 deg ray is 67.5 deg off that, past the default limit
+        let p = CoverageParams { range: 4.0, half_fov: 0.02, cam_offset: 0.0, max_incidence: 1.3, ..Default::default() };
         let east = pose_towards_corner(&g, 202.5f64.to_radians());
         let north = pose_towards_corner(&g, -67.5f64.to_radians());
 
@@ -1112,7 +1148,7 @@ impl CoverageParams {
             standoff: p.f64("view_standoff", 1.6),
             view_min_standoff: p.f64("view_min_standoff", 0.6),
             max_cluster_cells: p.i64("view_max_cells", 32) as usize,
-            max_incidence: p.f64("camera_max_incidence", 1.3),
+            max_incidence: p.f64("camera_max_incidence", 1.05),
             // near-wall rule: a marker must fit in the image (image half fov from camera_info); 0 = off
             marker_half_width: p.f64("camera_marker_half_width", 0.0),
             min_view_depth: p.f64("camera_min_depth", 0.0),

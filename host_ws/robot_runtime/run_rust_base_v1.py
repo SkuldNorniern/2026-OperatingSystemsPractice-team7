@@ -332,7 +332,7 @@ def run_demo(args, cfg, stack_args, mission_args, processes, *, rust_backend=Fal
     if args.marker_size is not None:
         command.append(f'marker_size:={args.marker_size}')
     v1 = [sys.executable, '-u', str(Path(__file__).with_name('run_robot.py')),
-          *mission_args, '--nav2', *mission_backend, '--marker-slowdown', '--output-dir', str(folder / 'mission')]
+          *mission_args, '--nav2', *mission_backend, '--output-dir', str(folder / 'mission')]
     env = live_ros_environment(checkout)
     if not args.execute:
         env['CAMERA_JPEG_QUALITY'] = '0'

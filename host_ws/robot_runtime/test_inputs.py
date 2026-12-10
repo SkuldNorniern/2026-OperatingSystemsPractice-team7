@@ -9,7 +9,6 @@ from nav2_motion import Nav2GoalError, RustBaseMotion
 from ros_transport import ROSAdapter
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'sim/gazebo/native_sim'))
 from mission import Grid, Mission
-from wall_survey import WallSurvey
 
 class InputTests(unittest.TestCase):
     def adapter(self):
@@ -28,23 +27,6 @@ class InputTests(unittest.TestCase):
         a.scan_cb(NS(header=self.header('laser')))
         self.assertNotIn('scan',a.gate.fresh);self.assertEqual(a.gate.front,0)
 
-    def test_wall_survey_uses_native_beam_continuity_after_transform(self):
-        adapter = self.adapter()
-        tf = np.eye(4)
-        tf[0, 3] = .12
-        adapter.lookup = lambda *args: tf
-        angles = np.linspace(-math.pi, math.pi, 360, endpoint=False)
-        ranges = np.full(len(angles), np.inf)
-        toward_wall = np.cos(angles) > .3
-        ranges[toward_wall] = (2. - .12) / np.cos(angles[toward_wall])
-        scan = NS(header=self.header('laser'), angle_min=-math.pi, angle_increment=math.tau/360,
-                  range_min=.1, range_max=8., ranges=ranges)
-        adapter.scan_cb(scan)
-        survey = WallSurvey(.8)
-        step = survey.step(adapter.latest_scan, (0., 0., 0.))
-        self.assertIsNotNone(step)
-        self.assertFalse(survey.wall.inferred)
-        np.testing.assert_allclose(step.target, (1.2, 0.), atol=.01)
     def test_ros_grid_is_imported_in_map_coordinates(self):
         a=self.adapter();a.mission=NS(grid=None)
         info=NS(width=12,height=8,resolution=.05,origin=NS(position=NS(x=-2.,y=-1.),orientation=NS(x=0.,y=0.,z=0.,w=1.)))
@@ -81,7 +63,7 @@ class InputTests(unittest.TestCase):
         grid = adapter.mission.grid
         self.assertEqual(grid.cell_status((.25, 0.)), 'occupied')
         self.assertEqual(grid.cell_status((0., 0.)), 'free')
-        self.assertNotEqual(grid.observed_wall_goal((0., 0.), (.8, 0.)), (.8, 0.))
+        self.assertTrue(grid.blocked()[grid.cell(.1, 0.)[::-1]])
         self.assertEqual(grid.reachable_goal((0., 0.), (.8, 0.)), (.8, 0.))
         published = adapter.navigation_map_pub.publish.call_args.args[0]
         x, y = grid.cell(.25, 0.)
@@ -187,31 +169,6 @@ class InputTests(unittest.TestCase):
         self.assertIn('coverage_map_topic:=/slam/map', command)
         self.assertIn('camera_info_topic:=/robot/rgb/camera_info', command)
 
-    def test_validated_candidate_applies_and_clears_speed_limit(self):
-        adapter = self.adapter()
-        messages = []
-        adapter.SpeedLimit = NS
-        adapter.speed_limit_pub = NS(publish=messages.append)
-        adapter.update_marker_speed_limit(9.0)
-        with patch('ros_transport.time.monotonic', return_value=10.0):
-            adapter.request_marker_slowdown()
-        for now in (10.0, 10.5, 11.0, 12.5, 13.0):
-            adapter.update_marker_speed_limit(now)
-        self.assertEqual([(m.percentage, m.speed_limit) for m in messages],
-                         [(True, 75.0), (True, 75.0), (True, 0.0)])
-
-    def test_marker_approach_keeps_a_lower_limit_until_the_turn(self):
-        adapter = self.adapter()
-        messages = []
-        adapter.SpeedLimit = NS
-        adapter.speed_limit_pub = NS(publish=messages.append)
-        adapter.mission = NS(state='VISIT_MARKER')
-        adapter.update_marker_speed_limit(10.0)
-        adapter.update_marker_speed_limit(15.0)
-        adapter.mission.state = 'FACE_MARKER'
-        adapter.update_marker_speed_limit(15.1)
-        self.assertEqual([message.speed_limit for message in messages], [60.0, 60.0, 0.0])
-
     def test_marker_array_matches_the_native_viewer_and_keeps_visited_color(self):
         class Marker(NS):
             DELETEALL, ADD, TEXT_VIEW_FACING, SPHERE = 3, 0, 9, 2
@@ -224,7 +181,7 @@ class InputTests(unittest.TestCase):
         adapter.node = Mock()
         adapter.marker_pub = Mock()
         targets = {'8': dict(id=8, x=1, y=2, observations=1),
-                   '19': dict(id=19, x=3, y=4, observations=2)}
+                   '19': dict(id=19, x=3, y=4, observations=3)}
         adapter.publish_markers(targets, {'19'})
         clear, candidate, label, confirmed, _ = adapter.marker_pub.publish.call_args.args[0].markers
         self.assertEqual(clear.action, clear.DELETEALL)

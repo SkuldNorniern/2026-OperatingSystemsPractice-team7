@@ -9,6 +9,8 @@ from contact_map import CONTACT_MAP_TOPIC
 from visualization import MARKER_TOPIC
 from nav2_motion import RustBaseMotion
 
+SCAN_TURN_SPEED = math.tau / 15  # rad/s, about 0.42
+
 
 def prepare_bringup(source, prefix, *, map_frame, map_topic, base_frame='base_link',
                     compressed_camera=True, camera_info_topic='/oakd/rgb/preview/camera_info',
@@ -25,7 +27,8 @@ def prepare_bringup(source, prefix, *, map_frame, map_topic, base_frame='base_li
                     camera_info_topic=camera_info_topic)
     guard = params['velocity_guard']['ros__parameters']
     max_forward = guard['max_forward']
-    max_turn = min(guard['max_turn'], .35)
+    # A 360-degree scan takes about 15 s: slow enough that camera frames stay sharp.
+    max_turn = min(guard['max_turn'], SCAN_TURN_SPEED)
     guard['max_turn'] = max_turn
     if rust_backend:
         navigator = params['navigator']['ros__parameters']

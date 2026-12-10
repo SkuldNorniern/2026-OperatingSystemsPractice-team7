@@ -25,7 +25,6 @@ def parser():
     ap.add_argument('--map-frame',default='map');ap.add_argument('--base-frame',default='base_link')
     ap.add_argument('--nav2',action='store_true',help='Use the existing Nav2 actions for navigation and rotation')
     ap.add_argument('--rust-navigation', action='store_true', help=argparse.SUPPRESS)
-    ap.add_argument('--marker-slowdown', action='store_true', help=argparse.SUPPRESS)
     ap.add_argument('--interior-explorer', type=Path, help=argparse.SUPPRESS)
     ap.add_argument('--interior-params', type=Path, help=argparse.SUPPRESS)
     ap.add_argument('--interior-xy-tree', type=Path, help=argparse.SUPPRESS)

@@ -10,9 +10,6 @@ from interior_nav import EXPLORER_ACTION, InteriorNav
 from nav2_motion import Nav2GoalError, Nav2Motion, RustBaseMotion
 from visualization import MARKER_TOPIC
 
-MARKER_SLOW_PERCENT = 75.0
-MARKER_APPROACH_PERCENT = 60.0
-MARKER_SLOW_HOLD = 2.5
 NAV2_RUNNING_ODOM_TIMEOUT = 1.5
 
 class ROSAdapter:
@@ -25,9 +22,6 @@ class ROSAdapter:
         self.lock=threading.Lock();self.last_graph_check=0.;self.conflict=False;self.motion=None;self.nav2_ready=False
         self.next_pause_notice = 0.0
         self.pose_source_time = -math.inf
-        self.speed_limit_pub = None
-        self.slow_until = self.last_speed_limit = 0.0
-        self.marker_speed_limit = 0.0
         self.nav_destination = self.nav_step = None
         self.next_nav_check = self.next_nav_notice = 0.0
         self.nav_failures = 0
@@ -38,10 +32,12 @@ class ROSAdapter:
         self.bump_until = 0.0
         self.last_bump_stamp = {}
         self.wall_contact = False
+        self.camera_group = None  # Set in start(); None is the default group.
     def start(self,mission):
         import rclpy
         from rclpy.node import Node
-        from rclpy.executors import SingleThreadedExecutor
+        from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
+        from rclpy.executors import MultiThreadedExecutor
         from rclpy.qos import qos_profile_sensor_data,QoSProfile,ReliabilityPolicy,DurabilityPolicy
         from sensor_msgs.msg import LaserScan,CameraInfo,CompressedImage,Image
         from nav_msgs.msg import Odometry,OccupancyGrid
@@ -49,6 +45,10 @@ class ROSAdapter:
         from visualization_msgs.msg import Marker, MarkerArray
         from tf2_ros import Buffer,TransformListener
         self.rclpy=rclpy;self.mission=mission;self.node=Node('team7_robot_mission')
+        # Image decoding, TF lookup and depth matching run on their own thread so
+        # each camera frame is taken as it arrives without delaying lidar,
+        # odometry, bumpers or the 20 Hz command timer.
+        self.camera_group = MutuallyExclusiveCallbackGroup()
         self.tf=Buffer();self.listener=TransformListener(self.tf,self.node)
         if getattr(self.args,'nav2',False):
             motion_type = RustBaseMotion if self.args.rust_navigation else Nav2Motion
@@ -61,8 +61,10 @@ class ROSAdapter:
         self.pub=self.node.create_publisher(TwistStamped if self.args.cmd_type=='stamped' else Twist,self.args.cmd_topic,10) if self.args.execute and self.motion is None else None
         self.node.create_subscription(LaserScan,self.args.scan_topic,self.scan_cb,qos_profile_sensor_data)
         self.node.create_subscription(Odometry,self.args.odom_topic,self.odom_cb,qos_profile_sensor_data)
-        self.node.create_subscription(CameraInfo,self.args.camera_info_topic,self.info_cb,qos_profile_sensor_data)
-        self.node.create_subscription(CompressedImage if self.args.image_topic.endswith('/compressed') else Image,self.args.image_topic,self.image_cb,qos_profile_sensor_data)
+        self.node.create_subscription(CameraInfo,self.args.camera_info_topic,self.info_cb,qos_profile_sensor_data,
+                                      callback_group=self.camera_group)
+        self.node.create_subscription(CompressedImage if self.args.image_topic.endswith('/compressed') else Image,self.args.image_topic,self.image_cb,qos_profile_sensor_data,
+                                      callback_group=self.camera_group)
         map_qos=QoSProfile(depth=1,reliability=ReliabilityPolicy.RELIABLE,durability=DurabilityPolicy.TRANSIENT_LOCAL)
         if mission is not None and self.args.interior_explorer:
             from irobot_create_msgs.msg import HazardDetection, HazardDetectionVector
@@ -81,12 +83,8 @@ class ROSAdapter:
             self.Marker, self.MarkerArray = Marker, MarkerArray
             self.marker_pub = self.node.create_publisher(MarkerArray, MARKER_TOPIC, map_qos)
             self.publish_markers({}, set())
-            if self.motion is not None and self.args.marker_slowdown:
-                from nav2_msgs.msg import SpeedLimit
-                self.SpeedLimit = SpeedLimit
-                self.speed_limit_pub = self.node.create_publisher(SpeedLimit, '/speed_limit', 10)
         self.node.create_timer(.05,self.timer)
-        self.executor=SingleThreadedExecutor();self.executor.add_node(self.node)
+        self.executor=MultiThreadedExecutor(num_threads=2);self.executor.add_node(self.node)
         self.thread=threading.Thread(target=self.executor.spin,daemon=True);self.thread.start()
 
     def subscribe_depth(self, image_type, info_type, qos):
@@ -96,8 +94,8 @@ class ROSAdapter:
         if topic is None:
             return
         info_topic = self.args.depth_camera_info_topic or topic.rpartition('/')[0] + '/camera_info'
-        self.node.create_subscription(image_type, topic, self.depth.add, qos)
-        self.node.create_subscription(info_type, info_topic, self.depth_info_cb, qos)
+        self.node.create_subscription(image_type, topic, self.depth.add, qos, callback_group=self.camera_group)
+        self.node.create_subscription(info_type, info_topic, self.depth_info_cb, qos, callback_group=self.camera_group)
         self.depth_topic = topic
         if hasattr(self, 'depth_discovery'):
             self.depth_discovery.cancel()
@@ -114,8 +112,9 @@ class ROSAdapter:
         clear.header.stamp = stamp
         clear.action = self.Marker.DELETEALL
         result = [clear]
+        needed = getattr(self.mission, 'confirm_observations', 3)
         for key, target in markers.items():
-            confirmed = target['observations'] >= 2
+            confirmed = target['observations'] >= needed
             namespace = 'target_confirmed' if confirmed else 'target_tentative'
             color = (0.25, 0.65, 1.0) if key in visited else (
                 (0.15, 0.95, 0.30) if confirmed else (1.0, 0.70, 0.15))
@@ -140,24 +139,6 @@ class ROSAdapter:
                         marker.text += f"? {target['observations']}v"
                 result.append(marker)
         self.marker_pub.publish(self.MarkerArray(markers=result))
-
-    def request_marker_slowdown(self):
-        if self.speed_limit_pub is not None:
-            self.slow_until = time.monotonic() + MARKER_SLOW_HOLD
-
-    def update_marker_speed_limit(self, now):
-        if self.speed_limit_pub is None:
-            return
-        limit = 0.0
-        if not self.closed:
-            if self.mission is not None and self.mission.state == 'VISIT_MARKER':
-                limit = MARKER_APPROACH_PERCENT
-            elif now < self.slow_until:
-                limit = MARKER_SLOW_PERCENT
-        if limit != self.marker_speed_limit or (limit and now - self.last_speed_limit >= 1.0):
-            message = self.SpeedLimit(percentage=True, speed_limit=limit)
-            self.speed_limit_pub.publish(message)
-            self.marker_speed_limit, self.last_speed_limit = limit, now
 
     def age(self,header):
         then=header.stamp.sec+header.stamp.nanosec*1e-9
@@ -295,8 +276,7 @@ class ROSAdapter:
             # Unknown/no-return bins stay +inf; direct motion gate only trusts actual returns.
             self.gate.clearance=float(distance.min())
             front=distance[np.abs(angles)<.55];self.gate.front=float(front.min()) if len(front) else 0.
-            self.latest_scan=NS(ranges=output.tolist(),angle_min=-math.pi,angle_step=2*math.pi/n,range_min=.05,range_max=float(m.range_max),
-                                wall_beams=(np.flatnonzero(valid), points[:2].T, len(ranges), m.angle_increment))
+            self.latest_scan=NS(ranges=output.tolist(),angle_min=-math.pi,angle_step=2*math.pi/n,range_min=.05,range_max=float(m.range_max))
             self.gate.fresh['scan']=time.monotonic();self.errors.pop('scan',None)
         except Exception as e:self.gate.front=0.;self.gate.clearance=0.;self.error('scan',e)
     def image_cb(self,m):
@@ -399,8 +379,6 @@ class ROSAdapter:
                     details = ', '.join(f'{key} ({reason})' for key, reason in blockers.items())
                     self.node.get_logger().warn(f'Navigation paused, waiting for {details}')
                     self.next_pause_notice = now + 5.0
-        if not self.closed:
-            self.update_marker_speed_limit(time.monotonic())
         if self.pub:
             v,w=self.gate.output() if not self.conflict else (0.,0.)
             self.emit(v,w)
@@ -432,6 +410,10 @@ class ROSAdapter:
             ], stdin=subprocess.DEVNULL)
         elif self.interior_process.poll() is not None:
             raise RuntimeError(f'rust_base explorer exited with status {self.interior_process.returncode}')
+
+    def pause_exploration(self):
+        """Hold the explorer for a marker visit; start_exploration() resumes it."""
+        return self.interior.pause()
 
     def stop_exploration(self):
         if not self.interior.stop():
@@ -509,9 +491,9 @@ class ROSAdapter:
                 self.next_marker_turn = time.monotonic() + 2.0
                 self.mission.event('marker_turn_retry', error=str(error))
                 return False
-            if purpose != 'wall_map_refresh':
+            if purpose != 'wall_view':
                 raise
-            self.mission.event('wall_map_refresh_failed', error=str(error))
+            self.mission.event('wall_view_turn_failed', error=str(error))
             return None
     def close(self):
         if self.closed:return
@@ -530,5 +512,4 @@ class ROSAdapter:
             for _ in range(3):self.emit(0.,0.);time.sleep(.05)
         if hasattr(self,'executor'):
             self.executor.shutdown(timeout_sec=2);self.thread.join(timeout=2)
-        self.update_marker_speed_limit(time.monotonic())
         if hasattr(self,'node'):self.node.destroy_node()

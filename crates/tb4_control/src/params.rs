@@ -267,6 +267,10 @@ impl MppiParams {
             threads: p.i64("mppi_threads", 4) as usize,
             vx_max: p.f64("vx_max", 0.30),
             wz_max: p.f64("wz_max", 1.9),
+            // the plan's accelerations: set them to what the velocity_smoother after the navigator lets through, or
+            // MPPI plans turns the robot cannot follow and weaves
+            ax_max: p.f64("ax_max", 1.0),
+            aw_max: p.f64("aw_max", 3.2),
             goal_tolerance_xy: p.f64("goal_tolerance_xy", 0.15),
             goal_tolerance_yaw: p.f64("goal_tolerance_yaw", 0.3),
             // goal clearance was fixed at 0.33 m (more than the centre distance of a 0.6 m gap): a goal in a gap was

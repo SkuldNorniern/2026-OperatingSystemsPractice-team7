@@ -130,7 +130,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // every frame with a marker gets its box on screen: the detections are counted on every frame, so a
         // debug image only every debug_every frames showed the count rising with no box
         if debug_every > 0 && (s.frames % debug_every == 0 || !s.markers.is_empty()) {
-            let _ = dbg_pub.publish(&debug_image_color(s.rgb.take(), &s.img, &s.markers, header));
+            let _ = dbg_pub.publish(&debug_image_color(s.rgb.take(), &s.img, &s.markers, &cam, marker_size, header));
         }
     };
 
@@ -267,7 +267,14 @@ fn draw_label(put: &mut dyn FnMut(f64, f64, [u8; 3]), x0: i64, y0: i64, text: &s
 /// colour debug view at the detection resolution (1x, so one lost fragment costs less on wifi):
 /// green marker outlines, red first corner, id label per marker. A gray frame with no matching
 /// colour frame is replicated to rgb, so the same green box is drawn on every transport.
-fn debug_image_color(rgb: Option<(usize, usize, Vec<u8>)>, img: &GrayImage, markers: &[Marker], header: &r2r::std_msgs::msg::Header) -> Image {
+fn debug_image_color(
+    rgb: Option<(usize, usize, Vec<u8>)>,
+    img: &GrayImage,
+    markers: &[Marker],
+    cam: &CameraModel,
+    marker_size: f64,
+    header: &r2r::std_msgs::msg::Header,
+) -> Image {
     let (w, h) = (img.width, img.height);
     let mut data = match rgb {
         Some((rw, rh, px)) if rw == w && rh == h && px.len() == w * h * 3 => px,
@@ -280,29 +287,36 @@ fn debug_image_color(rgb: Option<(usize, usize, Vec<u8>)>, img: &GrayImage, mark
             data[i..i + 3].copy_from_slice(&c);
         }
     };
-    for mk in markers {
-        let c = mk.corners_f64();
-        for k in 0..4 {
-            let (a, b) = (c[k], c[(k + 1) % 4]);
-            let n = ((b[0] - a[0]).hypot(b[1] - a[1]).ceil() as usize).max(1);
-            for i in 0..=n {
-                let t = i as f64 / n as f64;
-                let (x, y) = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
-                for dy in -1..=1 {
-                    for dx in -1..=1 {
-                        put(x + dx as f64, y + dy as f64, [0, 255, 0]);
-                    }
+    // line half width (px): 3 at 600-720 px (7 px lines; 3 px were too thin to see on the preview)
+    let r = (w.max(h) as i64 / 200).max(2);
+    let line = |put: &mut dyn FnMut(f64, f64, [u8; 3]), a: [f64; 2], b: [f64; 2], c: [u8; 3]| {
+        let n = ((b[0] - a[0]).hypot(b[1] - a[1]).ceil() as usize).clamp(1, 4000);
+        for i in 0..=n {
+            let t = i as f64 / n as f64;
+            let (x, y) = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
+            for dy in -r..=r {
+                for dx in -r..=r {
+                    put(x + dx as f64, y + dy as f64, c);
                 }
             }
         }
-        for dy in -1..=1 {
-            for dx in -1..=1 {
-                put(c[0][0] + dx as f64, c[0][1] + dy as f64, [255, 0, 0]);
-            }
+    };
+    for mk in markers {
+        let c = mk.corners_f64();
+        for k in 0..4 {
+            line(&mut put, c[k], c[(k + 1) % 4], [0, 255, 0]);
         }
+        line(&mut put, c[0], c[0], [255, 0, 0]);
         let top = c.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+        let bottom = c.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max);
         let left = c.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
         draw_label(&mut put, left as i64, top as i64 - 22, &mk.id.to_string(), [255, 255, 0]);
+        // the face normal as a pose axis (blue, as OpenCV draws z) and the angle off square-on in degrees (cyan)
+        if let Some(f) = tb4_aruco::marker_facing(mk, cam, marker_size) {
+            let ctr = mk.center();
+            line(&mut put, [ctr[0] as f64, ctr[1] as f64], f.axis_tip, [0, 120, 255]);
+            draw_label(&mut put, left as i64, bottom as i64 + 2 * r + 4, &format!("{:.0}", f.incidence.to_degrees()), [0, 255, 255]);
+        }
     }
     Image {
         header: header.clone(),

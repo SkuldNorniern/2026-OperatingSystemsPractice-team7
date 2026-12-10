@@ -85,7 +85,8 @@ pub fn scan(world: &World, pose: Pose2, p: &LidarParams, rng: &mut Rng) -> Scan 
 #[derive(Debug, Clone)]
 pub struct CameraParams {
     pub rate_hz: f64,
-    /// focal length (px) of the 250 x 250 preview
+    /// focal length (px) of the preview: 600 x 600 on the robot (explorer log "camera 600x600"); was 250 x 250 (fx 201),
+    /// which made the explorer's fitted coverage 0.8 m against the robot's 1.92 m
     pub fx: f64,
     pub hfov: f64,
     pub vfov: f64,
@@ -111,14 +112,15 @@ impl Default for CameraParams {
     fn default() -> Self {
         Self {
             rate_hz: 15.0,
-            fx: 201.0,
+            fx: 482.0,
             hfov: 63.8f64.to_radians(),
             vfov: 63.8f64.to_radians(),
             offset_x: 0.1,
             height: 0.25,
             max_incidence: 60f64.to_radians(),
-            min_side_px: 12.0,
-            detect_min_side_px: 8.0,
+            // 0.1 m markers read to 1.92 m (calibrated: small markers to 0.8 m at 250 px, scaled to 600 px), 25 px
+            min_side_px: 25.0,
+            detect_min_side_px: 16.0,
             exposure: 0.01,
             max_blur_modules: 0.5,
         }
@@ -231,9 +233,9 @@ mod tests {
     fn marker_readable_head_on_within_range_only() {
         let w = room();
         let p = CameraParams::default();
-        // 10 cm marker: 201 * 0.1 / 12 = 1.675 m head-on limit
+        // 10 cm marker: 482 * 0.1 / 25 = 1.93 m head-on limit
         let near = view_marker(&w, Pose2::new(4.5, 2.0, 0.0), &w.markers[0], &p).unwrap();
-        assert!((near.side_px - 201.0 * 0.1 / 1.4).abs() < 1e-6);
+        assert!((near.side_px - 482.0 * 0.1 / 1.4).abs() < 1e-6);
         assert_eq!(view_marker(&w, Pose2::new(3.5, 2.0, 0.0), &w.markers[0], &p), Err(NotReadable::TooSmall));
         assert_eq!(view_marker(&w, Pose2::new(4.5, 2.0, std::f64::consts::PI), &w.markers[0], &p), Err(NotReadable::OutOfFov));
     }

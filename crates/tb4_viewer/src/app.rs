@@ -21,16 +21,33 @@ pub struct Options {
     pub paused: bool,
     /// close the window after this many wall seconds (for scripted checks)
     pub exit_after: Option<f64>,
+    /// close at this sim time, or once every marker is confirmed, and print the metrics (for runs to compare)
+    pub until: Option<f64>,
+    /// write the metrics as JSON here when closing
+    pub json: Option<String>,
+    /// write the sim's event log (goals, results, markers) here when closing
+    pub log: Option<String>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { world: "studio".into(), seed: 1, perfect_pose: false, sets: Vec::new(), speed: 0, paused: false, exit_after: None }
+        Self {
+            world: "studio".into(),
+            seed: 1,
+            perfect_pose: false,
+            sets: Vec::new(),
+            speed: 0,
+            paused: false,
+            exit_after: None,
+            until: None,
+            json: None,
+            log: None,
+        }
     }
 }
 
-pub const USAGE: &str = "usage: tb4_viewer [--world studio|studio_glass|small] [--seed 1] [--perfect-pose] [--set name=value]... \
-[--speed 1x|4x|16x|max] [--paused] [--exit-after SECONDS]";
+pub const USAGE: &str = "usage: tb4_viewer [--world studio|studio_glass|small|lab] [--seed 1] [--perfect-pose] [--set name=value]... \
+[--speed 1x|4x|16x|max] [--paused] [--exit-after SECONDS] [--until SIM_SECONDS] [--json FILE] [--log FILE]";
 
 impl Options {
     pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Self, String> {
@@ -49,6 +66,9 @@ impl Options {
                 }
                 "--paused" => o.paused = true,
                 "--exit-after" => o.exit_after = Some(val()?.parse().map_err(|_| "bad --exit-after".to_owned())?),
+                "--until" => o.until = Some(val()?.parse().map_err(|_| "bad --until".to_owned())?),
+                "--json" => o.json = Some(val()?),
+                "--log" => o.log = Some(val()?),
                 "-h" | "--help" => return Err(String::new()),
                 other => return Err(format!("unknown argument {other}")),
             }
@@ -83,7 +103,8 @@ pub struct App {
 
 impl App {
     pub fn new(opts: Options) -> Result<Self, String> {
-        let sim = Sim::new(opts.config()?);
+        let mut sim = Sim::new(opts.config()?);
+        sim.keep_log = opts.log.is_some();
         let mut app = Self { opts, sim, trail: Vec::new(), rate: 0.0, last: None, target: 0.0 };
         app.push_trail();
         Ok(app)
@@ -94,6 +115,7 @@ impl App {
         match self.opts.config() {
             Ok(cfg) => {
                 self.sim = Sim::new(cfg);
+                self.sim.keep_log = self.opts.log.is_some();
                 self.trail.clear();
                 self.push_trail();
                 self.rate = 0.0;

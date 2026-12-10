@@ -1,5 +1,5 @@
 {
-  "dictionary": "DICT_5X5_50",
+  "dictionary": "DICT_ARUCO_ORIGINAL",
   "marker_sizes": {},
   "expected_targets": 3,
   "room_width": 0,

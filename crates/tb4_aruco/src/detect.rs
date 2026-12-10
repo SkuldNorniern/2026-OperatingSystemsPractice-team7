@@ -1,8 +1,8 @@
 use crate::Marker;
 use crate::dict::Dictionary;
 use crate::geom::{
-    Homography, P2, convex_hull, diag_intersection, dist, inside_quad, is_convex, max_area_quad,
-    offset_quad, point_segment_dist, signed_area,
+    Homography, P2, convex_hull_columns, diag_intersection, dist, inside_quad, is_convex, max_area_quad,
+    offset_quad, signed_area, within_quad_band,
 };
 use crate::image::GrayImage;
 use crate::refine::refine_quad;
@@ -35,6 +35,37 @@ pub struct DetectorParams {
     pub uncertain_rate: f64,
     // A corrected match must beat every other id's soft cost by this much (in contrast units).
     pub min_decode_margin: f64,
+    // Reject bit grids within this many flips of "every row the same" or "every column the same".
+    // A 1D barcode (chair labels, striped panels) reads like that; real markers are far from it.
+    // None = off.
+    pub max_stripe_flips: Option<u32>,
+    // Ids whose own code is barcode-like (all rows or columns equal) are accepted only when read
+    // exactly, without bit correction. A dark panel with one bright strip reads as ARUCO_ORIGINAL
+    // id 0 after one corrected bit (field 184838: seat underside, 3 frames, all hamming 1); the
+    // printed id 0 on the bench sheet read exactly in 624 of 624 frames.
+    pub exact_stripe_ids: bool,
+    /// run each threshold window on its own thread (same markers as one thread, about half the time)
+    pub parallel_windows: bool,
+    /// drop markers whose detection quality (`quality::quality`) is below this. 0 = off
+    pub min_quality: f64,
+}
+
+impl DetectorParams {
+    /// The field settings, for a detector that has no marker tracker behind it (the V1 mission's C bridge):
+    /// the aruco_detector values of team7.yaml (border 0, barcode-like ids exact, barcode filter off, so a
+    /// printed id 0 reads) plus the tracker's view-quality gate (min_view_quality 0.2). Replaying the V1
+    /// rule (2 views within 1 m confirm) on 7 recordings with ARUCO_ORIGINAL: false 1023 confirmed 2 -> 0
+    /// (a chair leg 11/25, a floor lane dash 12/09), real 42, 42, 7 and the bench id 0 still confirmed.
+    /// The default instead filters barcode-like ids out, and a printed id 0 never reads.
+    pub fn field() -> Self {
+        Self {
+            max_border_errors: 0,
+            exact_stripe_ids: true,
+            max_stripe_flips: None,
+            min_quality: 0.2,
+            ..Self::default()
+        }
+    }
 }
 
 impl Default for DetectorParams {
@@ -58,6 +89,10 @@ impl Default for DetectorParams {
             sharpen_levels: vec![0.0, 0.25, 0.5],
             uncertain_rate: 0.3,
             min_decode_margin: 0.5,
+            max_stripe_flips: Some(1),
+            exact_stripe_ids: true,
+            parallel_windows: true,
+            min_quality: 0.0,
         }
     }
 }
@@ -99,6 +134,7 @@ pub struct Detector {
     bbox: Vec<[u32; 4]>,
     contour: Vec<(i32, i32)>,
     hull: Vec<P2>,
+    hull_cols: Vec<(i32, i32)>,
     edge_pts: Vec<(P2, f64)>,
     cells: Vec<f64>,
     sharp: Vec<f64>,
@@ -108,6 +144,8 @@ pub struct Detector {
     rot_bits: usize,
     sorted: Vec<f64>,
     found: Vec<Candidate>,
+    /// one detector per extra threshold window, run on its own thread (parallel_windows)
+    workers: Vec<Detector>,
 }
 
 const DX: [i32; 8] = [1, 1, 0, -1, -1, -1, 0, 1];
@@ -144,14 +182,56 @@ impl Detector {
                 [c, r1, r2, dict.rotate_cw(r2)]
             }));
         }
-        self.build_integral(img);
-        for wi in 0..self.params.thresh_windows.len() {
-            let win = self.params.thresh_windows[wi];
-            self.threshold(img, win);
-            self.label_runs(w, h);
-            self.process_components(img, dict);
+        let wins = self.params.thresh_windows.clone();
+        if self.params.parallel_windows && wins.len() > 1 {
+            // window 0 here, every other window on a worker thread with its own buffers; then the workers'
+            // candidates are merged in window order, as the one-thread loop below would have found them
+            let mut workers = std::mem::take(&mut self.workers);
+            workers.resize_with(wins.len() - 1, Detector::default);
+            for (wd, &win) in workers.iter_mut().zip(&wins[1..]) {
+                wd.params.clone_from(&self.params);
+                wd.params.thresh_windows = vec![win];
+                wd.params.parallel_windows = false;
+                wd.params.min_quality = 0.0;
+            }
+            std::thread::scope(|sc| {
+                for wd in workers.iter_mut() {
+                    sc.spawn(move || {
+                        let mut tmp = Vec::new();
+                        wd.detect_into(img, dict, &mut tmp);
+                    });
+                }
+                self.build_integral(img);
+                self.window(img, dict, wins[0]);
+            });
+            for wd in workers.iter_mut() {
+                for cand in wd.found.drain(..) {
+                    // the one-thread loop skips a quad whose centre lies in a perfect marker already found
+                    let c = diag_intersection(&cand.quad);
+                    if !self.found.iter().any(|f| f.perfect() && inside_quad(c, &f.quad)) {
+                        self.insert(cand);
+                    }
+                }
+            }
+            self.workers = workers;
+        } else {
+            self.build_integral(img);
+            for &win in &wins {
+                self.window(img, dict, win);
+            }
         }
         out.extend(self.found.iter().map(|c| c.marker));
+        if self.params.min_quality > 0.0 {
+            out.retain(|m| crate::quality::quality(img, m, dict).score >= self.params.min_quality);
+        }
+    }
+
+    /// one threshold window: binarize, label, and decode its quads into `found`
+    fn window(&mut self, img: &GrayImage, dict: &Dictionary, win: usize) {
+        let (w, h) = (img.width, img.height);
+        self.threshold(img, win);
+        self.label_runs(w, h);
+        self.process_components(img, dict);
     }
 
     fn build_integral(&mut self, img: &GrayImage) {
@@ -171,25 +251,9 @@ impl Detector {
 
     fn threshold(&mut self, img: &GrayImage, win: usize) {
         let (w, h) = (img.width, img.height);
-        let s = w + 1;
-        let r = win / 2;
-        let c = self.params.thresh_constant;
         self.dark.clear();
         self.dark.resize(w * h, 0);
-        let ii = &self.integral;
-        for y in 0..h {
-            let y0 = y.saturating_sub(r);
-            let y1 = (y + r + 1).min(h);
-            for x in 0..w {
-                let x0 = x.saturating_sub(r);
-                let x1 = (x + r + 1).min(w);
-                let area = ((y1 - y0) * (x1 - x0)) as i64;
-                let sum = (ii[y1 * s + x1] + ii[y0 * s + x0]) as i64
-                    - (ii[y0 * s + x1] + ii[y1 * s + x0]) as i64;
-                let v = img.data[y * w + x] as i64;
-                self.dark[y * w + x] = ((v + c as i64) * area < sum) as u8;
-            }
-        }
+        threshold_rows(&img.data, &self.integral, w, h, win / 2, self.params.thresh_constant, &mut self.dark, 0);
     }
 
     fn find(runs: &mut [Run], mut i: u32) -> u32 {
@@ -343,22 +407,14 @@ impl Detector {
 
     fn fit_quad(&mut self, perim: f64) -> Option<[P2; 4]> {
         let p = &self.params;
-        let mut pts = std::mem::take(&mut self.contour);
-        let sorted_len = pts.len();
-        pts.extend_from_within(..);
-        convex_hull(&mut pts[sorted_len..], &mut self.hull);
-        pts.truncate(sorted_len);
-        self.contour = pts;
+        convex_hull_columns(&self.contour, &mut self.hull_cols, &mut self.hull);
         let idx = max_area_quad(&self.hull)?;
         let mut q = idx.map(|i| self.hull[i]);
         if signed_area(&q) < 0.0 {
             q.reverse();
         }
         let eps = (p.poly_eps_rate * perim).max(p.poly_eps_min_px);
-        let fits = self.contour.iter().all(|&(x, y)| {
-            let pt = [x as f64, y as f64];
-            (0..4).any(|k| point_segment_dist(pt, q[k], q[(k + 1) % 4]) <= eps)
-        });
+        let fits = within_quad_band(&self.contour, &q, eps);
         if !fits {
             return None;
         }
@@ -470,12 +526,18 @@ impl Detector {
             return None;
         }
         let nb = dict.bits;
+        if p.max_stripe_flips.is_some_and(|m| stripe_flips(code, nb) <= m) {
+            return None;
+        }
         self.weights.clear();
         for i in (0..nb * nb).rev() {
             let v = self.sharp[(i / nb + bb) * n + i % nb + bb];
             self.weights.push(((v - thr).abs() / contrast).min(1.0));
         }
         let (id, s, hamming) = soft_identify(&self.rot_codes, code, &self.weights, p.max_hamming.min(dict.max_correction), p.min_decode_margin)?;
+        if p.exact_stripe_ids && hamming > 0 && stripe_flips(dict.codes[id as usize], nb) == 0 {
+            return None;
+        }
         let corners = [0, 1, 2, 3].map(|k| quad[(k + s) % 4]);
         Some(Candidate {
             marker: Marker {
@@ -502,6 +564,16 @@ impl Detector {
             self.found.push(cand);
         }
     }
+}
+
+// Fewest bit flips that make every row of the nb x nb grid equal, or every column equal.
+// Each column (row) is set to its majority value, so the cost is the minority count.
+pub fn stripe_flips(code: u64, nb: usize) -> u32 {
+    let bit = |r: usize, c: usize| ((code >> (nb * nb - 1 - (r * nb + c))) & 1) as u32;
+    let minority = |ones: u32| ones.min(nb as u32 - ones);
+    let rows_equal: u32 = (0..nb).map(|c| minority((0..nb).map(|r| bit(r, c)).sum())).sum();
+    let cols_equal: u32 = (0..nb).map(|r| minority((0..nb).map(|c| bit(r, c)).sum())).sum();
+    rows_equal.min(cols_equal)
 }
 
 // Soft-decision match against all rotations. `weights[b]` is the confidence of bit b (LSB first).
@@ -581,4 +653,50 @@ fn otsu(vals: &[f64], sorted: &mut Vec<f64>) -> Option<(f64, f64)> {
     let lo = sorted[..i].iter().sum::<f64>() / i as f64;
     let hi = sorted[i..].iter().sum::<f64>() / (n - i) as f64;
     Some((0.5 * (sorted[i - 1] + sorted[i]), hi - lo))
+}
+
+/// Adaptive mean threshold of rows `y_start..y_start + out.len() / w`: dark where the pixel (+ c) is below the
+/// mean of its (2r+1)^2 window, clipped at the image edge. Interior columns skip the clipping and use u32
+/// sums (a 600 x 600 image of 255s sums to 92 M, well inside u32).
+#[allow(clippy::too_many_arguments)]
+fn threshold_rows(data: &[u8], ii: &[u32], w: usize, h: usize, r: usize, c: i32, out: &mut [u8], y_start: usize) {
+    let s = w + 1;
+    let rows = out.len() / w;
+    for (dy, row_out) in out.chunks_mut(w).enumerate().take(rows) {
+        let y = y_start + dy;
+        let y0 = y.saturating_sub(r);
+        let y1 = (y + r + 1).min(h);
+        let (top, bot) = (&ii[y0 * s..y0 * s + s], &ii[y1 * s..y1 * s + s]);
+        let row = &data[y * w..(y + 1) * w];
+        let hgt = (y1 - y0) as i64;
+        let edge = |x: usize| {
+            let x0 = x.saturating_sub(r);
+            let x1 = (x + r + 1).min(w);
+            let area = hgt * (x1 - x0) as i64;
+            let sum = (bot[x1] as i64 + top[x0] as i64) - (top[x1] as i64 + bot[x0] as i64);
+            ((row[x] as i64 + c as i64) * area < sum) as u8
+        };
+        if w <= 2 * r + 1 {
+            for (x, o) in row_out.iter_mut().enumerate() {
+                *o = edge(x);
+            }
+            continue;
+        }
+        for (x, o) in row_out.iter_mut().enumerate().take(r) {
+            *o = edge(x);
+        }
+        // interior: full window width, so the area only depends on the row
+        let area = hgt as u32 * (2 * r + 1) as u32;
+        let cpos = c.max(0) as u32;
+        let cneg = (-c).max(0) as u32;
+        for x in r..w - r {
+            let sum = bot[x + r + 1].wrapping_add(top[x - r]).wrapping_sub(top[x + r + 1]).wrapping_sub(bot[x - r]);
+            // (v + c) * area < sum, without signed maths: v*area + cpos*area < sum + cneg*area
+            let lhs = (row[x] as u32 + cpos) * area;
+            row_out[x] = (lhs < sum + cneg * area) as u8;
+        }
+        for x in w - r..w {
+            row_out[x] = edge(x);
+        }
+    }
 }

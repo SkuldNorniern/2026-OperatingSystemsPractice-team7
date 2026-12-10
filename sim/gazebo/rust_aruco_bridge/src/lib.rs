@@ -1,4 +1,6 @@
 //! Small C ABI around the unchanged rust_base detector. No ROS or OpenCV dependencies.
+//! Detection uses `DetectorParams::field()`: the team7.yaml detector settings plus the quality >= 0.2 gate,
+//! since the V1 mission confirms markers by counting views and has no view-quality check of its own.
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use tb4_aruco::{Detector, DetectorParams, Dictionary, GrayImage};
 
@@ -21,7 +23,7 @@ pub struct Detection {
 pub extern "C" fn tb4_detector_create() -> *mut std::ffi::c_void {
     catch_unwind(|| {
         Box::into_raw(Box::new(Context {
-            detector: Detector::new(DetectorParams::default()),
+            detector: Detector::new(DetectorParams::field()),
             dictionary: Dictionary::by_name("5X5_50").expect("built-in dictionary"),
             image: GrayImage::default(),
         }))
@@ -106,7 +108,7 @@ pub unsafe extern "C" fn tb4_detector_create_named(
             return std::ptr::null_mut();
         };
         Box::into_raw(Box::new(Context {
-            detector: Detector::new(DetectorParams::default()),
+            detector: Detector::new(DetectorParams::field()),
             dictionary,
             image: GrayImage::default(),
         }))

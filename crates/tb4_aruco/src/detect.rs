@@ -46,6 +46,26 @@ pub struct DetectorParams {
     pub exact_stripe_ids: bool,
     /// run each threshold window on its own thread (same markers as one thread, about half the time)
     pub parallel_windows: bool,
+    /// drop markers whose detection quality (`quality::quality`) is below this. 0 = off
+    pub min_quality: f64,
+}
+
+impl DetectorParams {
+    /// The field settings, for a detector that has no marker tracker behind it (the V1 mission's C bridge):
+    /// the aruco_detector values of team7.yaml (border 0, barcode-like ids exact, barcode filter off, so a
+    /// printed id 0 reads) plus the tracker's view-quality gate (min_view_quality 0.2). Replaying the V1
+    /// rule (2 views within 1 m confirm) on 7 recordings with ARUCO_ORIGINAL: false 1023 confirmed 2 -> 0
+    /// (a chair leg 11/25, a floor lane dash 12/09), real 42, 42, 7 and the bench id 0 still confirmed.
+    /// The default instead filters barcode-like ids out, and a printed id 0 never reads.
+    pub fn field() -> Self {
+        Self {
+            max_border_errors: 0,
+            exact_stripe_ids: true,
+            max_stripe_flips: None,
+            min_quality: 0.2,
+            ..Self::default()
+        }
+    }
 }
 
 impl Default for DetectorParams {
@@ -72,6 +92,7 @@ impl Default for DetectorParams {
             max_stripe_flips: Some(1),
             exact_stripe_ids: true,
             parallel_windows: true,
+            min_quality: 0.0,
         }
     }
 }
@@ -171,6 +192,7 @@ impl Detector {
                 wd.params.clone_from(&self.params);
                 wd.params.thresh_windows = vec![win];
                 wd.params.parallel_windows = false;
+                wd.params.min_quality = 0.0;
             }
             std::thread::scope(|sc| {
                 for wd in workers.iter_mut() {
@@ -199,6 +221,9 @@ impl Detector {
             }
         }
         out.extend(self.found.iter().map(|c| c.marker));
+        if self.params.min_quality > 0.0 {
+            out.retain(|m| crate::quality::quality(img, m, dict).score >= self.params.min_quality);
+        }
     }
 
     /// one threshold window: binarize, label, and decode its quads into `found`

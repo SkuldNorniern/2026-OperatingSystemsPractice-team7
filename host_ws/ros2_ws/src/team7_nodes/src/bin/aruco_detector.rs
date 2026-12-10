@@ -122,7 +122,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             mp.pose.orientation.w = 1.0;
             // team7 extension: 1 + detection quality (tb4_aruco::quality, 0..1) in the unused orientation.x;
             // marker_mapper reads it, 0 means unknown
-            mp.pose.orientation.x = 1.0 + tb4_aruco::quality(&s.img, mk, 7.0).score;
+            mp.pose.orientation.x = 1.0 + tb4_aruco::quality(&s.img, mk, &s.dict).score;
             out.markers.push(mp);
         }
         let _ = det_pub.publish(&out);

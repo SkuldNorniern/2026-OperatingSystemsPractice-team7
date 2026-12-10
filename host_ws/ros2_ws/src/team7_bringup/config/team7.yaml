@@ -56,6 +56,12 @@ marker_mapper:
     strict_min_views: 15      # views a barcode-like id needs: a false 1023 reached 10 views at a 0.33 share before it
                               # spread along the wall (run 195150); the real one 15 at 0.42. Replays of 5 runs: only
                               # change is the real 1023 confirmed (run 202144)
+    min_view_quality: 0.2     # detections below this detection quality (aruco_detector) never become views. 2026-11-18/25
+                              # bags: real markers (bench ids 0-15, field 7, 42) >= 0.2 in 5831 of 5842 frames, false reads
+                              # (1023 off lockers and wall slats, chair-label 0) 2 of 231. Replays of 5 field runs: false
+                              # candidates 20 -> 2, the two 1023s at share 0.22 and 0.24 (of 0.25) gone, 7 and 42 confirm
+                              # at the same observation as with it off. 0 = off
+    min_confidence: 0.9       # confirming needs this confidence from view quality; barcode-like ids judged on it. 0 = off
     pnp_only_spread: 0.35
     glass_max_resid: 0.0      # off: no real marker is on glass, so a marker the lidar sees through can only be a false one
     pnp_agree_m: 0.3          # m, camera-only by size: views from 0.2+ rad apart whose pnp points meet within this confirm

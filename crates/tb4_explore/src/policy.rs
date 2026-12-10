@@ -41,6 +41,9 @@ pub struct ExplorerParams {
     pub approach_budget: f64,
     /// s, a goal running longer than this is cancelled and blacklisted
     pub goal_timeout: f64,
+    /// s an approach viewpoint (1-2 m away) may take before it is given up as failed, under goal_timeout; 0 = off.
+    /// Live 20261210_212807: single approach views took 44 s and 60 s, the robot held near the start for 3 min
+    pub approach_view_timeout: f64,
     /// s without progress (progress_epsilon of movement or a 0.3 rad turn) before a goal is given up
     pub progress_timeout: f64,
     pub progress_epsilon: f64,
@@ -142,6 +145,7 @@ impl Default for ExplorerParams {
     fn default() -> Self {
         Self {
             goal_timeout: 60.0,
+            approach_view_timeout: 0.0,
             progress_timeout: 15.0,
             progress_epsilon: 0.1,
             closing_timeout: 30.0,
@@ -1136,7 +1140,14 @@ impl ExplorerPolicy {
             // ban there blacklisted where the robot stood; replay of 185031: five 60 s waits on turns)
             let turn = a.kind == GoalKind::Turn;
             if !a.cancelling && a.accepted {
-                if now - a.started > if turn { TURN_TIMEOUT } else { p.goal_timeout } {
+                let limit = if turn {
+                    TURN_TIMEOUT
+                } else if a.kind == GoalKind::Approach && p.approach_view_timeout > 0.0 {
+                    p.approach_view_timeout.min(p.goal_timeout)
+                } else {
+                    p.goal_timeout
+                };
+                if now - a.started > limit {
                     abandon = Some((a.goal, CancelReason::Timeout, !turn));
                 } else if now - a.last_progress > p.progress_timeout || closing_stalled {
                     abandon = Some((a.goal, CancelReason::NoProgress, !turn));
@@ -2339,6 +2350,27 @@ mod tests {
     }
 
     #[test]
+    fn a_stuck_approach_view_is_given_up_after_approach_view_timeout() {
+        let g = room();
+        let p = ExplorerParams { goal_timeout: 200.0, closing_timeout: 0.0, approach_view_timeout: 25.0, ..approach_params() };
+        let mut e = ExplorerPolicy::new(p, 0.0);
+        let hints = [HINT];
+        let a = sent(&e.tick(0.0, with_markers(input(&g, Pose2::new(2.5, 1.0, 0.0), None, 0.0), &hints))).unwrap();
+        e.goal_accepted((a.x, a.y));
+        // turning (progress) but never getting there
+        let mut cancelled = None;
+        for k in 1..60 {
+            let acts = e.tick(k as f64, with_markers(input(&g, Pose2::new(2.5, 1.0, 0.4 * k as f64), None, k as f64), &hints));
+            if acts.contains(&Action::Cancel(CancelReason::Timeout)) {
+                cancelled = Some(k);
+                break;
+            }
+        }
+        let k = cancelled.expect("view timeout");
+        assert!((25..=27).contains(&k), "{k}");
+    }
+
+    #[test]
     fn viewpoints_skip_obstacles_and_hints_are_ignored_when_off() {
         let mut g = room();
         // a box where the head-on view at 1.3 m (and 1.04 m, 1.625 m) would stand
@@ -2405,6 +2437,7 @@ impl ExplorerParams {
         use crate::{ApproachParams, CoverageParams, ExploreParams};
         ExplorerParams {
             goal_timeout: p.f64("goal_timeout", 60.0),
+            approach_view_timeout: p.f64("approach_view_timeout", 0.0),
             progress_timeout: p.f64("progress_timeout", 15.0),
             closing_timeout: p.f64("closing_timeout", 30.0),
             closing_epsilon: p.f64("closing_epsilon", 0.25),

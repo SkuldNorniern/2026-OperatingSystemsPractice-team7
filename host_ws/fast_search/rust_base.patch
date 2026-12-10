@@ -1,0 +1,197 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index e24469c..66e91f3 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -666,6 +666,13 @@ dependencies = [
+ name = "tb4_scan"
+ version = "0.1.0"
+ 
++[[package]]
++name = "tb4_search"
++version = "0.1.0"
++dependencies = [
++ "tb4_core",
++]
++
+ [[package]]
+ name = "tb4_sim"
+ version = "0.1.0"
+diff --git a/Cargo.toml b/Cargo.toml
+index 2493d9d..c541fd4 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -5,7 +5,7 @@ members = ["crates/*"]
+ # build them with `-p tb4_draw`, `-p tb4_viewer` or `--workspace`
+ default-members = [
+     "crates/tb4_aruco", "crates/tb4_control", "crates/tb4_core", "crates/tb4_explore", "crates/tb4_markers",
+-    "crates/tb4_planning", "crates/tb4_scan", "crates/tb4_sim", "crates/tb4_slam",
++    "crates/tb4_planning", "crates/tb4_scan", "crates/tb4_search", "crates/tb4_sim", "crates/tb4_slam",
+ ]
+ exclude = ["host_ws", "rpi4_ws"]
+ 
+diff --git a/host_ws/ros2_ws/src/team7_bringup/config/team7.yaml b/host_ws/ros2_ws/src/team7_bringup/config/team7.yaml
+index a90cd21..ddeb363 100644
+--- a/host_ws/ros2_ws/src/team7_bringup/config/team7.yaml
++++ b/host_ws/ros2_ws/src/team7_bringup/config/team7.yaml
+@@ -179,6 +179,53 @@ explorer:
+     approach_max_failures: 3  # failed viewpoints before giving up: all three approach views get tried (was 2)
+     approach_blacklist_duration: 300.0  # s a given-up marker is ignored, so a decoy cannot trap the robot
+ 
++fast_search:
++  # explorer:=fast_search. Unknown start pose: spin once, localize the SLAM map in the room reference, then visit
++  # camera-coverage viewpoints in a loop tour (crates/tb4_search). Stops when the mission reports DONE.
++  ros__parameters:
++    map_frame: map
++    base_frame: base_link
++    map_topic: /map
++    approach_topic: /team7/marker_approach
++    period: 0.2               # s per decision tick
++    reference: drawing        # drawing (room model below) | none (live map only) | path to a map.yaml saved in this room
++    reference_resolution: 0.05
++    # room model from the room drawing, room frame: origin at the inner bottom-left corner, x along the long wall,
++    # y toward the wall with the pillars. Rectangles are flat lists x0, y0, x1, y1, ... (m)
++    room_width: 19.0
++    room_height: 10.9
++    room_obstacles: [0.0, 10.45, 0.32, 10.9,  7.47, 10.39, 8.0, 10.9,  15.54, 10.39, 16.03, 10.9,  18.88, 3.7, 19.0, 10.45]
++    room_keepout: [2.1, 1.25, 15.2, 9.0]   # hatched central area inside the lane loop: no viewpoints or paths there
++    keepout_is_solid: false   # true if the lidar sees the central area (then markers on its faces are searched too)
++    reference_keepout: [0.0, 0.0, 0.0, 0.0]  # keep-out rectangles in a saved reference map's frame (all zero = none)
++    # camera: rust_base reads 10 cm markers to about 2.5 m; OAK-D preview half field of view about 34.5 deg
++    camera_range: 2.3
++    half_fov_deg: 34.5
++    fov_use: 0.8              # share of the field of view one look counts on (heading error margin)
++    max_incidence_deg: 62.0   # steepest view of a wall that still reads a marker
++    min_clearance: 0.45       # m, viewpoints keep this clearance from walls
++    drive_clearance: 0.25
++    min_gain: 8               # wall cells (0.1 m) a viewpoint must add
++    min_look_targets: 4
++    coverage_goal: 0.96
++    speed: 0.25               # m/s and rad/s for tour time estimates
++    turn_rate: 0.45
++    look_dwell: 0.8           # s still after each look, so the detector and mapper get sharp frames
++    look_seen_skip: 0.7       # skip a look when this share of its wall was already seen on the way
++    max_seen_turn_rate: 0.35  # rad/s, coverage counts only below this turn rate (marker_mapper max_turn_rate 0.3)
++    spin_steps: 3             # start spin in 120 deg goals
++    relocate_dist: 1.5        # m to move when the room match is ambiguous
++    relocate_tries: 2
++    ambiguity_ratio: 0.9      # runner-up match at this share of the best = ambiguous
++    min_match_score: 0.45
++    goal_timeout_base: 20.0   # s plus 1.5 x distance / goal_timeout_speed
++    goal_timeout_speed: 0.1
++    approach: true            # close views of a marker seen but not yet confirmed
++    approach_standoff: 1.0
++    approach_spread: 0.4      # rad either side of the marker normal
++    approach_timeout: 30.0
++    approach_dwell: 1.2
++
+ velocity_guard:
+   ros__parameters:
+     input_topic: /cmd_vel_filtered
+diff --git a/host_ws/ros2_ws/src/team7_bringup/launch/team7.launch.py b/host_ws/ros2_ws/src/team7_bringup/launch/team7.launch.py
+index cd42803..a7d3824 100644
+--- a/host_ws/ros2_ws/src/team7_bringup/launch/team7.launch.py
++++ b/host_ws/ros2_ws/src/team7_bringup/launch/team7.launch.py
+@@ -14,7 +14,9 @@ from launch_ros.substitutions import FindPackageShare
+ from nav2_common.launch import RewrittenYaml
+ 
+ ARGS = [
+-    ('explorer', 'team7', 'team7 | explore_lite | none'),
++    ('explorer', 'team7', 'team7 | fast_search (known room, unknown start, see tb4_search) | explore_lite | none'),
++    ('search_reference', '', 'fast_search room reference: empty = team7.yaml (drawing), none, or a saved map.yaml'),
++    ('nav2_speed', '0.18', 'Regulated Pure Pursuit desired_linear_vel in m/s (nav:=nav2 / lazy_nav2); velocity_guard caps 0.30'),
+     ('nav', 'nav2', 'nav2 (NavFn + RPP) | lazy_nav2 (our Lazy Theta* + Nav2 RPP) | team7 (Lazy Theta* + our MPPI, no Nav2)'),
+     ('aruco', 'opencv', 'opencv (aruco_opencv) | team7 (our detector)'),
+     ('slam_backend', 'toolbox', 'toolbox (slam_toolbox) | team7 (our SLAM)'),
+@@ -135,7 +137,8 @@ def setup(context):
+                             parameters=[team7_yaml, *overlay], output='screen'))
+     if use_nav2:
+         nav2_params = RewrittenYaml(source_file=cfg('nav2.yaml'),
+-            param_rewrites={'default_nav_to_pose_bt_xml': cfg('navigate_forward.xml')}, convert_types=True)
++            param_rewrites={'default_nav_to_pose_bt_xml': cfg('navigate_forward.xml'),
++                            'desired_linear_vel': arg('nav2_speed')}, convert_types=True)
+         nav_nodes = []
+         for package, executable in NAV2_SERVERS:
+             remaps = [('/global_costmap/scan', '/scan'), ('/local_costmap/scan', '/scan')]
+@@ -203,6 +206,11 @@ def setup(context):
+                                   'nav_action': nav_action,
+                                   'costmap_topic': '/global_costmap/costmap' if use_nav2 else '/map'}],  # frontiers need the map's unknown cells; the planner costmap (9cf4788) removed them
+                               output='screen'))
++    elif explorer == 'fast_search':
++        explorers.append(Node(package='team7_nodes', executable='fast_search', name='fast_search',
++                              parameters=[team7_yaml, *overlay, {'nav_action': nav_action},
++                                          *([{'reference': val('search_reference')}] if val('search_reference') else [])],
++                              output='screen'))
+     elif explorer == 'explore_lite':
+         explorers.append(Node(package='explore_lite', executable='explore', name='explore_node',
+                               parameters=[cfg('explore_lite.yaml')], output='screen'))
+diff --git a/host_ws/ros2_ws/src/team7_nodes/CMakeLists.txt b/host_ws/ros2_ws/src/team7_nodes/CMakeLists.txt
+index 2814fd7..610a71a 100644
+--- a/host_ws/ros2_ws/src/team7_nodes/CMakeLists.txt
++++ b/host_ws/ros2_ws/src/team7_nodes/CMakeLists.txt
+@@ -10,7 +10,7 @@ find_program(CARGO cargo HINTS "$ENV{HOME}/.cargo/bin" REQUIRED)
+ 
+ set(CARGO_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/cargo")
+ set(CARGO_PROFILE colcon)
+-set(TEAM7_BINARIES marker_mapper explorer mission scan_filter navigator slam aruco_detector velocity_guard)
++set(TEAM7_BINARIES marker_mapper explorer fast_search mission scan_filter navigator slam aruco_detector velocity_guard)
+ 
+ add_custom_target(cargo_build ALL
+   # cargo cant use make jobserver from here
+diff --git a/host_ws/ros2_ws/src/team7_nodes/Cargo.lock b/host_ws/ros2_ws/src/team7_nodes/Cargo.lock
+index b503945..c67056b 100644
+--- a/host_ws/ros2_ws/src/team7_nodes/Cargo.lock
++++ b/host_ws/ros2_ws/src/team7_nodes/Cargo.lock
+@@ -995,6 +995,13 @@ dependencies = [
+ name = "tb4_scan"
+ version = "0.1.0"
+ 
++[[package]]
++name = "tb4_search"
++version = "0.1.0"
++dependencies = [
++ "tb4_core",
++]
++
+ [[package]]
+ name = "tb4_slam"
+ version = "0.1.0"
+@@ -1016,6 +1023,7 @@ dependencies = [
+  "tb4_markers",
+  "tb4_planning",
+  "tb4_scan",
++ "tb4_search",
+  "tb4_slam",
+  "zune-jpeg",
+ ]
+diff --git a/host_ws/ros2_ws/src/team7_nodes/Cargo.toml b/host_ws/ros2_ws/src/team7_nodes/Cargo.toml
+index 40ff99a..451987a 100644
+--- a/host_ws/ros2_ws/src/team7_nodes/Cargo.toml
++++ b/host_ws/ros2_ws/src/team7_nodes/Cargo.toml
+@@ -20,6 +20,7 @@ tb4_planning = { path = "../../../../crates/tb4_planning" }
+ tb4_control = { path = "../../../../crates/tb4_control" }
+ tb4_slam = { path = "../../../../crates/tb4_slam" }
+ tb4_aruco = { path = "../../../../crates/tb4_aruco" }
++tb4_search = { path = "../../../../crates/tb4_search" }
+ zune-jpeg = "0.5.15"                # decode compressed camera images
+ 
+ [profile.colcon]
+diff --git a/host_ws/ros2_ws/src/team7_nodes/src/lib.rs b/host_ws/ros2_ws/src/team7_nodes/src/lib.rs
+index a18e2bc..c0913dc 100644
+--- a/host_ws/ros2_ws/src/team7_nodes/src/lib.rs
++++ b/host_ws/ros2_ws/src/team7_nodes/src/lib.rs
+@@ -142,6 +142,15 @@ impl Params<'_> {
+         }
+     }
+ 
++    /// a double array parameter (an integer array is taken too); empty when unset
++    pub fn f64_list(&self, name: &str) -> Vec<f64> {
++        match self.raw(name) {
++            ParameterValue::DoubleArray(v) => v,
++            ParameterValue::IntegerArray(v) => v.into_iter().map(|x| x as f64).collect(),
++            _ => Vec::new(),
++        }
++    }
++
+     pub fn string_list(&self, name: &str) -> Vec<String> {
+         match self.raw(name) {
+             ParameterValue::StringArray(v) => v,

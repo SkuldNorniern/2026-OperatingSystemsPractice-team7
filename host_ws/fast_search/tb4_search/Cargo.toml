@@ -1,0 +1,10 @@
+[package]
+name = "tb4_search"
+version = "0.1.0"
+description = "Fast ArUco search in a known room: global localization against a room model, camera-coverage viewpoints and tour order (no ROS)"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+tb4_core = { path = "../tb4_core" }

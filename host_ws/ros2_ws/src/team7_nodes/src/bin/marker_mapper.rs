@@ -104,6 +104,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             pnp_only_max_consistency: p.f64("pnp_only_max_consistency", 14.0),
             glass_max_resid: p.f64("glass_max_resid", 0.0),
             pnp_agree_m: p.f64("pnp_agree_m", 0.0),
+            follow_ratio: p.f64("follow_ratio", 0.0),
             ray_agree_m: p.f64("ray_agree_m", 0.0),
             ray_resid_m: p.f64("ray_resid_m", 0.0),
             tri_position: p.bool("tri_position", false),

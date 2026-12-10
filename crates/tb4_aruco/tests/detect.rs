@@ -304,3 +304,21 @@ fn barcode_stripes_rejected() {
     assert_eq!(found.iter().map(|m| m.id).collect::<Vec<_>>(), vec![42]);
     assert_eq!(Detector::new(no_stripe_filter()).detect(&scene(250, 250, &ms, 0.0, 0, 0), &dict).len(), 3);
 }
+
+// DetectorParams::field(): a printed id 0 (barcode-like code) reads, which the default's barcode filter
+// drops, and a quad three times longer than wide (the chair-back label read as id 0 was 3.2-3.75 long)
+// is dropped by the quality gate
+#[test]
+fn field_params_read_id_0_and_drop_a_stretched_quad() {
+    let dict = Dictionary::aruco_original();
+    let id0 = scene(120, 120, &[(0, square_corners(60.0, 60.0, 30.0, 0.1))], 0.7, 0, 0);
+    assert!(detect(&id0).is_empty());
+    let found = Detector::new(DetectorParams::field()).detect(&id0, &dict);
+    assert_eq!(found.iter().map(|m| m.id).collect::<Vec<_>>(), vec![0]);
+
+    let stretched = [[15.0, 45.0], [105.0, 45.0], [105.0, 75.0], [15.0, 75.0]];
+    let img = scene(120, 120, &[(42, stretched)], 0.7, 0, 0);
+    let ungated = DetectorParams { min_quality: 0.0, ..DetectorParams::field() };
+    assert_eq!(Detector::new(ungated).detect(&img, &dict).iter().map(|m| m.id).collect::<Vec<_>>(), vec![42]);
+    assert!(Detector::new(DetectorParams::field()).detect(&img, &dict).is_empty());
+}

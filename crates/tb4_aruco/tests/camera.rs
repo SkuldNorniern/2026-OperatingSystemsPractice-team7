@@ -1,4 +1,4 @@
-use tb4_aruco::{CameraModel, Marker, estimate_range, marker_bearing};
+use tb4_aruco::{CameraModel, Marker, estimate_range, marker_bearing, marker_facing};
 
 fn cam() -> CameraModel {
     let k = [200.0, 0.0, 124.5, 0.0, 201.0, 125.5, 0.0, 0.0, 1.0];
@@ -70,6 +70,33 @@ fn bearing_and_range() {
     assert!(close(marker_bearing(&m, &c), truth, 1e-5));
     let r = estimate_range(&m, &c, side);
     assert!((r - n).abs() / n < 0.01, "range {r} vs {n}");
+}
+
+#[test]
+fn facing_of_a_turned_marker() {
+    let c = cam();
+    let side = 0.1;
+    let centre = [0.3f64, -0.1, 1.5];
+    for deg in [0.0f64, 20.0, 40.0, 60.0] {
+        let (s, co) = deg.to_radians().sin_cos();
+        let local = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]];
+        let corners = local.map(|[x, y]| {
+            let (px, py) = (x * side, y * side);
+            project(&c, [centre[0] + co * px, centre[1] + py, centre[2] - s * px])
+        });
+        let m = Marker { id: 1, corners, hamming: 0 };
+        // face normal (x axis cross y axis), toward the camera
+        let n = [-s, 0.0, -co];
+        let r = (centre[0] * centre[0] + centre[1] * centre[1] + centre[2] * centre[2]).sqrt();
+        let truth = (-(n[0] * centre[0] + n[1] * centre[1] + n[2] * centre[2]) / r).acos();
+        let f = marker_facing(&m, &c, side).expect("facing");
+        assert!((f.incidence - truth).abs() < 1.5f64.to_radians(), "{deg} deg: {:.1} vs {:.1}", f.incidence.to_degrees(), truth.to_degrees());
+        assert!(close(f.normal, n, 0.03), "{deg} deg: normal {:?} vs {n:?}", f.normal);
+        // the axis tip is off the centre, on the side the face turns to
+        let ctr = m.center();
+        let dx = f.axis_tip[0] - ctr[0] as f64;
+        assert!(deg == 0.0 || dx < 0.0, "{deg} deg: tip dx {dx}");
+    }
 }
 
 #[test]

@@ -8,8 +8,6 @@ sys.path.insert(0,str(ROOT/'sim/gazebo/native_sim'))
 def parser():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--version',choices=['v1'],default='v1')
-    ap.add_argument('--strategy', choices=['farthest', 'perimeter'], default='perimeter',
-                    help='Use farthest-free scans or the legacy perimeter mission')
     mode=ap.add_mutually_exclusive_group();mode.add_argument('--execute',action='store_true');mode.add_argument('--check',action='store_true')
     ap.add_argument('--config',type=Path,default=Path(__file__).with_name('robot_config.json'))
     ap.add_argument('--marker-size',type=float,help='Actual outer black marker side length in metres (same size for all unspecified IDs)')
@@ -28,7 +26,6 @@ def parser():
     ap.add_argument('--nav2',action='store_true',help='Use the existing Nav2 actions for navigation and rotation')
     ap.add_argument('--rust-navigation', action='store_true', help=argparse.SUPPRESS)
     ap.add_argument('--marker-slowdown', action='store_true', help=argparse.SUPPRESS)
-    ap.add_argument('--contact-map', action='store_true', help=argparse.SUPPRESS)
     ap.add_argument('--interior-explorer', type=Path, help=argparse.SUPPRESS)
     ap.add_argument('--interior-params', type=Path, help=argparse.SUPPRESS)
     ap.add_argument('--interior-xy-tree', type=Path, help=argparse.SUPPRESS)
@@ -44,8 +41,6 @@ def load_config(ap, args, *, require_room_size=True):
     if args.marker_ids is not None:
         cfg['marker_ids'] = args.marker_ids
     if args.dictionary:cfg['dictionary']=args.dictionary
-    if args.strategy == 'farthest':
-        cfg['expected_targets'] = 3
     ids = cfg.get('marker_ids') or [int(key) for key in cfg.get('marker_sizes', {})]
     if ids and (len(ids) != 3 or len(set(ids)) != 3 or any(not 0 <= i <= 32767 for i in ids)):
         ap.error('Provide three distinct nonnegative marker IDs')
@@ -81,21 +76,14 @@ def wait_for_inputs(adapter, args, mission=None):
                       'errors': adapter.errors.copy(), 'received': list(adapter.gate.fresh)}), flush=True)
     return False
 
-def main(argv=None):
-    ap=parser();args=ap.parse_args(argv)
-    farthest = args.strategy == 'farthest'
-    if farthest and not args.nav2:
-        ap.error('Farthest-free exploration requires --nav2.')
-    cfg=load_config(ap,args,require_room_size=not farthest and not args.interior_explorer)
+def main():
+    ap=parser();args=ap.parse_args();cfg=load_config(ap,args,require_room_size=not args.interior_explorer)
     try:
         import rclpy
         from rclpy.signals import SignalHandlerOptions
         from ros_transport import ROSAdapter
     except ImportError as e:ap.exit(2,f'ROS 2 Python unavailable: {e}\nRun on a ROS-enabled Ubuntu host or TurtleBot, not the Gazebo-only Mac.\n')
     from mission import Mission
-    if farthest:
-        from farthest_explorer import FarthestExplorer
-        Mission = FarthestExplorer
     args.config=cfg;args.external_map=True;args.max_seconds=args.time_limit;args.max_sim_seconds=0
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     adapter=ROSAdapter(args)

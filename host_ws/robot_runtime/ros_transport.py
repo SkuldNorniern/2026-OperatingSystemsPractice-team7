@@ -64,7 +64,7 @@ class ROSAdapter:
         self.node.create_subscription(CameraInfo,self.args.camera_info_topic,self.info_cb,qos_profile_sensor_data)
         self.node.create_subscription(CompressedImage if self.args.image_topic.endswith('/compressed') else Image,self.args.image_topic,self.image_cb,qos_profile_sensor_data)
         map_qos=QoSProfile(depth=1,reliability=ReliabilityPolicy.RELIABLE,durability=DurabilityPolicy.TRANSIENT_LOCAL)
-        if mission is not None and (self.args.contact_map or self.args.interior_explorer):
+        if mission is not None and self.args.interior_explorer:
             from irobot_create_msgs.msg import HazardDetection, HazardDetectionVector
             self.bump_type = HazardDetection.BUMP
             self.navigation_map_pub = self.node.create_publisher(OccupancyGrid, CONTACT_MAP_TOPIC, map_qos)
@@ -115,7 +115,7 @@ class ROSAdapter:
         clear.action = self.Marker.DELETEALL
         result = [clear]
         for key, target in markers.items():
-            confirmed = target.get('confirmed', target['observations'] >= 2)
+            confirmed = target['observations'] >= 2
             namespace = 'target_confirmed' if confirmed else 'target_tentative'
             color = (0.25, 0.65, 1.0) if key in visited else (
                 (0.15, 0.95, 0.30) if confirmed else (1.0, 0.70, 0.15))
@@ -150,8 +150,7 @@ class ROSAdapter:
             return
         limit = 0.0
         if not self.closed:
-            if self.mission is not None and (self.mission.state == 'VISIT_MARKER'
-                                             or getattr(self.mission, 'marker_key', None) is not None):
+            if self.mission is not None and self.mission.state == 'VISIT_MARKER':
                 limit = MARKER_APPROACH_PERCENT
             elif now < self.slow_until:
                 limit = MARKER_SLOW_PERCENT
@@ -335,11 +334,7 @@ class ROSAdapter:
                     except (TypeError, ValueError) as error:
                         self.error('depth', error)
                 self.mission.image_cb(normalized)
-        except Exception as e:
-            self.error('camera', e)
-            missed = getattr(self.mission, 'image_missed', None)
-            if missed is not None:
-                missed(m)
+        except Exception as e:self.error('camera',e)
     def readiness_blockers(self):
         now = time.monotonic()
         blockers = {}
@@ -453,7 +448,7 @@ class ROSAdapter:
         self.nav_failures = 0
         return True
 
-    def navigate(self,goal,pose,*,direct=False,retry=True):
+    def navigate(self,goal,pose,*,direct=False):
         if not self.ready():
             return False
         if goal != self.nav_destination:
@@ -481,9 +476,6 @@ class ROSAdapter:
         try:
             reached = self.motion.navigate(self.nav_step, pose)
         except Nav2GoalError as error:
-            if not retry:
-                self.nav_step = None
-                raise
             self.nav_failures += 1
             delay = 2.0 if self.nav_failures <= 2 else 10.0
             self.mission.event('nav_goal_retry', goal=self.nav_step, retry=self.nav_failures,

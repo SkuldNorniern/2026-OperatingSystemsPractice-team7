@@ -12,7 +12,7 @@ from nav2_motion import RustBaseMotion
 
 def prepare_bringup(source, prefix, *, map_frame, map_topic, base_frame='base_link',
                     compressed_camera=True, camera_info_topic='/oakd/rgb/preview/camera_info',
-                    rust_backend=False, contact_map=False, farthest=False):
+                    rust_backend=False, contact_map=False):
     package = 'team7_bringup'
     share = prefix / 'share' / package
     shutil.copytree(source, share)
@@ -25,7 +25,7 @@ def prepare_bringup(source, prefix, *, map_frame, map_topic, base_frame='base_li
                     camera_info_topic=camera_info_topic)
     guard = params['velocity_guard']['ros__parameters']
     max_forward = guard['max_forward']
-    max_turn = min(guard['max_turn'], .42 if farthest else .35)
+    max_turn = min(guard['max_turn'], .35)
     guard['max_turn'] = max_turn
     if rust_backend:
         navigator = params['navigator']['ros__parameters']
@@ -35,8 +35,6 @@ def prepare_bringup(source, prefix, *, map_frame, map_topic, base_frame='base_li
                          goal_tolerance_yaw=RustBaseMotion.yaw_tolerance)
         if contact_map:
             navigator['map_topic'] = CONTACT_MAP_TOPIC
-        if farthest:
-            navigator['allow_unknown'] = False
     config.write_text(yaml.safe_dump(params, sort_keys=False))
 
     slam_path = share / 'config/slam.yaml'
@@ -53,8 +51,7 @@ def prepare_bringup(source, prefix, *, map_frame, map_topic, base_frame='base_li
         for name in ('local_costmap', 'global_costmap'):
             nav[name][name]['ros__parameters']['static_layer']['map_topic'] = CONTACT_MAP_TOPIC
     controller = nav['controller_server']['ros__parameters']
-    controller['FollowPath'].update(desired_linear_vel=max_forward,
-                                    rotate_to_heading_angular_vel=min(max_turn, .35))
+    controller['FollowPath'].update(desired_linear_vel=max_forward, rotate_to_heading_angular_vel=max_turn)
     controller['goal_checker_plugins'].append('position_only_checker')
     controller['position_only_checker'] = dict(controller['general_goal_checker'], yaw_goal_tolerance=math.pi)
     behavior = nav['behavior_server']['ros__parameters']
@@ -70,10 +67,6 @@ def prepare_bringup(source, prefix, *, map_frame, map_topic, base_frame='base_li
                                         regulated_linear_scaling_min_radius=1.)
         smoother['max_accel'] = [.24, 0., .5]
         smoother['max_decel'][2] = -.5
-        if farthest:
-            for name in ('local_costmap', 'global_costmap'):
-                nav[name][name]['ros__parameters']['inflation_layer']['inflation_radius'] = .30
-            controller['FollowPath']['cost_scaling_dist'] = .27
     nav_path.write_text(yaml.safe_dump(nav, sort_keys=False))
     forward = share / 'config/navigate_forward.xml'
     tree = ET.parse(forward)

@@ -9,6 +9,8 @@ use crate::{Coverage, CoverageParams, ExploreParams, Frontier, View, find_fronti
 
 /// a lookahead pick still counts when a frontier this close to it is open when its goal succeeds (m)
 const CHAIN_RADIUS: f64 = 1.0;
+/// s without a robot pose that counts as a gap rather than a slow tick
+const POSE_GAP: f64 = 1.0;
 /// m and count: at most LOOK_TURNS look turns within LOOK_SPOT of a spot (a view sees ~0.6 m of a 1.6 m wall piece
 /// at 0.6 m; the second turn takes the rest instead of driving to the next viewpoint)
 const LOOK_SPOT: f64 = 0.75;
@@ -330,6 +332,9 @@ pub struct ExplorerPolicy {
     trail: Vec<(f64, f64, f64)>,
     /// spots a look turn was made from
     look_spots: Vec<(f64, f64)>,
+    /// time of the last tick with a robot pose, and whether its loss was reported
+    pose_at: Option<f64>,
+    pose_lost: bool,
     /// approach-on-sight seconds spent this mission (see ExplorerParams::approach_budget)
     approach_spent: f64,
     last_tick: Option<f64>,
@@ -379,6 +384,8 @@ impl ExplorerPolicy {
             reached: Vec::new(),
             trail: Vec::new(),
             look_spots: Vec::new(),
+            pose_at: None,
+            pose_lost: false,
             approach_spent: 0.0,
             last_tick: None,
             active: None,
@@ -916,10 +923,28 @@ impl ExplorerPolicy {
         let robot = match input.robot {
             Ok(r) => r,
             Err(e) => {
-                out.push(Action::Warn(format!("no robot pose yet: {e}")));
+                if !self.pose_lost {
+                    out.push(Action::Warn(format!("no robot pose: {e}; waiting")));
+                    self.pose_lost = true;
+                }
                 return;
             }
         };
+        // a gap without a pose (robot silent) is no time the goal had: its timers move on by it, or the goal would fail
+        // "no progress" the moment the robot is back
+        if std::mem::take(&mut self.pose_lost)
+            && let Some(prev) = self.pose_at
+            && now - prev > POSE_GAP
+        {
+            let gap = now - prev;
+            if let Some(a) = self.active.as_mut() {
+                a.started += gap;
+                a.last_progress += gap;
+                a.last_closer += gap;
+            }
+            out.push(Action::Info(format!("robot pose back after {gap:.1} s; the goal's timers moved on by it")));
+        }
+        self.pose_at = Some(now);
         let p = self.p.clone();
         // frontiers come from the SLAM map: the planner costmap has no unknown cells, so it removed them (9cf4788).
         // The costmap still vetoes frontier goals it blocks (bumps, forbidden zones, live scan obstacles).
@@ -1829,6 +1854,29 @@ mod tests {
         };
         assert!(run(0.0).is_some(), "off: the same frontier again");
         assert!(run(1.5).is_none(), "on: skipped");
+    }
+
+    #[test]
+    fn a_silent_robot_pauses_the_goal_instead_of_failing_it() {
+        let g = corridor(1.0, 5.0, false, true);
+        let robot = Pose2::new(3.6, 1.5, 0.0);
+        let mut e = ExplorerPolicy::new(ExplorerParams { look_around_turns: 0, ..params() }, 0.0);
+        let goal = sent(&e.tick(0.0, input(&g, robot, None, 0.0))).expect("first goal");
+        e.goal_accepted((goal.x, goal.y));
+        // 60 s without a pose: one warning, nothing cancelled
+        let mut warns = 0;
+        for k in 1..=240 {
+            let t = k as f64 * 0.25;
+            let mut i = input(&g, robot, None, t);
+            i.robot = Err("robot silent".into());
+            let acts = e.tick(t, i);
+            warns += acts.iter().filter(|a| matches!(a, Action::Warn(_))).count();
+            assert!(!acts.iter().any(|a| matches!(a, Action::Cancel(_))), "cancelled while silent at {t}");
+        }
+        assert_eq!(warns, 1);
+        // back, not moved yet: the goal is not given up for "no progress" at once
+        let acts = e.tick(60.25, input(&g, robot, None, 60.25));
+        assert!(!acts.iter().any(|a| matches!(a, Action::Cancel(_))), "{acts:?}");
     }
 
     #[test]

@@ -63,6 +63,9 @@ pub struct Mppi {
     rotating: bool,
     /// turn rate of the last returned command; a direct turn's acceleration limit counts from it (see `direct_turn`)
     last_w: f64,
+    /// stepped final turn (turn_step): yaw where the current step began, and control periods of hold left
+    step_from: Option<f64>,
+    hold_left: u32,
     step: u64,
     u: Vec<Control>,
     ctrl: Vec<Control>,
@@ -201,6 +204,8 @@ impl Mppi {
             settled: 0,
             rotating: false,
             last_w: 0.0,
+            step_from: None,
+            hold_left: 0,
             step: 0,
             u: Vec::new(),
             ctrl: Vec::new(),
@@ -232,6 +237,8 @@ impl Mppi {
         self.xy_reached = false;
         self.settled = 0;
         self.rotating = false;
+        self.step_from = None;
+        self.hold_left = 0;
     }
 
     pub fn reset(&mut self) {
@@ -343,6 +350,37 @@ impl Mppi {
         Command { v: 0.0, w, goal_reached: false, best_cost: 0.0, collision_free: true }
     }
 
+    /// stepped final turn: after each `turn_step` of turning, stand still for `turn_hold`. A still command while
+    /// holding, None to turn on. The last part of the turn (under half a step) goes in one
+    fn turn_step_hold(&mut self, state: &RobotState, err: f64) -> Option<Command> {
+        let p = &self.params;
+        if p.turn_step <= 0.0 {
+            return None;
+        }
+        let still = || Command { v: 0.0, w: 0.0, goal_reached: false, best_cost: 0.0, collision_free: true };
+        if self.hold_left > 0 {
+            self.hold_left -= 1;
+            self.last_w = 0.0;
+            self.u.fill(Control::ZERO);
+            self.traj.clear();
+            return Some(still());
+        }
+        if err.abs() <= 0.5 * p.turn_step {
+            self.step_from = None;
+            return None;
+        }
+        let from = *self.step_from.get_or_insert(state.pose.yaw);
+        if wrap_angle(state.pose.yaw - from).abs() >= p.turn_step {
+            self.step_from = None;
+            self.hold_left = (p.turn_hold / p.dt).ceil() as u32;
+            self.last_w = 0.0;
+            self.u.fill(Control::ZERO);
+            self.traj.clear();
+            return Some(still());
+        }
+        None
+    }
+
     fn halt(&mut self, cmd: Command) -> Command {
         self.u.fill(Control::ZERO);
         self.traj.clear();
@@ -437,6 +475,9 @@ impl Mppi {
         if p.direct_turn_gain > 0.0
             && let Some(e) = turn_err
         {
+            if align && let Some(cmd) = self.turn_step_hold(state, e) {
+                return cmd;
+            }
             return self.direct_turn(state, e);
         }
         let p = &self.params;

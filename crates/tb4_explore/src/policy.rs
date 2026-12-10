@@ -9,6 +9,8 @@ use crate::{Coverage, CoverageParams, ExploreParams, Frontier, View, find_fronti
 
 /// a lookahead pick still counts when a frontier this close to it is open when its goal succeeds (m)
 const CHAIN_RADIUS: f64 = 1.0;
+/// rad: a view looking at a visited view's patch from further round than this is a different side
+const VISITED_SIDE: f64 = 1.0;
 /// bumps that give up a frontier goal (and ban it)
 const FRONTIER_BUMPS: u32 = 2;
 /// s an approach with every viewpoint done waits (the robot at its last view) before it is given up
@@ -330,8 +332,9 @@ pub struct ExplorerPolicy {
     /// explorer reads, so frontiers and views behind them are not chased again
     marks: Vec<(f64, f64)>,
     coverage: Coverage,
-    /// targets of view goals reached: a view of the same patch is not sent again
-    visited_views: Vec<(f64, f64)>,
+    /// targets of view goals reached, with the direction the view looked at them (rad): a view of the same patch
+    /// from the same side is not sent again
+    visited_views: Vec<((f64, f64), f64)>,
     /// wall cells sent on a patrol goal, with the time their cooldown ends
     patrolled: Vec<((f64, f64), f64)>,
     /// goals that were reached (for the revisit penalty)
@@ -834,9 +837,10 @@ impl ExplorerPolicy {
             // Retrying reached views after 60 s was slower.
             let view_reached = status == NavStatus::Succeeded && finished.as_ref().is_some_and(|a| a.view_target.is_some());
             if status == NavStatus::Succeeded
-                && let Some(t) = finished.as_ref().and_then(|a| a.view_target)
+                && let Some(a) = finished.as_ref()
+                && let Some(t) = a.view_target
             {
-                self.visited_views.push(t);
+                self.visited_views.push((t, (t.1 - a.goal.1).atan2(t.0 - a.goal.0)));
             }
             let was_turn = finished.as_ref().is_some_and(|a| a.kind == GoalKind::Turn);
             if let Some((key, slot)) = finished.and_then(|a| a.approach) {
@@ -1061,7 +1065,15 @@ impl ExplorerPolicy {
                 .views(m, (robot.x, robot.y), cp)
                 .into_iter()
                 .chain(self.coverage.floor_views(m, (robot.x, robot.y), cp))
-                .filter(|v| self.visited_views.iter().all(|t| dist(*t, v.target) > 0.6))
+                // by side, not only by place: the faces of a 0.4 m pillar or box are under 0.6 m apart, and one
+                // view of the front hid the sides for the rest of the run (lab sim: two markers on such faces
+                // never seen, all wall views done)
+                .filter(|v| {
+                    self.visited_views.iter().all(|(t, dir)| {
+                        let turn = v.yaw - dir;
+                        dist(*t, v.target) > 0.6 || turn.sin().atan2(turn.cos()).abs() > VISITED_SIDE
+                    })
+                })
                 .filter(|v| v.distance >= p.view_min_distance || v.cells >= p.view_min_cells)
                 .filter(|v| blacklist.iter().all(|b| dist(*b, (v.x, v.y)) > p.explore.blacklist_radius))
                 // abort zones are for frontiers past glass / gaps; camera views stand inside the room

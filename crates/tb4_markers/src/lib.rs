@@ -945,7 +945,10 @@ impl Tracker {
         let disc = ((cxx - cyy).powi(2) / 4.0 + cxy * cxy).sqrt();
         let (l1, l2) = ((cxx + cyy) / 2.0 + disc, (cxx + cyy) / 2.0 - disc);
         if l1 <= 0.0 || l2 / l1 > 0.15 {
-            return Some(fallback);
+            // no line: a corner or a small box. The cells by free space right at the marker point to it, and their
+            // sum is the face normal; falling back to the view direction aimed the approach 50 deg off a 0.4 m box's
+            // face, a side view was past the decode angle and the views stayed 7 deg apart (lab sim, marker 5)
+            return Some(face_normal(g, (t.x, t.y), occupied_threshold, back).unwrap_or(fallback));
         }
         let ang = 0.5 * (2.0 * cxy).atan2(cxx - cyy);
         let (mut nx, mut ny) = (-ang.sin(), ang.cos());
@@ -957,6 +960,37 @@ impl Tracker {
         }
         Some(ny.atan2(nx))
     }
+}
+
+/// Normal of the face at `p`: occupied cells within FACE_R that touch free space, summed over the directions to
+/// their free 4-neighbours. None when they cancel out or point away from `back` (the side the views came from) by
+/// more than 75 deg.
+fn face_normal(g: &Grid, p: (f64, f64), occupied: i8, back: (f64, f64)) -> Option<f64> {
+    const FACE_R: f64 = 0.15;
+    let (cx, cy) = g.world_to_cell_signed(p.0, p.1);
+    let k = (FACE_R / g.meta.resolution).ceil() as i64;
+    let (mut sx, mut sy) = (0.0, 0.0);
+    for y in cy - k..=cy + k {
+        for x in cx - k..=cx + k {
+            let Some(c) = g.cell_checked(x, y).filter(|c| g.get(*c) >= occupied) else { continue };
+            let w = g.cell_to_world(c);
+            if (w.0 - p.0).hypot(w.1 - p.1) > FACE_R {
+                continue;
+            }
+            for (dx, dy) in [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)] {
+                if g.cell_checked(x + dx, y + dy).is_some_and(|n| (0..occupied).contains(&g.get(n))) {
+                    sx += dx as f64;
+                    sy += dy as f64;
+                }
+            }
+        }
+    }
+    let n = sx.hypot(sy);
+    if n < 1.0 {
+        return None;
+    }
+    let (nx, ny) = (sx / n, sy / n);
+    (nx * back.0 + ny * back.1 >= 75f64.to_radians().cos()).then(|| ny.atan2(nx))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1856,6 +1890,25 @@ explorer:
         // without a map: back along the views
         let views = t.facing(7, None, 65).unwrap();
         assert!((views - (-1.5f64).atan2(-2.6)).abs() < 0.05, "{views}");
+    }
+
+    #[test]
+    fn facing_of_a_marker_on_a_small_box_is_its_face_normal() {
+        // a 0.4 m box on open floor, the marker on its south face, seen only from the south-east (about -37 deg)
+        let meta = GridMeta { width: 140, height: 140, resolution: 0.05, origin_x: -3.0, origin_y: -3.0 };
+        let mut g = Grid::filled(meta, 0);
+        for cy in 0..8 {
+            for cx in 0..8 {
+                g.set(g.world_to_cell(0.01 + cx as f64 * 0.05, 0.01 + cy as f64 * 0.05).unwrap(), 100);
+            }
+        }
+        let m = (0.2, 0.0);
+        let mut t = Tracker::new(TrackParams::default());
+        for c in [(1.0, -0.6), (1.1, -0.7), (0.9, -0.65)] {
+            t.add(5, &view_at(c, m, 0.0, Source::Raycast));
+        }
+        let f = t.facing(5, Some(&g), 65).unwrap();
+        assert!((f + std::f64::consts::FRAC_PI_2).abs() < 0.1, "faces -y (south): {f:.2}");
     }
 
     #[test]

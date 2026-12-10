@@ -18,9 +18,12 @@ use crate::scene::{self, Cache, LAYERS, Layer, Layers};
 const MARGIN: f64 = 12.0;
 const ZOOM_STEP: f64 = 1.2;
 const ROTATE_STEP: f64 = std::f64::consts::PI / 12.0;
-/// a touch pinch zooms only past this much (ln of the finger spread, about 8 %), a twist turns only past this (rad)
+/// a touch pinch zooms only past this much (ln of the finger spread, about 8 %)
 const TOUCH_ZOOM_DEAD: f64 = 0.08;
-const TOUCH_TURN_DEAD: f64 = 0.25;
+/// a two-finger twist rotates only past this (rad, 20 deg), and only while the finger spread has stayed within
+/// TWIST_MAX_SPREAD the whole gesture: a pinch zooms and never rotates (its twist jitter spun the map)
+const TOUCH_TURN_DEAD: f64 = 0.35;
+const TWIST_MAX_SPREAD: f64 = 0.04;
 /// touchpad pinch steps: zoom past this (ln, 4 %); steps further apart than STEP_GAP are a new pinch
 const STEP_ZOOM_DEAD: f64 = 0.04;
 const STEP_GAP: Duration = Duration::from_millis(300);
@@ -112,13 +115,28 @@ pub struct App {
     drag: Option<Drag>,
     /// two fingers on a touch screen: the camera when they landed and where they met
     touch: Option<(Camera, (f64, f64))>,
-    /// what this two-finger gesture does besides panning: zoom or turn, never both (a pinch's twist jitter turned the
-    /// map). Set by whichever passes its dead zone first
+    /// what this two-finger gesture does besides panning: zoom or turn, never both (see `gesture_mode`)
     touch_mode: Option<Pinch>,
-    /// touchpad steps (Magnify / Rotate) of the current pinch: summed ln scale, summed turn, the last step, the mode
-    steps: Option<(f64, f64, Instant, Option<Pinch>)>,
+    /// largest |ln finger spread| of the current touch gesture
+    touch_spread: f64,
+    /// touchpad steps (Magnify / Rotate) of the current pinch: summed ln scale, summed turn, largest |summed ln|, the
+    /// last step, the mode
+    steps: Option<(f64, f64, f64, Instant, Option<Pinch>)>,
     frames: (Instant, u32, f64),
     draw_time: f64,
+}
+
+/// What a two-finger gesture does, once it is decided: `ln` the current ln finger spread, `spread` its largest |ln| so
+/// far, `turn` the twist (rad). A pinch (spread past `zoom_dead`) zooms; a twist rotates only past TOUCH_TURN_DEAD with
+/// the spread never past TWIST_MAX_SPREAD, so a pinch never rotates however the fingers twist. None: not yet
+fn gesture_mode(ln: f64, spread: f64, turn: f64, zoom_dead: f64) -> Option<Pinch> {
+    if ln.abs() > zoom_dead {
+        Some(Pinch::Zoom)
+    } else if spread <= TWIST_MAX_SPREAD && turn.abs() > TOUCH_TURN_DEAD {
+        Some(Pinch::Turn)
+    } else {
+        None
+    }
 }
 
 impl App {
@@ -141,6 +159,7 @@ impl App {
             drag: None,
             touch: None,
             touch_mode: None,
+            touch_spread: 0.0,
             steps: None,
             frames: (Instant::now(), 0, 0.0),
             draw_time: 0.0,
@@ -358,6 +377,7 @@ impl App {
         self.cancel_drag();
         self.touch = Some((self.camera, (x, y)));
         self.touch_mode = None;
+        self.touch_spread = 0.0;
         false
     }
 
@@ -369,12 +389,9 @@ impl App {
             return false;
         }
         let ln = scale.ln();
+        self.touch_spread = self.touch_spread.max(ln.abs());
         if self.touch_mode.is_none() {
-            // relative to its dead zone: the one further past decides
-            let (z, t) = (ln.abs() / TOUCH_ZOOM_DEAD, turn.abs() / TOUCH_TURN_DEAD);
-            if z > 1.0 || t > 1.0 {
-                self.touch_mode = Some(if z >= t { Pinch::Zoom } else { Pinch::Turn });
-            }
+            self.touch_mode = gesture_mode(ln, self.touch_spread, turn, TOUCH_ZOOM_DEAD);
         }
         let zoom = if self.touch_mode == Some(Pinch::Zoom) { (ln.abs() - TOUCH_ZOOM_DEAD).max(0.0).copysign(ln).exp() } else { 1.0 };
         let twist = if self.touch_mode == Some(Pinch::Turn) { (turn.abs() - TOUCH_TURN_DEAD).max(0.0).copysign(turn) } else { 0.0 };
@@ -417,19 +434,17 @@ impl App {
     /// the touchpad pinch going on: steps more than STEP_GAP apart start a new one
     fn step(&mut self, ln: f64, turn: f64) -> (f64, f64, Option<Pinch>) {
         let now = Instant::now();
-        let (mut z, mut t, mut mode) = match self.steps {
-            Some((z, t, last, mode)) if now.duration_since(last) < STEP_GAP => (z, t, mode),
-            _ => (0.0, 0.0, None),
+        let (mut z, mut t, mut spread, mut mode) = match self.steps {
+            Some((z, t, spread, last, mode)) if now.duration_since(last) < STEP_GAP => (z, t, spread, mode),
+            _ => (0.0, 0.0, 0.0, None),
         };
         z += ln;
         t += turn;
+        spread = spread.max(z.abs());
         if mode.is_none() {
-            let (rz, rt) = (z.abs() / STEP_ZOOM_DEAD, t.abs() / TOUCH_TURN_DEAD);
-            if rz > 1.0 || rt > 1.0 {
-                mode = Some(if rz >= rt { Pinch::Zoom } else { Pinch::Turn });
-            }
+            mode = gesture_mode(z, spread, t, STEP_ZOOM_DEAD);
         }
-        self.steps = Some((z, t, now, mode));
+        self.steps = Some((z, t, spread, now, mode));
         (z, t, mode)
     }
 
@@ -441,7 +456,7 @@ impl App {
             return false;
         }
         let ln = factor.clamp(0.8, 1.25).ln();
-        let before = self.steps.and_then(|s| s.3);
+        let before = self.steps.and_then(|s| s.4);
         let (z, _, mode) = self.step(ln, 0.0);
         let apply = match (before, mode) {
             (None, Some(Pinch::Zoom)) => z,
@@ -458,7 +473,7 @@ impl App {
         if !radians.is_finite() || radians == 0.0 {
             return false;
         }
-        let before = self.steps.and_then(|s| s.3);
+        let before = self.steps.and_then(|s| s.4);
         let (_, t, mode) = self.step(0.0, radians);
         let apply = match (before, mode) {
             (None, Some(Pinch::Turn)) => (t.abs() - TOUCH_TURN_DEAD).copysign(t),
@@ -859,6 +874,36 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_touch_pinch_only_zooms_and_a_steady_twist_only_rotates() {
+        let m = scene();
+        let mut app = App::new(false);
+        render(&mut app, &m, 800, 600);
+        let rot = app.camera.rotation;
+        // a pinch whose fingers twist hard as they spread: zoom, never a turn
+        app.touch_began(300.0, 250.0);
+        for k in 1..=10 {
+            let f = k as f64 / 10.0;
+            app.touch_moved(0.0, 0.0, 1.0 + 0.5 * f, 0.8 * f);
+        }
+        assert_eq!(app.camera.rotation, rot, "the pinch turned the map");
+        assert!(app.camera.zoom > 1.2, "zoom {}", app.camera.zoom);
+        app.touch_ended(true);
+        // spread a little (5 %) then twist: still no turn, the gesture was a pinch
+        let (rot, zoom) = (app.camera.rotation, app.camera.zoom);
+        app.touch_began(300.0, 250.0);
+        app.touch_moved(0.0, 0.0, 1.05, 0.0);
+        app.touch_moved(0.0, 0.0, 1.0, 0.8);
+        assert_eq!(app.camera.rotation, rot);
+        app.touch_ended(true);
+        // a twist with the fingers' spread steady: a turn, no zoom
+        app.touch_began(300.0, 250.0);
+        app.touch_moved(0.0, 0.0, 1.02, 0.8);
+        assert!((app.camera.rotation - rot).abs() > 0.3, "the twist did not turn: {}", app.camera.rotation);
+        assert!((app.camera.zoom - zoom).abs() < 1e-9);
+        app.touch_ended(true);
+    }
+
+    #[test]
     fn mouse_and_keys_drive_the_camera() {
         let m = scene();
         let mut app = App::new(false);
@@ -895,7 +940,7 @@ pub(crate) mod tests {
         app.steps = None;
         assert!(!app.twist(0.1));
         assert!(app.twist(0.4));
-        assert!((app.camera.rotation - (0.5 - 0.25)).abs() < 1e-9, "{}", app.camera.rotation);
+        assert!((app.camera.rotation - (0.5 - (0.5 - TOUCH_TURN_DEAD))).abs() < 1e-9, "{}", app.camera.rotation);
         // ... and the pinch in it does not zoom
         let z = app.camera.zoom;
         assert!(!app.pinch(1.2, 300.0, 250.0));

@@ -225,6 +225,41 @@ class Mission:
         m,pose=pair
         if stamp(m)<=self.last_image:return
         self.last_image=stamp(m)
+        updated = False
+        for key, measurement, depth_used in self.marker_measurements(m, pose):
+            mid = measurement['id']
+            mx, my = measurement['x'], measurement['y']
+            old = self.markers.get(key)
+            count = 1
+            if old:
+                if math.hypot(mx-old['x'],my-old['y'])>1:continue
+                count=old['observations']+1;weight=1/min(count,20)
+                measurement['x']=old['x']*(1-weight)+mx*weight
+                measurement['y']=old['y']*(1-weight)+my*weight
+            measurement['observations'] = count
+            self.markers[key] = measurement
+            depth_count = old.get('depth_observations', 0) if old else 0
+            if depth_used is not None:
+                if depth_count == 0:
+                    self.event('marker_depth_used', id=mid, fused_z_m=depth_used)
+                depth_count += 1
+            if depth_count:
+                measurement['depth_observations'] = depth_count
+            updated = True
+            if not old:
+                self.event('marker_detected',id=mid,x=mx,y=my)
+                slowdown = getattr(self.transport, 'request_marker_slowdown', None)
+                if slowdown is not None:
+                    slowdown()
+            if count == 2:self.event('marker_confirmed',id=mid,x=measurement['x'],y=measurement['y'])
+        if updated:
+            self.show_markers()
+            temporary=self.out/'markers.json.tmp'
+            temporary.write_text(json.dumps({'frame':self.frame,'dictionary':self.cfg['dictionary'],'markers':self.markers,'visited':sorted(self.visited)},indent=2));temporary.replace(self.out/'markers.json')
+            rgb=np.frombuffer(m.data,np.uint8).reshape(m.height,m.step)[:,:m.width*3].reshape(m.height,m.width,3)
+            cv2.imwrite(str(self.out/'camera_latest.jpg'),cv2.cvtColor(rgb,cv2.COLOR_RGB2BGR))
+
+    def marker_measurements(self, m, pose):
         if len(m.data)<m.height*m.step:return
         rgb=np.frombuffer(m.data,np.uint8).reshape(m.height,m.step)[:,:m.width*3].reshape(m.height,m.width,3)
         gray=cv2.cvtColor(rgb,cv2.COLOR_RGB2GRAY)
@@ -234,7 +269,6 @@ class Mission:
         # ArUco tags. Mask only verified QR polygons; their payload is discarded.
         has_qr, decoded, qr_corners, _ = self.qr_detector.detectAndDecodeMulti(gray)
         qr_polygons = [cv2.convexHull(p) for value, p in zip(decoded, qr_corners) if value] if has_qr else []
-        updated = False
         frame_ids = set()
         f=m.width/(2*math.tan(1.2/2));K=getattr(m,'intrinsics',np.array([[f,0,m.width/2],[0,f,m.height/2],[0,0,1]],np.float64))
         D=getattr(m,'distortion',None)
@@ -268,32 +302,11 @@ class Mission:
             if norm<.5:continue
             nx,ny=nx/norm,ny/norm
             if self.bounds and not(self.bounds[0]-.2<mx<self.bounds[1]+.2 and self.bounds[2]-.2<my<self.bounds[3]+.2):continue
-            old=self.markers.get(str(mid));count=1
-            if old:
-                if math.hypot(mx-old['x'],my-old['y'])>1:continue
-                count=old['observations']+1;weight=1/min(count,20)
-                mx=old['x']*(1-weight)+mx*weight;my=old['y']*(1-weight)+my*weight
-            self.markers[str(mid)]={'id':int(mid),'x':mx,'y':my,'normal_x':float(nx),'normal_y':float(ny),'size_m':size,'observations':count}
-            depth_count = old.get('depth_observations', 0) if old else 0
-            if refined is not None:
-                if depth_count == 0:
-                    self.event('marker_depth_used', id=int(mid), fused_z_m=float(tv[2, 0]))
-                depth_count += 1
-            if depth_count:
-                self.markers[str(mid)]['depth_observations'] = depth_count
+            if not np.isfinite([mx, my, nx, ny]).all():
+                continue
             frame_ids.add(mid)
-            updated = True
-            if not old:
-                self.event('marker_detected',id=int(mid),x=mx,y=my)
-                slowdown = getattr(self.transport, 'request_marker_slowdown', None)
-                if slowdown is not None:
-                    slowdown()
-            if count == 2:self.event('marker_confirmed',id=int(mid),x=mx,y=my)
-        if updated:
-            self.show_markers()
-            temporary=self.out/'markers.json.tmp'
-            temporary.write_text(json.dumps({'frame':self.frame,'dictionary':self.cfg['dictionary'],'markers':self.markers,'visited':sorted(self.visited)},indent=2));temporary.replace(self.out/'markers.json')
-        cv2.imwrite(str(self.out/'camera_latest.jpg'),cv2.cvtColor(rgb,cv2.COLOR_RGB2BGR))
+            yield str(mid), {'id':int(mid),'x':mx,'y':my,'normal_x':float(nx),
+                             'normal_y':float(ny),'size_m':size}, float(tv[2, 0]) if refined is not None else None
     def initialize(self,scan,p):
         # Known rectangular room size; estimate location in odometry from aligned lidar wall clusters.
         pts=[]
@@ -637,7 +650,10 @@ class Mission:
     def run(self):
         try:
             while self.running and self.state!='DONE':
-                self.tick();time.sleep(.05)
+                self.tick()
+                if not self.running or self.state == 'DONE':
+                    break
+                time.sleep(.05)
                 if getattr(self.args,'max_sim_seconds',0) and self.first_sim_time is not None and self.odom_t-self.first_sim_time>=self.args.max_sim_seconds:
                     self.status='time_limit';self.event('sim_time_limit');break
                 if self.args.max_seconds and time.monotonic()-self.start_wall>self.args.max_seconds:
@@ -648,9 +664,10 @@ class Mission:
             raise
         finally:
             if not self.running and self.status=='running':self.status='interrupted'
+            self.running = False
             for _ in range(3):self.command();time.sleep(.05)
-            self.save();self.events.close()
             self.transport.close()
+            self.save();self.events.close()
             time.sleep(.2)
             self.detector.close()
 

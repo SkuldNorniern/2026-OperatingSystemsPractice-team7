@@ -238,7 +238,7 @@ def main():
         return 0
     stack_args, mission_args = ap.parse_known_args()
     # Nav2's first transform is allowed up to 60 seconds during bringup.
-    mission_args = ['--timeout', '75', *mission_args]
+    mission_args = ['--timeout', '75', '--strategy', 'farthest', *mission_args]
     robot_parser = mission_parser()
     args = robot_parser.parse_args(mission_args)
     rust_backend = os.environ.get('TEAM7_V1_RUST_BACKEND') == '1'
@@ -344,12 +344,14 @@ def run_demo(args, cfg, stack_args, mission_args, processes, *, rust_backend=Fal
         map_frame=args.map_frame, map_topic=args.map_topic, base_frame=args.base_frame,
         compressed_camera=args.image_topic.endswith('/compressed'),
         camera_info_topic=args.camera_info_topic,
-        rust_backend=rust_backend, contact_map=args.execute,
+        rust_backend=rust_backend, contact_map=args.execute, farthest=args.strategy == 'farthest',
     )
     if args.execute:
-        v1 += ['--interior-explorer', str(installed_node(checkout, 'explorer')),
-               '--interior-params', str(share / 'config/team7.yaml'),
-               '--interior-xy-tree', 'xy_only' if rust_backend else str(share / 'config/navigate_forward_xy.xml')]
+        v1 += ['--contact-map', '--interior-xy-tree',
+               'xy_only' if rust_backend else str(share / 'config/navigate_forward_xy.xml')]
+        if args.strategy == 'perimeter':
+            v1 += ['--interior-explorer', str(installed_node(checkout, 'explorer')),
+                   '--interior-params', str(share / 'config/team7.yaml')]
         v1 = sourced_command(install, v1)
     # Source the original install before prepending the generated package share.
     # Check precedence after a second source, as run_demo.sh sources it again.

@@ -140,6 +140,8 @@ pub struct Coverage {
     bins: std::collections::HashMap<(i64, i64), u8, CellHash>,
     /// floor cells inside the camera cone, up to the wall or the reading distance (fog cleared)
     floor: CellSet,
+    /// unseen wall cells a reached view was aimed at that still do not count: no view targets them again
+    retired: CellSet,
     res: f64,
 }
 
@@ -175,6 +177,46 @@ impl Coverage {
 
     pub fn seen_count(&self) -> usize {
         self.seen.len()
+    }
+
+    /// A view from `from` aimed at `target` was reached: the wall cells within `radius` that still count as unseen
+    /// and face the view (their free side within 60 deg of the direction to it) are not targeted again. Their
+    /// clusters re-split as coverage grew, so the next view aimed a few cm off at the same cells and passed the
+    /// visited check (lab sim: 4-5 views within 0.7 m). Only that face: retiring round a pillar's corner dropped the
+    /// next face, and the marker on it (lab sim, 723)
+    pub fn retire_near(&mut self, g: &Grid, from: (f64, f64), target: (f64, f64), radius: f64, occupied: i8) {
+        if self.res <= 0.0 {
+            return;
+        }
+        let Some(c) = g.world_to_cell(target.0, target.1) else { return };
+        let n = (radius / g.meta.resolution).ceil() as i64;
+        for dy in -n..=n {
+            for dx in -n..=n {
+                if let Some(k) = g.cell_checked(c.x as i64 + dx, c.y as i64 + dy)
+                    && g.get(k) >= occupied
+                    && !self.is_seen(g, k)
+                {
+                    let (x, y) = g.cell_to_world(k);
+                    let (mut fx, mut fy) = (0.0, 0.0);
+                    for (ox, oy) in [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)] {
+                        if g.cell_checked(k.x as i64 + ox, k.y as i64 + oy).is_some_and(|n| (0..occupied).contains(&g.get(n))) {
+                            fx += ox as f64;
+                            fy += oy as f64;
+                        }
+                    }
+                    let (vx, vy) = (from.0 - x, from.1 - y);
+                    let faces = fx * vx + fy * vy >= 0.5 * fx.hypot(fy) * vx.hypot(vy) && fx.hypot(fy) > 0.0;
+                    if faces && (x - target.0).hypot(y - target.1) <= radius {
+                        self.retired.insert(self.key(x, y));
+                    }
+                }
+            }
+        }
+    }
+
+    fn retired(&self, g: &Grid, c: Cell) -> bool {
+        let (x, y) = g.cell_to_world(c);
+        self.res > 0.0 && self.retired.contains(&self.key(x, y))
     }
 
     fn key(&self, x: f64, y: f64) -> (i64, i64) {
@@ -352,7 +394,7 @@ impl Coverage {
         for y in 0..h {
             for x in 0..w {
                 let c = Cell { x: x as u32, y: y as u32 };
-                if !occ(c) || self.is_seen(g, c) {
+                if !occ(c) || self.is_seen(g, c) || self.retired(g, c) {
                     continue;
                 }
                 let (mut fx, mut fy) = (0.0, 0.0);
@@ -825,6 +867,41 @@ mod tests {
         // the sliver by the wall on the right, inside the flat cone: its rays end on the wall at > 60 deg
         assert_eq!(fog(1.9, 0.08), 100, "floor along the grazed wall is not");
         assert!(!c.is_seen(&g, g.world_to_cell(1.9, 0.0).unwrap()), "nor the wall");
+    }
+
+    #[test]
+    fn cells_retired_round_a_reached_view_are_not_targeted_again() {
+        let g = room();
+        let p = CoverageParams { range: 1.2, ..CoverageParams::default() };
+        let mut c = Coverage::new();
+        // any update sets the resolution; this one looks at a corner and leaves most walls unseen
+        c.update(&g, (0.5, 0.5, 3.9), &p);
+        let t = c.views(&g, (3.0, 2.0), &p)[0].target;
+        let v0 = c.views(&g, (3.0, 2.0), &p)[0].clone();
+        c.retire_near(&g, (v0.x, v0.y), t, 0.45, p.occupied_threshold);
+        let again: Vec<_> = c.views(&g, (3.0, 2.0), &p).into_iter().filter(|v| d2(v.target, t) < 0.3 * 0.3).collect();
+        assert!(again.is_empty(), "targeted again near ({:.2}, {:.2}): {:?}", t.0, t.1, again.iter().map(|v| v.target).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn retiring_round_a_pillar_face_keeps_the_face_round_the_corner() {
+        let mut g = room();
+        for x in 40..48u32 {
+            for y in 68..80u32 {
+                g.set(Cell { x, y }, 100);
+            }
+        }
+        let p = CoverageParams { range: 1.2, ..CoverageParams::default() };
+        let mut c = Coverage::new();
+        c.update(&g, (0.5, 0.5, 3.9), &p);
+        let x_east = g.cell_to_world(Cell { x: 47, y: 72 }).0;
+        let y_south = g.cell_to_world(Cell { x: 44, y: 68 }).1;
+        let vs = c.views(&g, (1.5, 3.0), &p);
+        // the south face's view, its target near the corner, then retire round it
+        let south = vs.iter().filter(|v| (v.target.1 - y_south).abs() < 1e-6).max_by(|a, b| a.target.0.total_cmp(&b.target.0)).expect("south face view").clone();
+        c.retire_near(&g, (south.x, south.y), south.target, 0.45, p.occupied_threshold);
+        let east = c.views(&g, (1.5, 3.0), &p).into_iter().any(|v| (v.target.0 - x_east).abs() < 1e-6);
+        assert!(east, "the east face still gets a view");
     }
 
     #[test]

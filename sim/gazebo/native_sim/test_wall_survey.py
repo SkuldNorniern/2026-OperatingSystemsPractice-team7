@@ -154,6 +154,41 @@ class WallSurveyTests(unittest.TestCase):
         forward = survey.step(synthetic_scan(outgoing, pose), pose)
         np.testing.assert_allclose(forward.target, (6.1, .18), atol=.03)
 
+    def test_offset_faces_generate_goals_when_connector_is_missing(self):
+        incoming = edges([(-4., 0.), (3., 0.)])
+        for depth in (-1.3, .6):
+            with self.subTest(depth=depth):
+                outgoing = edges([(3.25, depth), (9., depth)])
+                scene = np.concatenate((incoming, outgoing))
+                survey = WallSurvey(.8)
+                start = (1., .8, 0.)
+                survey.reached(survey.step(synthetic_scan(incoming, start), start))
+                pose = (2.9, .8, 0.)
+                step = survey.step(synthetic_scan(scene, pose), pose)
+                if step.next_wall is None:
+                    expected = (2.9, 1.4) if depth > 0 else (3.8, .8)
+                    np.testing.assert_allclose(step.target, expected, atol=.04)
+                    self.assertIsNone(step.next_wall)
+                    survey.reached(step)
+                    pose = (*step.target, 0.)
+                    step = survey.step(synthetic_scan(scene, pose), pose)
+                self.assertIsNotNone(step.next_wall)
+                np.testing.assert_allclose(step.target, (pose[0] + 1.6, depth + .8), atol=.04)
+                survey.reached(step)
+                pose = (*step.target, 0.)
+                forward = survey.step(synthetic_scan(outgoing, pose), pose)
+                self.assertGreater(forward.target[0], 5.9)
+
+    def test_side_view_stays_bounded_at_the_lost_endpoint(self):
+        survey = WallSurvey(.8)
+        pose = (2.9, .8, 0.)
+        wall = edges([(-4., 0.), (3., 0.)])
+        survey.reached(survey.step(synthetic_scan(wall, pose), pose))
+        view = survey.side_view_step(pose)
+        np.testing.assert_allclose(view.target, (2.9, 1.45), atol=.04)
+        self.assertTrue(view.direct)
+        self.assertIsNone(survey.side_view_step((*view.target, 0.)))
+
     def test_offset_wall_across_a_wide_gap_is_not_a_setback(self):
         incoming = edges([(-4., 0.), (3., 0.)])
         distant = edges([(5., -.62), (9., -.62)])
@@ -298,7 +333,7 @@ class WallSurveyTests(unittest.TestCase):
                                    (16, 0), (16, 8), (-8, 8), (-8, 0)])
 
     def test_ignores_an_opening_without_a_visible_continuation(self):
-        wall_end = edges([(-12, 0), (3, 0), (3, -1.5), (16, -1.5)])
+        wall_end = edges([(-12, 0), (3, 0)])
         route = list(trace(wall_end, 8))
         self.assertGreater(len(route), 1)
         self.assertLess(len(route), 8)
@@ -317,7 +352,7 @@ class WallSurveyTests(unittest.TestCase):
         grid.log[y, x] = 4
         self.assertLess(grid.observed_wall_goal(start, goal)[0], waypoint[0])
 
-    def test_wall_mission_cancels_when_an_obstruction_appears(self):
+    def test_wall_mission_cancels_then_routes_around_a_new_obstruction(self):
         mission = Mission.__new__(Mission)
         mission.grid = Grid()
         mission.grid.log[:] = -4
@@ -340,6 +375,11 @@ class WallSurveyTests(unittest.TestCase):
         mission.command.assert_called_once_with()
         self.assertIsNone(mission.goal)
         self.assertEqual(mission.transport.navigate.call_count, 1)
+        mission.nav2 = True
+        mission.follow_wall(None, pose, 2.)
+        mission.transport.navigate.assert_called_with(target, pose)
+        self.assertFalse(mission.wall_direct)
+        mission.event.assert_any_call('wall_detour_requested', robot_xy=pose[:2], goal=target)
 
     def test_wall_mission_scans_once_when_wall_is_visible_but_path_is_unknown(self):
         mission = Mission.__new__(Mission)

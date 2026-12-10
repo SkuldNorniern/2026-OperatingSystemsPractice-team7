@@ -378,7 +378,7 @@ class Mission:
         current = self.wall_step
         extend = getattr(self.transport, 'extend_wall_goal', None)
         if (extend is None or self.wall_survey.home is None or current is None
-                or current.next_wall is not None or current.closing or now < self.next_wall_plan):
+                or current.viewpoint or current.next_wall is not None or current.closing or now < self.next_wall_plan):
             return
         offset = np.asarray(current.target) - pose[:2]
         distance = np.linalg.norm(offset)
@@ -389,7 +389,7 @@ class Mission:
         # client can hand off the running waypoint and the new corridor is clear.
         survey = copy(self.wall_survey)
         step = survey.step(scan, pose)
-        if step is None or step.closing or step.next_wall is not None:
+        if step is None or step.viewpoint or step.closing or step.next_wall is not None:
             return
         delta = np.asarray(step.target) - current.target
         length = np.linalg.norm(delta)
@@ -425,17 +425,27 @@ class Mission:
                     and self.wall_probe_allowed
                     and math.dist(pose[:2], self.wall_rescan_position) < .35):
                 step = survey.recovery_step(pose)
+                if step is None or self.grid.observed_wall_goal(pose[:2], step.target) is None:
+                    step = survey.side_view_step(pose)
             if step is not None:
+                direct = step.direct
                 if math.dist(pose[:2], step.target) <= .25:
                     goal = step.target
-                elif step.direct:
+                elif direct:
                     goal = self.grid.observed_wall_goal(pose[:2], step.target)
+                    if (goal != step.target and not step.viewpoint and self.nav2
+                            and self.grid.cell_status(step.target) == 'free'
+                            and self.grid.reachable_goal(pose[:2], step.target) == step.target):
+                        # Nav2 can route around the obstruction to the observed
+                        # wall. Endpoint probes still require a clear straight line.
+                        goal, direct = step.target, False
+                        self.event('wall_detour_requested', robot_xy=pose[:2], goal=goal)
                 else:
                     goal = self.grid.reachable_goal(pose[:2], step.target, minimum_progress=.30)
                 if goal is not None:
                     self.goal = goal
                     self.wall_step = step if goal == step.target else None
-                    self.wall_direct = step.direct
+                    self.wall_direct = direct
                     already_there = math.dist(pose[:2], goal) <= .25
                     self.event('wall_navigation_goal', goal=goal)
             if self.goal is None:

@@ -165,6 +165,7 @@ class WallStep:
     closing: bool = False
     direct: bool = False
     inspect_rear: bool = False
+    viewpoint: bool = False
 
 
 class WallSurvey:
@@ -247,7 +248,7 @@ class WallSurvey:
                     turn = self.next_corner(self.wall, walls, position)
                     if turn is not None and math.dist(position, turn[1].target) <= self.lookahead:
                         return turn[1]
-                    return self.setback_step(self.wall, walls, position)
+                    return self.offset_wall_step(self.wall, walls, position)
                 return None
             self.wall = min(matching, key=lambda wall: wall.distance(position))
             if not self.wall.inferred:
@@ -281,15 +282,15 @@ class WallSurvey:
 
         advance = min(limit, along + self.lookahead)
         if advance - along < .35:
-            return self.setback_step(wall, walls, position)
+            return self.offset_wall_step(wall, walls, position)
         target = wall.position(advance) + self.standoff * wall.inward
         direct = wall.inferred or along < 0 or advance > wall.length
         return WallStep(tuple(map(float, target)), direct=direct)
 
-    def setback_step(self, wall, walls, position):
-        """Join a shallow setback whose short connecting face is occluded or fragmented."""
+    def offset_wall_step(self, wall, walls, position):
+        """Rejoin an offset solid wall when its connecting face is missing."""
         _, end = self.visible_extent(wall, walls)
-        if abs(wall.station(position) - end) > self.standoff:
+        if abs(wall.station(position) - end) > self.standoff + .05:
             return None
         if wall.inferred and (self.side_reference.inferred or
                               not self.aligned_row(self.side_reference, wall, position)):
@@ -301,7 +302,7 @@ class WallSurvey:
                 continue
             gap = following.start - endpoint
             depth = -float(gap @ wall.inward)
-            if not (.30 < depth <= self.standoff and abs(gap @ wall.direction) <= self.standoff):
+            if not (.25 <= abs(depth) <= self.lookahead and abs(gap @ wall.direction) <= self.standoff):
                 continue
             # Aim forward of the old endpoint. The mission verifies the straight
             # corridor on every tick and commits the new side only on arrival.
@@ -309,7 +310,19 @@ class WallSurvey:
             if station < .35:
                 continue
             target = following.position(station) + self.standoff * following.inward
-            candidates.append((float(np.linalg.norm(gap)), WallStep(tuple(map(float, target)), following, direct=True, inspect_rear=True)))
+            clearance = self.standoff - (position - following.start) @ following.inward
+            beyond_lip = end + self.standoff - wall.station(position)
+            if depth > self.standoff and beyond_lip > .25:
+                # Clear the old endpoint before crossing toward a deeper face.
+                target = wall.position(end + self.standoff) + self.standoff * wall.inward
+                step = WallStep(tuple(map(float, target)), direct=True, viewpoint=True)
+            elif depth < 0 and clearance > .25:
+                # Move away from the nose before advancing alongside it.
+                target = position + clearance * following.inward
+                step = WallStep(tuple(map(float, target)), direct=True, viewpoint=True)
+            else:
+                step = WallStep(tuple(map(float, target)), following, direct=True, inspect_rear=depth > 0)
+            candidates.append((float(np.linalg.norm(gap)), step))
         return min(candidates, key=lambda item: item[0])[1] if candidates else None
 
     def visible_extent(self, wall, walls):
@@ -384,7 +397,22 @@ class WallSurvey:
         if station - along <= .25:
             return None
         target = wall.position(station) + self.standoff * wall.inward
-        return WallStep(tuple(map(float, target)), direct=True)
+        return WallStep(tuple(map(float, target)), direct=True, viewpoint=True)
+
+    def side_view_step(self, pose):
+        """Look around a hidden face from one bounded position on the room side."""
+        wall = self.wall
+        if self.home is None or wall is None:
+            return None
+        position = np.asarray(pose[:2])
+        station = wall.station(position)
+        if abs(station - wall.length) > self.standoff:
+            return None
+        offset = (position - wall.start) @ wall.inward
+        if not .25 <= offset < self.standoff + .35:
+            return None
+        target = wall.position(station) + (self.standoff + .65) * wall.inward
+        return WallStep(tuple(map(float, target)), direct=True, viewpoint=True)
 
     def reached(self, step):
         if self.home is None:

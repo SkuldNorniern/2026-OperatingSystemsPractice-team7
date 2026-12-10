@@ -155,7 +155,15 @@ pub(crate) fn viewpoints(a: &Approach, g: &Grid, clearance: &DistanceField, p: &
         // the slot's own direction first, then a little either side: near walls and clutter the exact spot is
         // often blocked, and a slot with no spot was never tried (live 20261209_181052: marker 16 got one of its
         // three views, the approach sat until its timeout)
-        let mut dirs: Vec<f64> = [0.0, 0.15, -0.15, 0.3, -0.3].iter().map(|d| a.facing + k * p.spread + d).collect();
+        // a side slot's nudges never come nearer the facing than TIGHT_SIDE[0]: nudged inward it took 0.22 rad first
+        // (lab sim, alcove marker 16: views 9 deg apart against the 11 the tracker needs, all slots done, unconfirmed);
+        // in tight space the closer ring keeps the angle instead
+        let mut dirs: Vec<f64> = [0.0, 0.15, -0.15, 0.3, -0.3]
+            .iter()
+            .map(|d| k * p.spread + d)
+            .filter(|o| *k == 0.0 || o.abs() >= TIGHT_SIDE[0] - 1e-9)
+            .map(|o| a.facing + o)
+            .collect();
         // then a side view just past what triangulation needs (min_triangulation_spread 0.2 rad): live 20261209_193536,
         // marker 16 in a corridor end had no spot at 13-47 deg and stayed at 4 deg of view spread, unconfirmed
         if *k != 0.0 {
@@ -229,7 +237,7 @@ mod tests {
         let straight = bearing(&vps[0]);
         for v in &vps[1..] {
             let d = (bearing(v) - straight).sin().atan2((bearing(v) - straight).cos()).abs();
-            assert!(d >= 0.2, "side view {v:?} only {d:.2} rad from the straight one");
+            assert!(d >= TIGHT_SIDE[1] - 1e-9, "side view {v:?} only {d:.2} rad from the straight one");
             assert!((0.5 + 0.3..=1.5 - 0.3).contains(&v.y), "{v:?} too near a wall");
         }
     }

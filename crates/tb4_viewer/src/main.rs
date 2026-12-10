@@ -53,6 +53,35 @@ fn main() -> AureaResult<()> {
     canvas.set_draw_callback(move |ctx| {
         let mut v = drawn.borrow_mut();
         let out = v.frame(ctx);
+        if let Some(until) = v.app.opts.until
+            && !closing
+        {
+            let m = v.app.sim.metrics();
+            if v.app.sim.state().t >= until || m.all_confirmed_at.is_some() {
+                closing = true;
+                print!("{}", m.table());
+                // why each marker that did not confirm is still refused
+                let sim = &v.app.sim;
+                for mk in &sim.cfg.world.markers {
+                    let id = mk.id as i64;
+                    if !sim.tracker().target(id).is_some_and(|t| t.confirmed) {
+                        println!("pending {id}: {:?} confidence {:.2}", sim.tracker().pending(id), sim.tracker().confidence(id));
+                    }
+                }
+                if let Some(path) = &v.app.opts.json
+                    && let Err(e) = std::fs::write(path, m.to_json())
+                {
+                    eprintln!("tb4_viewer: cannot write {path}: {e}");
+                }
+                if let Some(path) = &v.app.opts.log {
+                    let text: String = v.app.sim.log().iter().map(|(t, m)| format!("{t:7.1} {m}\n")).collect();
+                    if let Err(e) = std::fs::write(path, text) {
+                        eprintln!("tb4_viewer: cannot write {path}: {e}");
+                    }
+                }
+                close_later(weak.clone());
+            }
+        }
         if let Some(limit) = exit_after
             && started.elapsed().as_secs_f64() >= limit
             && !closing

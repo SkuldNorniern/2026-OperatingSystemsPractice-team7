@@ -13,6 +13,10 @@ TAU=2*math.pi
 # reached 4 views 0.2-1.1 s after their 2nd at 4-8 frames/s. A time span instead of a count made a real marker
 # seen in one short burst wait for its next sighting (58 s on the bench run). Override: confirm_views in the config.
 CONFIRM_VIEWS=4
+# Shortest marker edge kept, in pixels. With virtual markers drawn into the 12/09 600x600 run, 4 of the 6 markers seen
+# twice that never reached 4 views had been seen at an angle with an edge under 18 px; at 12 px 2 were left, and the
+# 7 robot recordings still confirmed no false marker.
+MIN_EDGE_PX=12
 
 def wrap(a):return (a+math.pi)%TAU-math.pi
 
@@ -244,7 +248,7 @@ class Mission:
             size=self.cfg['marker_sizes'].get(str(mid),self.cfg.get('default_marker_size'))
             if size is None:continue
             edges=np.linalg.norm(np.roll(c.reshape(4,2),-1,axis=0)-c.reshape(4,2),axis=1)
-            if min(edges)<18 or max(edges)/min(edges)>3:continue
+            if min(edges)<MIN_EDGE_PX or max(edges)/min(edges)>3:continue
             s=size/2;obj=np.array([[-s,s,0],[s,s,0],[s,-s,0],[-s,-s,0]],np.float32)
             ok,rv,tv=cv2.solvePnP(obj,c.reshape(4,2),K,D,flags=cv2.SOLVEPNP_IPPE_SQUARE)
             if not ok or tv[2,0]<=0:continue

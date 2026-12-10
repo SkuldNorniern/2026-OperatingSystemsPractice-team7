@@ -97,6 +97,12 @@ class MissionTests(unittest.TestCase):
                 m.detect((self.frame(k),m.pose))
                 confirmed_events=[kw['id'] for name,kw in m.events if name=='marker_confirmed']
                 self.assertEqual((m.markers['19']['observations'],m.markers['19']['confirmed'],confirmed_events),(k,k>=4,[19] if k>=4 else []))
+    def test_marker_down_to_12_px_a_side_is_kept(self):
+        # markers seen at an angle in the 600x600 preview often have one edge between 12 and 18 px
+        for side,kept in [(11,False),(12,True),(14,True)]:
+            with self.subTest(side=side),tempfile.TemporaryDirectory() as out:
+                m=self.seeing_marker_19(side,out);m.detect((self.frame(1),m.pose))
+                self.assertEqual('19' in m.markers,kept)
     def test_hybrid_handoff_waits_for_active_rust_goal_to_finish_cancelling(self):
         mission = self.stub()
         mission.interior_exploration = True

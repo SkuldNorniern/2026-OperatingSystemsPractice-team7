@@ -115,8 +115,8 @@ mod tests {
         assert!((o.bearing.1.atan2(o.bearing.0) - 0.1).abs() < 1e-9 && o.bearing.2.abs() < 1e-9);
         // 20 cm marker, detector assumes 10 cm: PnP says half the distance
         assert!((o.pnp_range - 0.95).abs() < 1e-9);
-        // 0.2 m at 4.7 m is 20.5 px, between the 16 px detector floor and the 25 px read size: found sometimes
-        let far = Pose2::new(1.2, 2.0, 0.0);
+        // 0.2 m at 5.7 m is 16.9 px, between the 13 px detector floor and the 19 px read size: found sometimes
+        let far = Pose2::new(0.2, 2.0, 0.0);
         let vp = VisionParams { bearing_sigma: 0.0, pnp_sigma: 0.0, ..Default::default() };
         let mut rng = Rng::new(3);
         let n = (0..1000).filter(|_| detect(&w, far, far, &w.markers[0], &cam, &vp, 0.0, &mut rng).is_some()).count();

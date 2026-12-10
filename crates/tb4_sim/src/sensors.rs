@@ -118,9 +118,9 @@ impl Default for CameraParams {
             offset_x: 0.1,
             height: 0.25,
             max_incidence: 60f64.to_radians(),
-            // 0.1 m markers read to 1.92 m (calibrated: small markers to 0.8 m at 250 px, scaled to 600 px), 25 px
-            min_side_px: 25.0,
-            detect_min_side_px: 16.0,
+            // 0.1 m markers read to 2.5 m (team7.yaml camera_range: 723 of 20261209_182658 decoded to 3-5 m), 19 px
+            min_side_px: 19.0,
+            detect_min_side_px: 13.0,
             exposure: 0.01,
             max_blur_modules: 0.5,
         }
@@ -233,10 +233,10 @@ mod tests {
     fn marker_readable_head_on_within_range_only() {
         let w = room();
         let p = CameraParams::default();
-        // 10 cm marker: 482 * 0.1 / 25 = 1.93 m head-on limit
+        // 10 cm marker: 482 * 0.1 / 19 = 2.54 m head-on limit
         let near = view_marker(&w, Pose2::new(4.5, 2.0, 0.0), &w.markers[0], &p).unwrap();
         assert!((near.side_px - 482.0 * 0.1 / 1.4).abs() < 1e-6);
-        assert_eq!(view_marker(&w, Pose2::new(3.5, 2.0, 0.0), &w.markers[0], &p), Err(NotReadable::TooSmall));
+        assert_eq!(view_marker(&w, Pose2::new(3.2, 2.0, 0.0), &w.markers[0], &p), Err(NotReadable::TooSmall));
         assert_eq!(view_marker(&w, Pose2::new(4.5, 2.0, std::f64::consts::PI), &w.markers[0], &p), Err(NotReadable::OutOfFov));
     }
 

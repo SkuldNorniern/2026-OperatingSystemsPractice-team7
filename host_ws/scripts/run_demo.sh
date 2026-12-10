@@ -230,6 +230,22 @@ prepare_live() {
       echo "warning: could not set the camera jpeg quality (is the camera up?)" >&2
     fi
   fi
+  # camera exposure is a live setting too, and a bringup restart puts auto exposure back. Auto exposure ran about
+  # 20 ms indoors (edge blur against the /imu yaw rate, 11/25 and 12/09 recordings), so a 10 cm marker at 3 m
+  # (15 px at the 600 preview) smeared about 3 px while turning at 0.3 rad/s. CAMERA_EXPOSURE_US fixes it
+  # (default 5000 us, 0.7 px there) at CAMERA_ISO (default 1600, the driver's maximum). The image is darker and
+  # noisier than with auto exposure: look at the debug view. 0 leaves the camera as it is
+  # (ros2 param set /oakd rgb.r_set_man_exposure false turns auto exposure back on). Warning only.
+  if [ "${CAMERA_EXPOSURE_US:-5000}" != 0 ]; then
+    # r_set_man_exposure last: the driver applies the stored r_exposure and r_iso when it is switched on
+    if timeout 20 ros2 param set /oakd rgb.r_iso "${CAMERA_ISO:-1600}" >/dev/null 2>&1 \
+      && timeout 20 ros2 param set /oakd rgb.r_exposure "${CAMERA_EXPOSURE_US:-5000}" >/dev/null 2>&1 \
+      && timeout 20 ros2 param set /oakd rgb.r_set_man_exposure true >/dev/null 2>&1; then
+      echo "[*] camera exposure ${CAMERA_EXPOSURE_US:-5000} us, ISO ${CAMERA_ISO:-1600}"
+    else
+      echo "warning: could not set the camera exposure (is the camera up?)" >&2
+    fi
+  fi
 
   if [ "$PREPARE" = true ]; then
     if timeout 5 ros2 topic echo --once /dock_status 2>/dev/null | grep -q "is_docked: true"; then

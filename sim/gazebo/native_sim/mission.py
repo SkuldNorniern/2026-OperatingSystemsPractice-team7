@@ -470,6 +470,7 @@ class Mission:
             elif not self.transport.navigate(self.goal, pose):
                 return
         self.command()
+        inspect_rear = self.wall_step is not None and self.wall_step.inspect_rear
         if self.wall_step is not None:
             step = self.wall_step
             first = survey.home is None
@@ -480,7 +481,10 @@ class Mission:
                 self.event('wall_corner_reached', corner=step.corner, count=len(survey.corners))
         self.goal = self.wall_step = None
         self.next_wall_plan = 0.0
-        if survey.complete:
+        if inspect_rear:
+            self.event('recess_inspection_begin', robot_xy=pose[:2])
+            self.begin_spin('WALL_SURVEY')
+        elif survey.complete:
             self.bounds = survey.bounds()
             self.event('room_mapped_from_perimeter', bounds=self.bounds)
             self.finish_perimeter()

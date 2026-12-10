@@ -164,6 +164,7 @@ class WallStep:
     corner: tuple[float, float] | None = None
     closing: bool = False
     direct: bool = False
+    inspect_rear: bool = False
 
 
 class WallSurvey:
@@ -177,6 +178,7 @@ class WallSurvey:
         self.side_reference = None
         self.home = self.home_direction = None
         self.left_home = False
+        self.turned_around_lip = False
         self.turn_sum = 0.0
         self.corners = []
         self.complete = False
@@ -206,11 +208,8 @@ class WallSurvey:
         if not -(.90 if following.inferred else .55) < next_station < .65:
             return None
         if turn < 0:
-            # A projecting corner needs two connected solid faces. A parallel
-            # continuation across a recess takes priority over entering it.
+            # A projecting corner needs two connected solid faces.
             if wall.inferred or following.inferred:
-                return None
-            if self.visible_extent(wall, walls)[1] > station + .55:
                 return None
         if wall.inferred or following.inferred:
             # A row meeting the middle of either side forms a T, not a room corner.
@@ -310,7 +309,7 @@ class WallSurvey:
             if station < .35:
                 continue
             target = following.position(station) + self.standoff * following.inward
-            candidates.append((float(np.linalg.norm(gap)), WallStep(tuple(map(float, target)), following, direct=True)))
+            candidates.append((float(np.linalg.norm(gap)), WallStep(tuple(map(float, target)), following, direct=True, inspect_rear=True)))
         return min(candidates, key=lambda item: item[0])[1] if candidates else None
 
     def visible_extent(self, wall, walls):
@@ -323,6 +322,16 @@ class WallSurvey:
             if max(abs((point - wall.start) @ wall.inward) for point in (following.start, last)) > .18:
                 continue
             lo, hi = wall.station(following.start), wall.station(last)
+            # Across an opening the lip and the far lip can be collinear.
+            # Stop at the near lip if a solid rear face spans part of the gap;
+            # the normal endpoint probe can then reveal the hidden side face.
+            if lo - wall.length > 2 * self.standoff and any(
+                    not back.inferred and back.direction @ wall.direction > .95
+                    and (back.start - wall.start) @ wall.inward < -.30
+                    and min(lo, wall.station(back.position(back.length)))
+                        - max(wall.length, wall.station(back.start)) >= .70
+                    for back in walls):
+                continue
             if max(lo - wall.length, -hi) <= self.max_opening + self.opening_tolerance:
                 start, end = min(start, lo), max(end, hi)
         return start, end
@@ -352,7 +361,11 @@ class WallSurvey:
                 if ahead > .25:
                     target = target + ahead * following.direction
                     direct = True
-            turns.append((station, WallStep(tuple(map(float, target)), following, tuple(map(float, corner)), direct=direct)))
+            # After rounding a lip, the opposite turn places the camera beside
+            # the recessed wall, with a line of sight back toward the entry.
+            inspect = self.turned_around_lip and cross(wall.direction, following.direction) > 0
+            turns.append((station, WallStep(tuple(map(float, target)), following, tuple(map(float, corner)),
+                                            direct=direct, inspect_rear=inspect)))
         return min(turns, key=lambda pair: pair[0], default=None)
 
     def recovery_step(self, pose):
@@ -380,7 +393,9 @@ class WallSurvey:
         elif step.closing:
             self.complete = True
         elif step.next_wall is not None:
-            self.turn_sum += math.atan2(cross(self.wall.direction, step.next_wall.direction),
+            turn = cross(self.wall.direction, step.next_wall.direction)
+            self.turned_around_lip = step.corner is not None and turn < 0
+            self.turn_sum += math.atan2(turn,
                                         self.wall.direction @ step.next_wall.direction)
             if step.corner is not None:
                 self.corners.append(step.corner)

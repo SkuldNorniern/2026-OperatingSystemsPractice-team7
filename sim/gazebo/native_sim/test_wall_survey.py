@@ -145,6 +145,7 @@ class WallSurveyTests(unittest.TestCase):
         with_gap = np.concatenate((incoming, outgoing))
         step = survey.step(synthetic_scan(with_gap, pose), pose)
         self.assertTrue(step.direct)
+        self.assertTrue(step.inspect_rear)
         self.assertIsNotNone(step.next_wall)
         np.testing.assert_allclose(step.target, (4.5, .18), atol=.03)
         survey.reached(step)
@@ -211,14 +212,20 @@ class WallSurveyTests(unittest.TestCase):
         mission.command, mission.event, mission.finish_perimeter = Mock(), Mock(), Mock()
         pose = (-1., 1.2, 0.)
 
+        goals = []
+
         def navigate(goal, current, **kwargs):
             nonlocal pose
+            goals.append(goal)
             self.assertEqual(mission.grid.observed_wall_goal(current[:2], goal), goal)
             pose = (*goal, math.atan2(goal[1] - current[1], goal[0] - current[0]))
+            mission.pose = pose
             return True
 
         def turn(angle, purpose):
             nonlocal pose
+            if purpose == 'scan':
+                return False
             self.assertEqual(purpose, 'wall_map_refresh')
             pose = (*pose[:2], pose[2] + angle)
             return True
@@ -226,14 +233,24 @@ class WallSurveyTests(unittest.TestCase):
         mission.transport = Mock()
         mission.transport.navigate.side_effect = navigate
         mission.transport.turn.side_effect = turn
+        inspections = []
+        mission.distance = 0.
+        mission.state = 'WALL_SURVEY'
         for now in range(160):
+            mission.pose = pose
             mission.follow_wall(synthetic_scan(room, pose), pose, float(now))
+            if mission.state == 'SCAN_360':
+                inspections.append(pose[:2])
+                for quarter in range(1, 5):
+                    mission.advance_scan(pose[2] + quarter * math.pi / 2, float(now))
+                self.assertEqual(mission.state, 'WALL_SURVEY')
             if mission.wall_survey.complete:
                 break
         mission.finish_perimeter.assert_called_once()
         self.assertGreater(mission.transport.turn.call_count, 0)
         np.testing.assert_allclose(mission.wall_survey.corners, room[:, 1], atol=.12)
         self.assertLess(math.dist(pose[:2], mission.wall_survey.home), .26)
+        return goals, inspections
 
     def test_lost_wall_probe_requires_a_clear_route_and_stays_near_the_endpoint(self):
         wall_end = edges([(-12, 0), (3, 0)])
@@ -269,13 +286,16 @@ class WallSurveyTests(unittest.TestCase):
         self.assertTrue(mission.transport.navigate.call_args.kwargs['direct'])
         self.assertIsNone(survey.recovery_step((4., .8, 0.)))
 
-    def test_passes_a_recess_along_the_visible_outer_edge(self):
-        recess = edges([(-12, 0), (3, 0), (3, -1.5), (8, -1.5), (8, 0), (16, 0)])
-        route = list(trace(recess, 9))
-        self.assertGreater(route[-1].target[0], 8.0)
-        self.assertTrue(any(step.direct for step in route if 3 < step.target[0] < 8))
-        self.assertTrue(all(step.corner is None for step in route))
-        np.testing.assert_allclose([step.target[1] for step in route], .8, atol=.10)
+    def test_traces_inner_face_between_two_protrusions_before_finishing_lap(self):
+        goals, inspections = self.assert_full_wall_lap([(-8, 0), (2, 0), (2, 2), (5, 2), (5, 0),
+                                   (10, 0), (10, 2), (13, 2), (13, 0), (17, 0),
+                                   (17, 9), (-8, 9), (-8, 0)])
+        self.assertTrue(any(5. < x < 7. and abs(y - .8) < .1 for x, y in inspections))
+        self.assertTrue(any(6. < x < 9. and abs(y - .8) < .1 for x, y in goals))
+
+    def test_traces_a_recess_even_when_the_far_lip_is_visible(self):
+        self.assert_full_wall_lap([(-8, 0), (3, 0), (3, -1.5), (8, -1.5), (8, 0),
+                                   (16, 0), (16, 8), (-8, 8), (-8, 0)])
 
     def test_ignores_an_opening_without_a_visible_continuation(self):
         wall_end = edges([(-12, 0), (3, 0), (3, -1.5), (16, -1.5)])

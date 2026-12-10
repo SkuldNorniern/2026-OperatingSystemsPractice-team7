@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # usage: run_demo.sh [--stock] [--replay BAG_DIR [--start-offset SEC]] [--no-prepare] [--no-record]
-#                        [name:=value ...]
+#                        [--name value | --name=value | name:=value ...]
 #   The core run script. launch_team7.sh and launch_stock.sh call this.
 #   default: live robot, team7 navigation (Lazy Theta* + MPPI) with team7 SLAM.
 #            Before launching: records the run, checks the robot topics, undocks if docked and
@@ -18,7 +18,8 @@
 #            --stock. Add rviz:=true to get both.
 #   --no-prepare: live only; skip undock and odometry reset (stationary diagnostics).
 #   --no-record / record:=: live only. A replay never records (a bag of a bag only fills the disk).
-# extra name:=value args go to team7.launch.py, e.g. nav:=lazy_nav2, explorer:=none, output_dir:=DIR
+# extra --name value (or --name=value, or ROS's name:=value) go to team7.launch.py as name:=value, dashes as
+#   underscores: --expected-targets 15, --nav lazy_nav2, --explorer none, --output-dir DIR
 #   overlay:=PATH loads an experiment parameter file after team7.yaml on every team7 node (values win),
 #   e.g. overlay:=host_ws/ros2_ws/src/team7_bringup/config/experiments/sched_gain_idle.yaml
 #   Defaults stay in team7.yaml; an experiment is tested with the overlay, then committed as a default if it wins.
@@ -54,6 +55,11 @@ while [ $# -gt 0 ]; do
     --help|-h) sed -n "2,/^set -euo/{/^#/p}" "$0"; exit 0 ;;
     output_dir:=*) RUN_DIR="${1#output_dir:=}" ;;
     record:=*) RECORD="${1#record:=}"; RECORD_SET=true ;;
+    # any other --name value / --name=value is the launch argument name:=value (dashes become underscores), so
+    # --expected-targets 15 is expected_targets:=15; the name:=value form still works
+    --*=*) a="${1#--}"; k="${a%%=*}"; set -- "${k//-/_}:=${a#*=}" "${@:2}"; continue ;;
+    --*) [ $# -ge 2 ] || { echo "$1 needs a value (or $1=VALUE)" >&2; exit 2; }
+         k="${1#--}"; set -- "${k//-/_}:=$2" "${@:3}"; continue ;;
     *) EXTRA+=("$1") ;;
   esac
   shift

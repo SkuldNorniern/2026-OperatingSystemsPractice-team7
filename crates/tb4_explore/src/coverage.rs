@@ -628,6 +628,39 @@ fn viewpoint(
     toward: Option<f64>,
     floor: bool,
 ) -> Option<View> {
+    // a wall view must be able to count: the seen rule takes a wall cell only within max_incidence of its normal and
+    // range * cos(incidence) away. The nearest spot with a clear line was often edge-on to a pillar's side face; the
+    // view was "visited" and the face never seen (lab sim, marker on a pillar face). Spots facing the wall
+    // (VIEW_FACING) first, then any the seen rule takes
+    let along = if floor { None } else { wall_direction(g, target, p.occupied_threshold) };
+    for min_cos in [VIEW_FACING.cos(), p.max_incidence.cos()] {
+        if let Some(v) = viewpoint_facing(g, clearance, target, robot, cells, p, rings, toward, floor, along, min_cos) {
+            return Some(v);
+        }
+        if along.is_none() {
+            break;
+        }
+    }
+    None
+}
+
+/// rad off a wall's normal a view is first looked for within
+const VIEW_FACING: f64 = 0.8;
+
+#[allow(clippy::too_many_arguments)]
+fn viewpoint_facing(
+    g: &Grid,
+    clearance: &Clearance,
+    target: (f64, f64),
+    robot: (f64, f64),
+    cells: usize,
+    p: &CoverageParams,
+    rings: &[f64],
+    toward: Option<f64>,
+    floor: bool,
+    along: Option<(f64, f64)>,
+    min_cos: f64,
+) -> Option<View> {
     let meta: GridMeta = g.meta;
     let mut best: Option<View> = None;
     for &ring in rings {
@@ -645,6 +678,12 @@ fn viewpoint(
             }
             let (dx, dy) = (target.0 - x, target.1 - y);
             let d = dx.hypot(dy);
+            if let Some((wx, wy)) = along {
+                let cos_inc = ((dx * wy - dy * wx) / d).abs();
+                if cos_inc < min_cos || d > p.range * cos_inc {
+                    continue;
+                }
+            }
             match g.raycast(x, y, dx, dy, d + meta.resolution * 2.0, p.occupied_threshold) {
                 Some(hit) if hit.range >= d - 3.0 * meta.resolution => {}
                 // a floor target is no wall: nothing may stand in the way up to it
@@ -732,6 +771,30 @@ mod tests {
             c.update(&g, (pose.0, pose.1, k as f64 * std::f64::consts::TAU / 24.0), &p);
         }
         assert!(c.look_turn(&g, pose, &p).is_none_or(|(_, s)| s < first / 10), "{:?}", c.look_turn(&g, pose, &p));
+    }
+
+    #[test]
+    fn a_view_of_a_pillar_side_face_looks_at_it_not_along_it() {
+        // a 0.4 x 0.6 m pillar on the north wall of the room; target the middle of its east face
+        let mut g = room();
+        for x in 40..48u32 {
+            for y in 68..80u32 {
+                g.set(Cell { x, y }, 100);
+            }
+        }
+        let p = CoverageParams { range: 1.2, ..CoverageParams::default() };
+        let face = g.cell_to_world(Cell { x: 47, y: 72 });
+        let clearance = Clearance::new(&g, &p);
+        let rings = [p.standoff, p.standoff * 0.75, p.standoff * 1.4];
+        // the robot comes along the north wall from the west, past the pillar's front
+        let v = viewpoint(&g, &clearance, face, (1.5, 3.0), 10, &p, &rings, None, false).expect("a view");
+        let (dx, dy) = (face.0 - v.x, face.1 - v.y);
+        let off = dy.atan2(-dx).abs();
+        assert!(off <= VIEW_FACING + 1e-9, "view at ({:.2}, {:.2}) is {off:.2} rad off the face normal", v.x, v.y);
+        // and the camera there counts the face as seen
+        let mut c = Coverage::new();
+        c.update(&g, (v.x - p.cam_offset * v.yaw.cos(), v.y - p.cam_offset * v.yaw.sin(), v.yaw), &p);
+        assert!(c.is_seen(&g, Cell { x: 47, y: 72 }), "face not seen from the view");
     }
 
     /// wall cells (x = 5.95 m, the right wall) seen from a camera `d` m in front of it, facing it, as y values

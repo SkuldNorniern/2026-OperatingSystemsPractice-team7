@@ -421,6 +421,13 @@ if [ "$VIZ" = true ]; then
     echo "warning: --viz: $VIZ_BIN not built (cd host_ws/ros2_ws && colcon build --packages-select team7_viz)" >&2
   fi
 fi
+# live: the robot camera's JPEG quality (a Pi bringup restart puts it back to 75). 70 at 720 px: 30 Hz, 1.5 MB/s
+# wired (2026-12-10). JPEG_QUALITY=0 leaves it alone
+JPEG_QUALITY="${JPEG_QUALITY:-70}"
+if [ -z "$BAG" ] && [ "$JPEG_QUALITY" != 0 ]; then
+  (timeout 20 ros2 param set /oakd oakd.rgb.preview.image_raw.compressed.jpeg_quality "$JPEG_QUALITY" \
+    || echo "warning: camera jpeg_quality not set (is /oakd up?)" >&2) 2>&1 | sed 's/^/[*] camera jpeg_quality: /'
+fi
 echo "launch: team7.launch.py ${LAUNCH_ARGS[*]}"
 # Started from a script or in the background, bash hands SIGINT down as ignored, and the documented
 # stop (kill -INT on the launch) would do nothing. Reset it to the default for the launch and its nodes.

@@ -93,6 +93,9 @@ pub struct Viewpoint {
 }
 
 pub(crate) const OFFSETS: [f64; 3] = [0.0, 1.0, -1.0];
+/// rad off the facing direction a side view falls back to when its slot has no spot, and the nearest ring (m)
+const TIGHT_SIDE: [f64; 2] = [0.3, 0.25];
+const TIGHT_MIN_RANGE: f64 = 0.6;
 
 /// update the remembered markers from this tick's hints. A marker that left the hints was confirmed
 /// by the mapper (or its estimate jumped): it is dropped unless it is being ignored.
@@ -146,11 +149,18 @@ pub(crate) fn viewpoints(a: &Approach, g: &Grid, clearance: &DistanceField, p: &
         if a.tried[slot] {
             continue;
         }
-        let rings = [p.standoff, 0.8 * p.standoff, (1.25 * p.standoff).min(p.max_standoff)];
+        // closest ring last: in a tight spot the side views only fit nearer the marker, where a smaller step aside
+        // gives the same angle
+        let rings = [p.standoff, 0.8 * p.standoff, (1.25 * p.standoff).min(p.max_standoff), (0.6 * p.standoff).max(TIGHT_MIN_RANGE)];
         // the slot's own direction first, then a little either side: near walls and clutter the exact spot is
         // often blocked, and a slot with no spot was never tried (live 20261209_181052: marker 16 got one of its
         // three views, the approach sat until its timeout)
-        let dirs = [0.0, 0.15, -0.15, 0.3, -0.3].map(|d| a.facing + k * p.spread + d);
+        let mut dirs: Vec<f64> = [0.0, 0.15, -0.15, 0.3, -0.3].iter().map(|d| a.facing + k * p.spread + d).collect();
+        // then a side view just past what triangulation needs (min_triangulation_spread 0.2 rad): live 20261209_193536,
+        // marker 16 in a corridor end had no spot at 13-47 deg and stayed at 4 deg of view spread, unconfirmed
+        if *k != 0.0 {
+            dirs.extend(TIGHT_SIDE.iter().map(|o| a.facing + k * o));
+        }
         'slot: for (dir, r) in dirs.iter().flat_map(|d| rings.iter().filter(|r| **r <= p.max_standoff).map(move |r| (*d, *r))) {
             let (x, y) = (a.pos.0 + r * dir.cos(), a.pos.1 + r * dir.sin());
             let Some(c) = g.world_to_cell(x, y) else { continue };
@@ -177,4 +187,50 @@ pub(crate) fn nearest(vps: &[Viewpoint], robot: Pose2, turn_weight: f64) -> Opti
         robot.distance_to(v.x, v.y) + turn_weight * ang.sin().atan2(ang.cos()).abs()
     };
     vps.iter().copied().min_by(|a, b| cost(a).total_cmp(&cost(b)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tb4_core::GridMeta;
+    use tb4_core::grid::Cell;
+
+    /// a corridor 1 m wide along x (walls at y = 0.5 and 1.5), closed at x = 3; 0.02 m cells
+    fn corridor_end() -> Grid {
+        let meta = GridMeta { width: 175, height: 100, resolution: 0.02, origin_x: 0.0, origin_y: 0.0 };
+        let mut g = Grid::filled(meta, 100);
+        for x in 0..150 {
+            for y in 25..75 {
+                g.set(Cell { x, y }, 0);
+            }
+        }
+        g
+    }
+
+    #[test]
+    fn a_marker_at_a_corridor_end_still_gets_side_views() {
+        let g = corridor_end();
+        let clearance = DistanceField::from_grid(&g, 65, true);
+        let p = ApproachParams::default();
+        let a = Approach {
+            serial: 0,
+            pos: (2.99, 1.0),
+            facing: std::f64::consts::PI,
+            id: Some(16),
+            present: true,
+            started: None,
+            tried: [false; 3],
+            failures: 0,
+            ignore_until: 0.0,
+        };
+        let vps = viewpoints(&a, &g, &clearance, &p);
+        assert_eq!(vps.len(), 3, "{vps:?}");
+        let bearing = |v: &Viewpoint| (v.y - a.pos.1).atan2(v.x - a.pos.0);
+        let straight = bearing(&vps[0]);
+        for v in &vps[1..] {
+            let d = (bearing(v) - straight).sin().atan2((bearing(v) - straight).cos()).abs();
+            assert!(d >= 0.2, "side view {v:?} only {d:.2} rad from the straight one");
+            assert!((0.5 + 0.3..=1.5 - 0.3).contains(&v.y), "{v:?} too near a wall");
+        }
+    }
 }

@@ -12,6 +12,8 @@ Nav2는 직선 벽을 따라갈 때 중간 목표까지 0.75 m 이내로 접근�
 
 출발 대기 중 `waiting_for_startup`에 아직 필요한 입력이 표시됩니다. `waiting_for_wall_path`는 로봇 좌표, 지도 범위와 로봇 위치의 지도 상태를 함께 기록합니다.
 
+범퍼가 물체에 닿으면 현재 주행을 취소하고 접촉 위치를 이번 실행의 주행 지도에 장애물로 표시합니다. Nav2와 Rust MPPI는 이 표시를 경로 계획에 반영합니다. `mission.log`의 `bumper_obstacle`에 접촉 방향과 위치가 기록됩니다. rosbag에는 SLAM 지도와 범퍼 표시가 반영된 주행 지도가 들어갑니다.
+
 ROS 2 Jazzy와 `rust_base` 빌드 의존성이 설치된 Ubuntu 호스트의 `mapping_algo_sj` 저장소 루트에서 실행합니다.
 
 ```bash
@@ -22,9 +24,7 @@ bash host_ws/scripts/run_rust_base_v1.sh
 
 rosbag은 `rust_base`와 같은 절차로 로봇 준비 전에 MCAP 녹화를 시작합니다. 녹화 시작이 실패하면 `recorder.log`에 오류가 남고 V1은 준비를 계속합니다. 녹화 없이 기본 마커 설정으로 주행하려면 `bash host_ws/scripts/run_rust_base_v1.sh --no-record`를 실행하세요.
 
-실행이 끝나면 `mission.log`와 `rust_base/recorder.log` 중 생성된 로그를 실행한 노트북의 바탕화면에 `mission.log`, `recorder.log`로 복사합니다. 바탕화면에는 각 로그의 최신 사본이 남고, 이전 로그는 실행 폴더에서 확인할 수 있습니다.
-
-녹화가 끝나면 바탕화면에 실행별 `<실행 폴더 이름>-rosbag.zip`도 저장합니다. ZIP에는 닫힌 MCAP 녹화 파일과 `metadata.yaml`, 그리고 생성된 미션·스택·녹화 로그와 녹화 요약이 들어갑니다. 원본 녹화는 실행 폴더에서 그대로 재생할 수 있습니다.
+주행 로그는 실행 시각별 폴더에 저장합니다. 녹화가 완료되면 같은 실행 폴더에 `<실행 폴더 이름>-rosbag.zip` 하나를 저장합니다. ZIP에는 닫힌 MCAP 녹화 파일과 `metadata.yaml`, 그리고 생성된 미션·스택·녹화 로그와 녹화 요약이 들어갑니다. 원본 녹화는 실행 폴더에서 그대로 재생할 수 있습니다.
 
 V1 실물 실행의 ROS 도메인 기본값은 `7`입니다. TurtleBot 4의 Pi에서 `turtlebot4-setup`을 열고 **ROS Setup → Bash Setup**에서 `ROS_DOMAIN_ID`를 `7`로 설정한 뒤 **Apply Settings**를 선택합니다. 이 설정은 Pi의 로봇 서비스와 Create 3에 적용됩니다. `rust_base`를 별도로 실행해서 비교할 때는 `TB4_DOMAIN=7 bash host_ws/scripts/run_demo.sh`로 같은 도메인을 사용합니다. [TurtleBot 4 도메인 설정 안내](https://turtlebot.github.io/turtlebot4-user-manual/tutorials/multiple_robots.html#ros_domain_id)
 

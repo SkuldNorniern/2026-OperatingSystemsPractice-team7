@@ -8,8 +8,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from run_rust_base_v1 import (DEMO, REQUIRED_NODES, WORKSPACE, archive_recording, live_ros_environment,
-                              prepare_live_demo, prepare_rust_base, registered_worktrees, rust_base_candidates,
-                              save_desktop_logs)
+                              prepare_live_demo, prepare_rust_base, registered_worktrees, rust_base_candidates)
 
 
 class WorktreeStartupTests(unittest.TestCase):
@@ -107,27 +106,7 @@ class LiveRosEnvironmentTests(unittest.TestCase):
             self.assertEqual(demo.read_text(), original)
 
 
-class DesktopLogsTests(unittest.TestCase):
-    def test_latest_logs_are_copied_to_the_configured_desktop(self):
-        with TemporaryDirectory() as folder:
-            home = Path(folder)
-            desktop = home / '바탕화면'
-            desktop.mkdir()
-            destination = desktop / 'recorder.log'
-            destination.write_text('previous run')
-            recorder = home / 'recorder.log'
-            recorder.write_text('MCAP error')
-            mission = home / 'mission.log'
-            mission.write_text('waiting_for_startup')
-            with (patch('run_rust_base_v1.Path.home', return_value=home),
-                  patch('run_rust_base_v1.subprocess.run', return_value=SimpleNamespace(stdout=f'{desktop}\n')),
-                  patch('builtins.print')):
-                save_desktop_logs(mission, recorder, home / 'missing.log')
-            self.assertEqual(destination.read_text(), 'MCAP error')
-            self.assertEqual(recorder.read_text(), 'MCAP error')
-            self.assertEqual((desktop / 'mission.log').read_text(), 'waiting_for_startup')
-            self.assertEqual(sorted(path.name for path in desktop.iterdir()), ['mission.log', 'recorder.log'])
-
+class RecordingArchiveTests(unittest.TestCase):
     def test_rosbag_zip_contains_finalized_bag_and_logs_in_their_original_folders(self):
         with TemporaryDirectory() as folder:
             home = Path(folder)
@@ -147,15 +126,13 @@ class DesktopLogsTests(unittest.TestCase):
             incomplete = stack / 'rosbag_unfinished'
             incomplete.mkdir()
             (incomplete / 'recording_0.mcap').write_text('incomplete recording')
-            desktop = home / '바탕화면'
-            with (patch('run_rust_base_v1.desktop_directory', return_value=desktop),
-                  patch('builtins.print')):
+            with patch('builtins.print'):
                 archive_recording(run, stack)
-            destination = desktop / f'{run.name}-rosbag.zip'
+            destination = run / f'{run.name}-rosbag.zip'
             with ZipFile(destination) as archive:
                 self.assertIsNone(archive.testzip())
                 self.assertEqual(set(archive.namelist()), set(expected))
                 for name, content in expected.items():
                     self.assertEqual(archive.read(name).decode(), content)
                     self.assertEqual((run / name).read_text(), content)
-            self.assertEqual(list(desktop.iterdir()), [destination])
+            self.assertEqual(list(home.iterdir()), [run])

@@ -414,6 +414,20 @@ class WallSurvey:
         target = wall.position(station) + (self.standoff + .65) * wall.inward
         return WallStep(tuple(map(float, target)), direct=True, viewpoint=True)
 
+    def room_side_views(self, pose):
+        """Offer nearby viewpoints beyond the current wall-following line."""
+        wall = self.side_reference
+        if wall is None:
+            return
+        position = np.asarray(pose[:2])
+        offset = float((position - wall.start) @ wall.inward)
+        extra = self.standoff + .65 - offset
+        if not .30 < extra <= 1.15:
+            return
+        beside = position + extra * wall.inward
+        for forward in (.45, 0., -.35):
+            yield tuple(map(float, beside + forward * wall.direction))
+
     def reached(self, step):
         if self.home is None:
             self.home = step.target

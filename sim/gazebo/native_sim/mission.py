@@ -20,6 +20,7 @@ class Grid:
     def __init__(self):
         self.res=.1;self.origin=(-25.,-25.);self.n=600
         self.size = (self.n, self.n)
+        self.clearance = None
         self.log=np.zeros((self.n,self.n),np.float32)
     def cell(self,x,y):return (math.floor((x-self.origin[0])/self.res),math.floor((y-self.origin[1])/self.res))
     def xy(self,c):return (self.origin[0]+(c[0]+.5)*self.res,self.origin[1]+(c[1]+.5)*self.res)
@@ -39,7 +40,12 @@ class Grid:
                 if hit:self.log[ys[-1],xs[-1]]+=.9
         np.clip(self.log,-4,4,out=self.log)
     def blocked(self):
-        return cv2.dilate((self.log>1).astype(np.uint8),np.ones((9,9),np.uint8)).astype(bool)
+        footprint = np.ones((9, 9), np.uint8)
+        if self.clearance is not None:
+            cells = math.ceil(self.clearance / self.res)
+            offsets = np.arange(-cells, cells + 1) * self.res
+            footprint = (np.hypot(offsets[:, None], offsets) <= self.clearance).astype(np.uint8)
+        return cv2.dilate((self.log > 1).astype(np.uint8), footprint).astype(bool)
     def contains(self, cell):
         return 0 <= cell[0] < self.size[0] and 0 <= cell[1] < self.size[1]
 
@@ -402,13 +408,22 @@ class Mission:
             self.goal, self.wall_step, self.wall_direct = step.target, step, True
             self.event('wall_navigation_goal_extended', goal=self.goal)
 
+    def plan_wall_observation(self, pose):
+        for viewpoint in self.wall_survey.room_side_views(pose):
+            if self.grid.observed_wall_goal(pose[:2], viewpoint) == viewpoint:
+                self.goal, self.wall_direct = viewpoint, True
+                self.wall_step = None
+                self.event('wall_observation_goal', robot_xy=pose[:2], goal=viewpoint)
+                return True
+        return False
+
     def follow_wall(self, scan, pose, now):
         if self.wall_rescan_active:
             finished = self.transport.turn(math.pi / 2, 'wall_map_refresh')
             if finished is not False:
                 self.wall_rescan_active = False
                 self.wall_probe_allowed = finished is True
-                if not self.wall_probe_allowed:
+                if not self.wall_probe_allowed and not self.plan_wall_observation(pose):
                     self.wall_rescan_position = self.wall_wait_since = None
                 self.next_wall_plan = now + 1.0
             return
@@ -448,6 +463,12 @@ class Mission:
                     self.wall_direct = direct
                     already_there = math.dist(pose[:2], goal) <= .25
                     self.event('wall_navigation_goal', goal=goal)
+            if (self.goal is None and self.nav2 and survey.home is not None
+                    and self.wall_rescan_position is not None and self.wall_probe_allowed
+                    and math.dist(pose[:2], self.wall_rescan_position) < .35):
+                # Try a room-side view once the current wall target and the
+                # forward probe have both failed to produce a clear route.
+                self.plan_wall_observation(pose)
             if self.goal is None:
                 if (self.nav2 and (step is not None or survey.home is not None)
                         and (self.wall_rescan_position is None
@@ -529,6 +550,18 @@ class Mission:
                 raise RuntimeError('Timed out waiting for mission inputs; check the sensor and navigation logs')
             return
         if self.first_sim_time is None:self.first_sim_time=t
+        take_contact = getattr(self.transport, 'consume_wall_contact', None)
+        if (take_contact is not None and
+                (self.state == 'WALL_SURVEY' or (self.state == 'SCAN_360' and self.after_spin == 'WALL_SURVEY'))
+                and take_contact() is True):
+            self.command()
+            self.state = 'WALL_SURVEY'
+            self.goal = self.wall_step = None
+            self.wall_rescan_active = self.wall_probe_allowed = False
+            self.wall_rescan_position = self.wall_wait_since = None
+            self.next_wall_plan = 0.
+            self.distance = 0.
+            self.event('wall_replan_after_bump', robot_xy=p[:2])
         self.detect(pair)
         if not self.external_map and t-self.last_map>.15:self.grid.update(scan,p);self.last_map=t
         if t-self.last_save>5:self.save();self.last_save=t

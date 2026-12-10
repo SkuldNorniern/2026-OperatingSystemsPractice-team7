@@ -59,6 +59,38 @@ class InputTests(unittest.TestCase):
         a=self.adapter();a.map_cb(NS(header=self.header('wrong_frame')))
         self.assertNotIn('map',a.gate.fresh)
 
+    def test_bump_cancels_motion_and_stays_in_the_navigation_map_after_slam_refresh(self):
+        adapter = self.adapter()
+        adapter.motion, adapter.navigation_map_pub = Mock(), Mock()
+        adapter.mission = NS(grid=None, event=Mock())
+        adapter.bump_type = 1
+        info = NS(width=40, height=40, resolution=.05,
+                  origin=NS(position=NS(x=-1., y=-1.), orientation=NS(x=0., y=0., z=0., w=1.)))
+        raw = NS(header=self.header('map'), info=info, data=[0] * 1600)
+        adapter.map_cb(raw)
+        hazard = NS(detections=[NS(header=self.header('bump_front_center'), type=1),
+                                NS(header=self.header('cliff_front_left'), type=2)])
+        with patch('ros_transport.time.monotonic', return_value=10.):
+            adapter.hazard_cb(hazard)
+            adapter.hazard_cb(hazard)
+            self.assertFalse(adapter.consume_wall_contact())
+        adapter.motion.cancel.assert_called_once()
+        adapter.mission.event.assert_called_once_with('bumper_obstacle', zone='bump_front_center',
+                                                     robot_xy=(0., 0.), obstacle=(.25, 0.))
+        adapter.map_cb(raw)
+        grid = adapter.mission.grid
+        self.assertEqual(grid.cell_status((.25, 0.)), 'occupied')
+        self.assertEqual(grid.cell_status((0., 0.)), 'free')
+        self.assertNotEqual(grid.observed_wall_goal((0., 0.), (.8, 0.)), (.8, 0.))
+        self.assertEqual(grid.reachable_goal((0., 0.), (.8, 0.)), (.8, 0.))
+        published = adapter.navigation_map_pub.publish.call_args.args[0]
+        x, y = grid.cell(.25, 0.)
+        self.assertEqual(published.data[y * info.width + x], 100)
+        self.assertFalse(any(raw.data))
+        with patch('ros_transport.time.monotonic', return_value=11.):
+            self.assertTrue(adapter.consume_wall_contact())
+            self.assertFalse(adapter.consume_wall_contact())
+
     def test_readiness_reports_stale_odometry_and_nav2_even_with_working_rgb(self):
         adapter = self.adapter()
         adapter.motion = Mock()
@@ -255,7 +287,7 @@ class InputTests(unittest.TestCase):
 
     def test_wall_extension_tracks_the_new_direct_goal_without_resending_the_old_one(self):
         adapter = self.adapter()
-        adapter.motion, adapter.mission = Mock(), Mock()
+        adapter.motion, adapter.mission = Mock(spec=RustBaseMotion), Mock()
         adapter.ready = Mock(return_value=True)
         current, goal, pose = (1.6, 0.), (2.6, 0.), (1., 0., 0.)
         adapter.nav_destination = current

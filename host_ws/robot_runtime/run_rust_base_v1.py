@@ -189,46 +189,6 @@ def summarize_recording(demo, folder, env):
               file=sys.stderr, flush=True)
 
 
-def desktop_directory():
-    home = Path.home()
-    desktop = home / 'Desktop'
-    try:
-        result = subprocess.run(['xdg-user-dir', 'DESKTOP'], capture_output=True, text=True,
-                                check=True, timeout=2)
-        location = Path(result.stdout.strip())
-        if location.is_absolute() and location != home:
-            desktop = location
-    except (OSError, subprocess.SubprocessError):
-        pass
-    return desktop
-
-
-def save_desktop_logs(*paths):
-    logs = [path for path in paths if path.is_file()]
-    if not logs:
-        return
-    desktop = desktop_directory()
-    try:
-        desktop.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        print(f'Could not access the Desktop directory ({exc}).', file=sys.stderr, flush=True)
-        return
-
-    for path in logs:
-        destination = desktop / path.name
-        try:
-            with tempfile.NamedTemporaryFile(dir=desktop, prefix='.team7-log-', delete_on_close=False) as log:
-                with path.open('rb') as source:
-                    shutil.copyfileobj(source, log)
-                log.flush()
-                Path(log.name).replace(destination)
-        except OSError as exc:
-            print(f'Could not save the Desktop copy of {path.name} ({exc}).',
-                  file=sys.stderr, flush=True)
-        else:
-            print(f'Log saved to {destination}', flush=True)
-
-
 def archive_recording(folder, stack_output):
     bags = sorted(path.parent for path in stack_output.glob('rosbag_*/metadata.yaml')
                   if any(path.parent.glob('*.mcap')))
@@ -239,11 +199,9 @@ def archive_recording(folder, stack_output):
                    stack_output / 'recorder.log', stack_output / 'summary.json')
     files.extend(path for path in diagnostics if path.is_file())
 
-    desktop = desktop_directory()
-    destination = desktop / f'{folder.name}-rosbag.zip'
+    destination = folder / f'{folder.name}-rosbag.zip'
     try:
-        desktop.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=desktop, prefix='.team7-bag-', delete_on_close=False) as temp:
+        with tempfile.NamedTemporaryFile(dir=folder, prefix='.team7-bag-', delete_on_close=False) as temp:
             with zipfile.ZipFile(temp, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
                 for path in files:
                     archive.write(path, path.relative_to(folder))
@@ -362,7 +320,6 @@ def run_demo(args, cfg, stack_args, mission_args, processes, *, rust_backend=Fal
     if not prepare:
         command.append('--no-prepare')
     stack_output = folder / 'rust_base'
-    recorder_log_path = stack_output / 'recorder.log'
     mission_log_path = folder / 'mission.log'
     # Start the optional native viewer separately so its absence cannot abort the ROS launch.
     command += ['explorer:=none', 'mission:=false', 'viewer:=false',
@@ -387,7 +344,7 @@ def run_demo(args, cfg, stack_args, mission_args, processes, *, rust_backend=Fal
         map_frame=args.map_frame, map_topic=args.map_topic, base_frame=args.base_frame,
         compressed_camera=args.image_topic.endswith('/compressed'),
         camera_info_topic=args.camera_info_topic,
-        rust_backend=rust_backend,
+        rust_backend=rust_backend, contact_map=args.execute,
     )
     if args.execute:
         v1 += ['--interior-explorer', str(installed_node(checkout, 'explorer')),
@@ -467,7 +424,6 @@ exec "$@"
         processes.close(mission_pid=mission.pid if mission is not None else None)
         for thread in log_threads:
             thread.join(timeout=2)
-        save_desktop_logs(mission_log_path, recorder_log_path)
         if record and not processes.remaining:
             summarize_recording(demo, stack_output, env)
             archive_recording(folder, stack_output)

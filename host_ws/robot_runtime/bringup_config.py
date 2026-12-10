@@ -5,13 +5,14 @@ import xml.etree.ElementTree as ET
 
 import yaml
 
+from contact_map import CONTACT_MAP_TOPIC
 from visualization import MARKER_TOPIC
 from nav2_motion import RustBaseMotion
 
 
 def prepare_bringup(source, prefix, *, map_frame, map_topic, base_frame='base_link',
                     compressed_camera=True, camera_info_topic='/oakd/rgb/preview/camera_info',
-                    rust_backend=False):
+                    rust_backend=False, contact_map=False):
     package = 'team7_bringup'
     share = prefix / 'share' / package
     shutil.copytree(source, share)
@@ -32,6 +33,8 @@ def prepare_bringup(source, prefix, *, map_frame, map_topic, base_frame='base_li
         # the planner cannot snap that goal to a different position.
         navigator.update(vx_min=0., vx_max=max_forward, wz_max=max_turn, goal_tolerance=0.,
                          goal_tolerance_yaw=RustBaseMotion.yaw_tolerance)
+        if contact_map:
+            navigator['map_topic'] = CONTACT_MAP_TOPIC
     config.write_text(yaml.safe_dump(params, sort_keys=False))
 
     slam_path = share / 'config/slam.yaml'
@@ -44,6 +47,9 @@ def prepare_bringup(source, prefix, *, map_frame, map_topic, base_frame='base_li
     # behavior using a dedicated goal checker and the same forward-only tree.
     nav_path = share / 'config/nav2.yaml'
     nav = yaml.safe_load(nav_path.read_text())
+    if contact_map and not rust_backend:
+        for name in ('local_costmap', 'global_costmap'):
+            nav[name][name]['ros__parameters']['static_layer']['map_topic'] = CONTACT_MAP_TOPIC
     controller = nav['controller_server']['ros__parameters']
     controller['FollowPath'].update(desired_linear_vel=max_forward, rotate_to_heading_angular_vel=max_turn)
     controller['goal_checker_plugins'].append('position_only_checker')

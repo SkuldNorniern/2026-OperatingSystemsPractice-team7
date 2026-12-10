@@ -1,7 +1,9 @@
 """Real TurtleBot4 ROS 2 input adapter; no Gazebo dependency."""
 import math,subprocess,threading,time
+from copy import copy
 from types import SimpleNamespace as NS
 import cv2,numpy as np
+from contact_map import BUMPER_ZONES, CONTACT_MAP_TOPIC, BumperMarks
 from control import CommandGate,transform_matrix
 from depth_input import DepthFrames, select_depth_topic
 from interior_nav import EXPLORER_ACTION, InteriorNav
@@ -30,6 +32,12 @@ class ROSAdapter:
         self.next_nav_check = self.next_nav_notice = 0.0
         self.nav_failures = 0
         self.next_marker_turn = 0.0
+        self.bumper_marks = BumperMarks()
+        self.navigation_map_pub = None
+        self.slam_map = None
+        self.bump_until = 0.0
+        self.last_bump_stamp = {}
+        self.wall_contact = False
     def start(self,mission):
         import rclpy
         from rclpy.node import Node
@@ -56,6 +64,12 @@ class ROSAdapter:
         self.node.create_subscription(CameraInfo,self.args.camera_info_topic,self.info_cb,qos_profile_sensor_data)
         self.node.create_subscription(CompressedImage if self.args.image_topic.endswith('/compressed') else Image,self.args.image_topic,self.image_cb,qos_profile_sensor_data)
         map_qos=QoSProfile(depth=1,reliability=ReliabilityPolicy.RELIABLE,durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        if mission is not None and self.args.interior_explorer:
+            from irobot_create_msgs.msg import HazardDetection, HazardDetectionVector
+            self.bump_type = HazardDetection.BUMP
+            self.navigation_map_pub = self.node.create_publisher(OccupancyGrid, CONTACT_MAP_TOPIC, map_qos)
+            self.node.create_subscription(HazardDetectionVector, '/hazard_detection', self.hazard_cb,
+                                          qos_profile_sensor_data)
         self.node.create_subscription(OccupancyGrid,self.args.map_topic,self.map_cb,map_qos)
         if mission is not None:
             if self.args.depth_topic != 'off':
@@ -194,16 +208,77 @@ class ROSAdapter:
             if not np.isfinite([m.info.origin.position.x,m.info.origin.position.y,m.info.resolution]).all():raise ValueError('Invalid map origin')
             data=np.array(m.data,dtype=np.int16).reshape(h,w)
             if np.any((data < -1)|(data>100)):raise ValueError('Invalid occupancy value')
-            if self.mission:
-                from mission import Grid
-                g=Grid();g.n=max(w,h);g.res=m.info.resolution
-                g.size = (w, h)
-                g.origin=(m.info.origin.position.x,m.info.origin.position.y)
-                g.log=np.zeros((g.n,g.n),np.float32)
-                log=g.log[:h,:w];log[(data>=0)&(data<50)]=-4;log[data>=65]=4
-                self.mission.grid=g
+            self.slam_map = m, data
+            self.update_navigation_map()
             self.gate.fresh['map']=time.monotonic();self.errors.pop('map',None)
         except Exception as e:self.error('map',e)
+
+    def update_navigation_map(self):
+        if self.slam_map is None:
+            return
+        message, raw = self.slam_map
+        origin = message.info.origin.position
+        xy = origin.x, origin.y
+        resolution = message.info.resolution
+        data = raw
+        output = message
+        if self.bumper_marks.points:
+            data = raw.copy()
+            self.bumper_marks.stamp(data, xy, resolution)
+            output = copy(message)
+            output.data = data.ravel().tolist()
+        if self.navigation_map_pub is not None:
+            self.navigation_map_pub.publish(output)
+        if self.mission is not None:
+            from mission import Grid
+            h, w = data.shape
+            grid = Grid()
+            grid.n, grid.size, grid.res, grid.origin = max(w, h), (w, h), resolution, xy
+            grid.clearance = .189  # Match the TurtleBot4 footprint in bringup.
+            grid.log = np.zeros((grid.n, grid.n), np.float32)
+            log = grid.log[:h, :w]
+            log[(data >= 0) & (data < 50)] = -4
+            log[data >= 65] = 4
+            self.mission.grid = grid
+
+    def hazard_cb(self, message):
+        if self.closed:
+            return
+        for detection in message.detections:
+            zone = detection.header.frame_id.lstrip('/')
+            if detection.type != self.bump_type or zone not in BUMPER_ZONES:
+                continue
+            header = detection.header
+            stamp = header.stamp.sec, header.stamp.nanosec
+            if stamp <= self.last_bump_stamp.get(zone, (-1, 0)) or not -.2 <= self.age(header) < 1.:
+                continue
+            self.last_bump_stamp[zone] = stamp
+            with self.lock:
+                self.bump_until = time.monotonic() + .7
+                self.wall_contact = True
+            self.motion.cancel()
+            if self.interior is not None:
+                self.interior.pause()
+            try:
+                transform = self.lookup(self.args.map_frame, self.args.base_frame, header.stamp)
+            except Exception:
+                try:
+                    transform = self.lookup(self.args.map_frame, self.args.base_frame)
+                except Exception as error:
+                    self.mission.event('bumper_pose_unavailable', zone=zone, error=str(error))
+                    continue
+            pose = (float(transform[0, 3]), float(transform[1, 3]),
+                    math.atan2(transform[1, 0], transform[0, 0]))
+            point = self.bumper_marks.add(pose, zone)
+            self.update_navigation_map()
+            self.mission.event('bumper_obstacle', zone=zone, robot_xy=pose[:2], obstacle=point)
+
+    def consume_wall_contact(self):
+        with self.lock:
+            if time.monotonic() < self.bump_until:
+                return False
+            contact, self.wall_contact = self.wall_contact, False
+            return contact
     def scan_cb(self,m):
         try:
             if not(-.2<=self.age(m.header)<.6):raise ValueError('Stale/future lidar scan')
@@ -279,7 +354,7 @@ class ROSAdapter:
         return blockers
 
     def ready(self):
-        return not self.readiness_blockers()
+        return time.monotonic() >= self.bump_until and not self.readiness_blockers()
     def timer(self):
         try:
             T=self.lookup(self.args.map_frame,self.args.base_frame)
@@ -351,7 +426,8 @@ class ROSAdapter:
             self.interior_process = subprocess.Popen([
                 str(self.args.interior_explorer), '--ros-args', '--params-file', str(self.args.interior_params),
                 '-p', f'nav_action:={EXPLORER_ACTION}', '-p', f'map_frame:={self.args.map_frame}',
-                '-p', f'base_frame:={self.args.base_frame}', '-p', f'coverage_map_topic:={self.args.map_topic}',
+                '-p', f'base_frame:={self.args.base_frame}', '-p',
+                f'coverage_map_topic:={CONTACT_MAP_TOPIC if self.navigation_map_pub else self.args.map_topic}',
                 '-p', f'camera_info_topic:={self.args.camera_info_topic}',
             ], stdin=subprocess.DEVNULL)
         elif self.interior_process.poll() is not None:
@@ -364,8 +440,7 @@ class ROSAdapter:
             self.interior_process.terminate()
         return True
     def extend_wall_goal(self, current, goal, pose):
-        if (isinstance(self.motion, RustBaseMotion) or not self.ready()
-                or current != self.nav_step or current != self.nav_destination):
+        if not self.ready() or current != self.nav_step or current != self.nav_destination:
             return False
         if not self.motion.extend_waypoint(current, goal, pose):
             return False

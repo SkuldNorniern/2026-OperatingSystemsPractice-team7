@@ -295,7 +295,6 @@ class WallSurveyTests(unittest.TestCase):
         mission = Mission.__new__(Mission)
         mission.wall_survey = survey
         mission.grid = Grid()
-        mission.grid.log[:] = -4
         mission.goal = mission.wall_step = mission.wall_wait_since = mission.wall_rescan_position = None
         mission.wall_rescan_active = False
         mission.next_wall_plan = mission.wait_print = 0.
@@ -309,7 +308,6 @@ class WallSurveyTests(unittest.TestCase):
             mission.follow_wall(scan, pose, float(now))
         mission.transport.turn.assert_called_once()
         mission.transport.navigate.assert_not_called()
-        mission.grid.log[:] = 0
         for now in range(10, 15):
             mission.follow_wall(scan, pose, float(now))
         self.assertEqual(mission.transport.turn.call_count, 2)
@@ -390,6 +388,7 @@ class WallSurveyTests(unittest.TestCase):
         mission.next_wall_plan = mission.wait_print = 0.
         mission.wall_survey = Mock()
         mission.wall_survey.step.return_value = WallStep((1.6, .8), direct=True)
+        mission.wall_survey.room_side_views.return_value = ()
         mission.transport = Mock()
         mission.transport.turn.return_value = True
         mission.transport.navigate.return_value = False
@@ -403,6 +402,31 @@ class WallSurveyTests(unittest.TestCase):
         mission.grid.log[:] = -4
         mission.follow_wall(None, pose, 11.)
         mission.transport.navigate.assert_called_once_with((1.6, .8), pose, direct=True)
+
+    def test_survey_uses_a_clear_room_side_view_after_a_blocked_rescan(self):
+        mission = Mission.__new__(Mission)
+        mission.nav2 = True
+        mission.grid = Grid()
+        mission.grid.log[:] = -4
+        mission.goal = mission.wall_step = mission.wall_wait_since = None
+        mission.next_wall_plan = mission.wait_print = 0.
+        mission.wall_rescan_active = False
+        mission.wall_probe_allowed = True
+        pose = (0., .8, 0.)
+        mission.wall_rescan_position = pose[:2]
+        mission.wall_survey = Mock()
+        target, viewpoint = (.65, .8), (0., 1.45)
+        mission.wall_survey.step.return_value = WallStep(target, direct=True)
+        mission.wall_survey.room_side_views.return_value = (viewpoint,)
+        mission.transport = Mock()
+        mission.transport.navigate.return_value = False
+        mission.event = Mock()
+        col, row = mission.grid.cell(*target)
+        mission.grid.log[row, col] = 4
+        mission.follow_wall(None, pose, 1.)
+        mission.transport.navigate.assert_called_once_with(viewpoint, pose, direct=True)
+        self.assertIsNone(mission.wall_step)
+        mission.event.assert_called_once_with('wall_observation_goal', robot_xy=pose[:2], goal=viewpoint)
 
     def test_wall_can_approach_through_a_short_observed_patch(self):
         grid = Grid()

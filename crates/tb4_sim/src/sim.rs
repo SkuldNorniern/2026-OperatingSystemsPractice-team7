@@ -140,7 +140,7 @@ impl SimConfig {
 }
 
 /// names `SimConfig::set` accepts
-pub const SET_NAMES: [&str; 55] = [
+pub const SET_NAMES: [&str; 62] = [
     "closing_timeout",
     "min_triangulation_spread",
     "min_free_fraction",
@@ -152,6 +152,7 @@ pub const SET_NAMES: [&str; 55] = [
     "path_switch_ratio", "slow_on_tentative", "decoys", "vision", "pnp_sigma", "bearing_sigma_deg",
     "approach_markers", "approach_standoff", "approach_spread_deg", "approach_timeout",
     "patrol", "patrol_cooldown", "lookahead",
+    "look_turn_min", "view_detour_min_cells", "trail_skip_size", "switch_max_extra", "floor_view_square", "follow_ratio", "pnp_agree_m",
 ];
 
 impl SimConfig {
@@ -206,6 +207,11 @@ impl SimConfig {
                 self.camera.exposure = x;
             }
             "view_detour" => e.view_detour = x,
+            "look_turn_min" => e.look_turn_min = x as usize,
+            "view_detour_min_cells" => e.view_detour_min_cells = x as usize,
+            "trail_skip_size" => e.trail_skip_size = x,
+            "switch_max_extra" => e.switch_max_extra = x,
+            "floor_view_square" => e.coverage.iter_mut().for_each(|c| c.floor_square = x),
             "preempt_distance" => e.preempt_distance = x,
             "switch_cooldown" => e.switch_cooldown = x,
             "min_unknown_area" => e.explore.min_unknown_area = x,
@@ -246,6 +252,8 @@ impl SimConfig {
             "require_scale_all" => self.track.require_scale_all = x != 0.0,
             "max_consistency" => self.track.max_consistency = x,
             "min_view_quality" => self.track.min_view_quality = x,
+            "follow_ratio" => self.track.follow_ratio = x,
+            "pnp_agree_m" => self.track.pnp_agree_m = x,
             "min_confidence" => self.track.min_confidence = x,
             "min_cluster_share" => self.track.min_cluster_share = x,
             "strict_min_views" => self.track.strict_min_views = x as usize,

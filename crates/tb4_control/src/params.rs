@@ -55,6 +55,12 @@ pub struct MppiParams {
     pub direct_turn_gain: f64,
     /// rad/s, least turn rate of a direct turn, so the last degrees do not crawl
     pub direct_turn_min: f64,
+    /// rad: the final heading turn goes in steps of this much with a still hold (`turn_hold`) between them, so the
+    /// camera gets sharp frames on the way round (marker_mapper drops frames turning faster than 0.3 rad/s, so a
+    /// smooth turn read nothing until it stopped). 0 = one smooth turn
+    pub turn_step: f64,
+    /// s standing still after each turn step
+    pub turn_hold: f64,
     pub smoothing: bool,
     pub v_deadband: f64,
     pub w_deadband: f64,
@@ -111,6 +117,8 @@ impl Default for MppiParams {
             rotate_min_clearance: 0.0,
             direct_turn_gain: 1.5,
             direct_turn_min: 0.3,
+            turn_step: 0.0,
+            turn_hold: 0.5,
             smoothing: true,
             v_deadband: 0.005,
             w_deadband: 0.01,
@@ -179,6 +187,8 @@ impl MppiParams {
             "rotate_min_clearance" => &mut self.rotate_min_clearance,
             "direct_turn_gain" => &mut self.direct_turn_gain,
             "direct_turn_min" => &mut self.direct_turn_min,
+            "turn_step" => &mut self.turn_step,
+            "turn_hold" => &mut self.turn_hold,
             "goal_tolerance_xy" => &mut self.goal_tolerance_xy,
             "goal_tolerance_yaw" => &mut self.goal_tolerance_yaw,
             _ => return Err(format!("unknown MPPI parameter {name}")),
@@ -273,6 +283,8 @@ impl MppiParams {
             // rad/s per rad: turns in place are commanded the short way, not sampled; 0 = sampled (old behaviour)
             direct_turn_gain: p.f64("direct_turn_gain", 1.5),
             direct_turn_min: p.f64("direct_turn_min", 0.3),
+            turn_step: p.f64("turn_step", 0.0),
+            turn_hold: p.f64("turn_hold", 0.5),
             ..MppiParams::default()
         }
     }

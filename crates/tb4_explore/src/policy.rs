@@ -9,6 +9,8 @@ use crate::{Coverage, CoverageParams, ExploreParams, Frontier, View, find_fronti
 
 /// a lookahead pick still counts when a frontier this close to it is open when its goal succeeds (m)
 const CHAIN_RADIUS: f64 = 1.0;
+/// bumps that give up a frontier goal (and ban it)
+const FRONTIER_BUMPS: u32 = 2;
 /// s a turn in place may take (a full turn at the 0.26 rad/s floor is 24 s; look turns are at most half that)
 const TURN_TIMEOUT: f64 = 15.0;
 /// s without a robot pose that counts as a gap rather than a slow tick
@@ -291,6 +293,8 @@ struct Active {
     view_target: Option<(f64, f64)>,
     /// approach goal: the marker's serial and the viewpoint slot
     approach: Option<(u64, usize)>,
+    /// new bumper marks while this goal was active
+    bumps: u32,
     /// the navigator accepted it (cancel is possible from then on)
     accepted: bool,
     started: f64,
@@ -616,6 +620,11 @@ impl ExplorerPolicy {
 
     /// the navigator's bumper marks (map frame), all of them in force now
     pub fn set_marks(&mut self, marks: Vec<(f64, f64)>) {
+        if marks.len() > self.marks.len()
+            && let Some(a) = self.active.as_mut()
+        {
+            a.bumps += (marks.len() - self.marks.len()) as u32;
+        }
         self.marks = marks;
     }
 
@@ -1082,6 +1091,11 @@ impl ExplorerPolicy {
                     abandon = Some((a.goal, CancelReason::Timeout, !turn));
                 } else if now - a.last_progress > p.progress_timeout || closing_stalled {
                     abandon = Some((a.goal, CancelReason::NoProgress, !turn));
+                // a frontier the bumper keeps finding something on the way to is behind glass or a low obstacle:
+                // each bump marks one cell, and the robot slid along the pane re-planning past each mark (lab sim:
+                // 4 bumps in 50 s on the glass before "no progress")
+                } else if a.kind == GoalKind::Frontier && a.bumps >= FRONTIER_BUMPS {
+                    abandon = Some((a.goal, CancelReason::NoProgress, true));
                 // a view goal is only cancelled for "wall seen" while the robot is still away from it: in tight space the
                 // wall is visible from the spot before the view is reached, and cancelling then made the robot never move
                 } else if d > 0.5 && a.view_target.is_some_and(|t| !views.iter().any(|v| dist(v.target, t) < 0.6)) {
@@ -1301,6 +1315,7 @@ impl ExplorerPolicy {
             frontier_missing: 0,
             view_target,
             approach: approach_goal.map(|(vp, key, _)| (key, vp.slot)),
+            bumps: 0,
             accepted: false,
             started: now,
             start_dist: robot.distance_to(goal.0, goal.1),
@@ -1548,7 +1563,7 @@ mod tests {
         let r = Pose2::new(1.0, 1.0, 0.0);
         let abort = |e: &mut ExplorerPolicy, at: (f64, f64), t: f64| {
             e.active = Some(Active {
-                goal: at, kind: GoalKind::Frontier, frontier_missing: 0, view_target: None, approach: None,
+                goal: at, kind: GoalKind::Frontier, frontier_missing: 0, view_target: None, approach: None, bumps: 0,
                 accepted: true, started: t, progress_pose: (r.x, r.y, r.yaw), last_progress: t, closest: 9.0,
                 last_closer: t, cancelling: false, cancel_ok: false, start_dist: 9.0,
             });
@@ -1784,6 +1799,22 @@ mod tests {
         e.set_abort_cause(Some("timeout".into()));
         e.tick(1.0, input(&g, r, Some(((turn.x, turn.y), NavStatus::Aborted)), 1.0));
         assert!(e.banned().is_empty(), "{:?}", e.banned());
+    }
+
+    #[test]
+    fn a_frontier_goal_that_bumps_twice_is_given_up_and_banned() {
+        let g = map();
+        let r = Pose2::new(1.0, 1.0, 0.0);
+        let mut e = ExplorerPolicy::new(params(), 0.0);
+        let goal = sent(&e.tick(0.0, input(&g, r, None, 0.0))).unwrap();
+        assert_eq!(goal.kind, GoalKind::Frontier);
+        e.goal_accepted((goal.x, goal.y));
+        let cancels = |a: &[Action]| a.iter().any(|a| matches!(a, Action::Cancel(_)));
+        e.set_marks(vec![(1.3, 1.0)]);
+        assert!(!cancels(&e.tick(0.5, input(&g, r, None, 0.5))), "one bump keeps the goal");
+        e.set_marks(vec![(1.3, 1.0), (1.3, 1.3)]);
+        assert!(cancels(&e.tick(1.0, input(&g, r, None, 1.0))), "the second bump gives it up");
+        assert!(e.banned().iter().any(|b| dist(b.0, (goal.x, goal.y)) < 1e-6), "and bans it: {:?}", e.banned());
     }
 
     #[test]

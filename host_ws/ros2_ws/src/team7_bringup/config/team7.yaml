@@ -67,6 +67,9 @@ marker_mapper:
     pnp_agree_m: 0.3          # m, camera-only by size: views from 0.2+ rad apart whose pnp points meet within this confirm
                               # the marker there. Real 12-03 markers stand on things the lidar does not see (pnp right,
                               # rays hit the wall behind). Offline, 4 live runs: + id 7 in 200023, no new other id. 0 = off
+    follow_ratio: 0.5         # an id whose view points move with the camera (spread along the bearing >= 0.5 of the cameras')
+                              # never confirms, latched or not: floor lane lines read as 1023 sit a fixed distance ahead.
+                              # Replays: 185031's false 1023 ratio 1.02 -> dropped; real 723 (181052) has no ratio, kept
     max_turn_rate: 0.3        # rad/s, detections from frames taken while the camera turned faster are skipped
     slow_on_tentative: true   # /speed_limit while an unconfirmed marker is in view
     slow_percent: 75.0

@@ -1128,6 +1128,15 @@ impl ExplorerPolicy {
                 // wall is visible from the spot before the view is reached, and cancelling then made the robot never move
                 } else if d > 0.5 && a.view_target.is_some_and(|t| !views.iter().any(|v| dist(v.target, t) < 0.6)) {
                     abandon = Some((a.goal, CancelReason::WallSeen, false));
+                // chained: at the view (sent from further off, so the robot did move) with its wall already seen, the
+                // goal is done; finishing the stepped turn and the hold only lost time before the next stop
+                } else if d <= 0.5
+                    && a.start_dist > 0.5
+                    && let Some(t) = a.view_target
+                    && !views.iter().any(|v| dist(v.target, t) < 0.6)
+                {
+                    self.visited_views.push((t, (t.1 - a.goal.1).atan2(t.0 - a.goal.0)));
+                    abandon = Some((a.goal, CancelReason::WallSeen, false));
                 }
             }
         }

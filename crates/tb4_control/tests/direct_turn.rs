@@ -155,3 +155,37 @@ fn hunting_on_the_spot_next_to_a_goal_still_settles() {
     }
     assert!(reached, "hunting on the spot 0.3 m from the goal never settled");
 }
+
+/// turn_step: a half turn at the goal goes in steps with the robot still between them (sharp camera frames), and
+/// still ends at the goal heading
+#[test]
+fn a_stepped_final_turn_holds_still_between_steps() {
+    let p = MppiParams { samples: 100, threads: 1, turn_step: 0.6, turn_hold: 0.5, ..MppiParams::default() };
+    let df = open();
+    let mut m = Mppi::new(p.clone());
+    m.set_path(&[(0.0, 0.0), (0.01, 0.0)], Some(std::f64::consts::PI));
+    let mut s = RobotState { pose: Pose2::new(0.0, 0.0, 0.0), v: 0.0, w: 0.0 };
+    let (mut held, mut run, mut holds) = (0.0, 0.0, 0);
+    let mut reached = None;
+    for i in 0..600 {
+        let c = m.compute(&s, Some(&df));
+        if c.goal_reached {
+            reached = Some(i as f64 * p.dt);
+            break;
+        }
+        s = create3(&s, c.v, c.w, p.dt);
+        if s.w.abs() < 0.05 {
+            run += p.dt;
+        } else {
+            if run >= 0.3 {
+                holds += 1;
+                held += run;
+            }
+            run = 0.0;
+        }
+    }
+    let t = reached.expect("the turn ends at the goal heading");
+    // pi in 0.6 rad steps: 5 steps, 4 holds before the last part
+    assert!(holds >= 4, "{holds} still holds of >= 0.3 s in {t:.1} s");
+    assert!(held >= 4.0 * 0.3 && t < 15.0, "held {held:.1} s, took {t:.1} s");
+}

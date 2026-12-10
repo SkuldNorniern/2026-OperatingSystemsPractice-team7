@@ -127,12 +127,64 @@ class WallSurveyTests(unittest.TestCase):
                 turn = survey.step(synthetic_scan(corner, pose), pose)
                 self.assertIsNotNone(turn)
                 np.testing.assert_allclose(turn.corner, (4., 0.), atol=.03)
-                np.testing.assert_allclose(turn.target, (3.2, .8), atol=.03)
+                np.testing.assert_allclose(turn.target, (3.2, 1.6), atol=.03)
+                self.assertTrue(turn.direct)
                 survey.reached(turn)
                 pose = (*turn.target, math.pi / 2)
                 forward = survey.step(synthetic_scan(corner, pose), pose)
                 self.assertGreater(forward.target[1], pose[1] + 1.)
                 self.assertAlmostEqual(forward.target[0], 3.2, places=2)
+
+    def test_joins_shallow_setback_with_missing_connecting_face(self):
+        incoming = edges([(-4., 0.), (3., 0.)])
+        outgoing = edges([(3.25, -.62), (9., -.62)])
+        survey = WallSurvey(.8)
+        start = (1., .8, 0.)
+        survey.reached(survey.step(synthetic_scan(incoming, start), start))
+        pose = (2.9, .8, 0.)
+        with_gap = np.concatenate((incoming, outgoing))
+        step = survey.step(synthetic_scan(with_gap, pose), pose)
+        self.assertTrue(step.direct)
+        self.assertIsNotNone(step.next_wall)
+        np.testing.assert_allclose(step.target, (4.5, .18), atol=.03)
+        survey.reached(step)
+        self.assertEqual(survey.corners, [])
+        pose = (*step.target, 0.)
+        forward = survey.step(synthetic_scan(outgoing, pose), pose)
+        np.testing.assert_allclose(forward.target, (6.1, .18), atol=.03)
+
+    def test_offset_wall_across_a_wide_gap_is_not_a_setback(self):
+        incoming = edges([(-4., 0.), (3., 0.)])
+        distant = edges([(5., -.62), (9., -.62)])
+        survey = WallSurvey(.8)
+        pose = (2.9, .8, 0.)
+        survey.reached(survey.step(synthetic_scan(incoming, pose), pose))
+        self.assertIsNone(survey.step(synthetic_scan(np.concatenate((incoming, distant)), pose), pose))
+
+    def test_extends_a_running_waypoint_only_on_a_clear_straight(self):
+        mission = Mission.__new__(Mission)
+        mission.grid = Grid()
+        mission.grid.log[:] = -4
+        mission.wall_survey = WallSurvey(.8)
+        wall = edges([(-4., 0.), (8., 0.)])
+        start = (0., .8, 0.)
+        scan = synthetic_scan(wall, start)
+        mission.wall_survey.reached(mission.wall_survey.step(scan, start))
+        mission.wall_step = mission.wall_survey.step(scan, start)
+        mission.goal = original = mission.wall_step.target
+        mission.next_wall_plan = 0.
+        mission.transport, mission.event = Mock(), Mock()
+        pose = (1., .8, 0.)
+        scan = synthetic_scan(wall, pose)
+        x, y = mission.grid.cell(2., .8)
+        mission.grid.log[y, x] = 4
+        mission.extend_straight_wall(scan, pose, 1.)
+        mission.transport.extend_wall_goal.assert_not_called()
+        mission.grid.log[y, x] = -4
+        mission.extend_straight_wall(scan, pose, 2.)
+        mission.transport.extend_wall_goal.assert_called_once_with(original, mission.goal, pose)
+        np.testing.assert_allclose(mission.goal, (2.6, .8), atol=.03)
+        self.assertTrue(mission.wall_direct)
 
     def test_rounds_a_protrusion_and_finishes_only_on_the_return_to_home(self):
         self.assert_full_wall_lap([(-8, 0), (3, 0), (3, 2), (6, 2), (6, 0),

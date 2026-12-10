@@ -248,6 +248,7 @@ class WallSurvey:
                     turn = self.next_corner(self.wall, walls, position)
                     if turn is not None and math.dist(position, turn[1].target) <= self.lookahead:
                         return turn[1]
+                    return self.setback_step(self.wall, walls, position)
                 return None
             self.wall = min(matching, key=lambda wall: wall.distance(position))
             if not self.wall.inferred:
@@ -266,7 +267,7 @@ class WallSurvey:
             self.left_home = True
         home_along = wall.station(self.home)
         home_offset = (self.home - wall.position(home_along)) @ wall.inward
-        if (self.left_home and abs(self.turn_sum - math.tau) < .65
+        if (self.left_home and self.corners and abs(self.turn_sum - math.tau) < .65
                 and wall.direction @ self.home_direction > .93
                 and abs(home_offset - self.standoff) < .25
                 and -.25 <= home_along - along <= self.lookahead
@@ -281,10 +282,36 @@ class WallSurvey:
 
         advance = min(limit, along + self.lookahead)
         if advance - along < .35:
-            return None
+            return self.setback_step(wall, walls, position)
         target = wall.position(advance) + self.standoff * wall.inward
         direct = wall.inferred or along < 0 or advance > wall.length
         return WallStep(tuple(map(float, target)), direct=direct)
+
+    def setback_step(self, wall, walls, position):
+        """Join a shallow setback whose short connecting face is occluded or fragmented."""
+        _, end = self.visible_extent(wall, walls)
+        if abs(wall.station(position) - end) > self.standoff:
+            return None
+        if wall.inferred and (self.side_reference.inferred or
+                              not self.aligned_row(self.side_reference, wall, position)):
+            return None
+        endpoint = wall.position(end)
+        candidates = []
+        for following in walls:
+            if following.inferred or following.length < self.lookahead or wall.direction @ following.direction < .98:
+                continue
+            gap = following.start - endpoint
+            depth = -float(gap @ wall.inward)
+            if not (.30 < depth <= self.standoff and abs(gap @ wall.direction) <= self.standoff):
+                continue
+            # Aim forward of the old endpoint. The mission verifies the straight
+            # corridor on every tick and commits the new side only on arrival.
+            station = min(following.length, following.station(position) + self.lookahead)
+            if station < .35:
+                continue
+            target = following.position(station) + self.standoff * following.inward
+            candidates.append((float(np.linalg.norm(gap)), WallStep(tuple(map(float, target)), following, direct=True)))
+        return min(candidates, key=lambda item: item[0])[1] if candidates else None
 
     def visible_extent(self, wall, walls):
         """Include visible sections on the same line across a recess or occlusion."""
@@ -312,13 +339,19 @@ class WallSurvey:
             bisector = wall.inward + following.inward
             target = corner + self.standoff * bisector / (1 + wall.inward @ following.inward)
             station = wall.station(target)
+            direct = wall.inferred or following.inferred or cross(wall.direction, following.direction) < 0
             if station < along - .35:
                 # A late view of the adjoining face can put the offset waypoint
                 # behind the robot even though the physical corner is still ahead.
                 if (wall.inferred or following.inferred or cross(wall.direction, following.direction) <= 0
                         or along > wall.station(corner) or math.dist(position, target) > self.standoff):
                     continue
-            direct = wall.inferred or following.inferred or cross(wall.direction, following.direction) < 0
+                # Merge onto the outgoing offset line instead of turning back
+                # to the missed waypoint. Stay within the measured face.
+                ahead = min(self.standoff, following.length - following.station(target))
+                if ahead > .25:
+                    target = target + ahead * following.direction
+                    direct = True
             turns.append((station, WallStep(tuple(map(float, target)), following, tuple(map(float, corner)), direct=direct)))
         return min(turns, key=lambda pair: pair[0], default=None)
 
@@ -349,7 +382,8 @@ class WallSurvey:
         elif step.next_wall is not None:
             self.turn_sum += math.atan2(cross(self.wall.direction, step.next_wall.direction),
                                         self.wall.direction @ step.next_wall.direction)
-            self.corners.append(step.corner)
+            if step.corner is not None:
+                self.corners.append(step.corner)
             self.wall = self.side_reference = step.next_wall
 
     def bounds(self):

@@ -75,6 +75,51 @@ class MotionTests(unittest.TestCase):
         self.assertTrue(self.motion._request('scan', self.spin, 'full turn', 30))
         self.assertEqual(len(self.spin.requests), 1)
 
+    def start_wall_extension(self):
+        self.motion.navigation = self.nav
+        self.motion.waypoint_tree = 'navigate_forward_xy.xml'
+        self.motion.pose_goal = Mock(side_effect=lambda *_: SimpleNamespace())
+        current, goal, pose = (1., 0.), (2., 0.), (.5, 0., 0.)
+        self.motion.navigate(current, pose)
+        first = self.nav.accept()
+        self.motion.navigate(current, pose)
+        self.assertTrue(self.motion.extend_waypoint(current, goal, pose))
+        self.assertEqual([cmd.behavior_tree for cmd, _ in self.nav.requests],
+                         ['navigate_forward_xy.xml'] * 2)
+        self.assertEqual(first.cancel_count, 0)
+        return first, goal, pose
+
+    def test_wall_extension_uses_only_the_new_arrival(self):
+        first, goal, pose = self.start_wall_extension()
+        second = self.nav.accept()
+        first.result.set_result(SimpleNamespace(status=6))
+        self.assertFalse(self.motion.navigate(goal, pose))
+        second.result.set_result(SimpleNamespace(status=4))
+        self.assertTrue(self.motion.navigate(goal, pose))
+
+    def test_rejected_extension_stops_original_before_retry(self):
+        first, goal, pose = self.start_wall_extension()
+        self.nav.requests[-1][1].set_result(SimpleNamespace(accepted=False))
+        self.assertFalse(self.motion.navigate(goal, pose))
+        self.assertEqual(first.cancel_count, 1)
+        first.result.set_result(SimpleNamespace(status=5))
+        with self.assertRaisesRegex(Nav2GoalError, 'rejected'):
+            self.motion.navigate(goal, pose)
+
+    def test_pause_during_extension_cancels_both_before_a_spin(self):
+        first, _, _ = self.start_wall_extension()
+        self.motion.cancel()
+        second = self.nav.accept()
+        self.motion.cancel()
+        self.assertEqual((first.cancel_count, second.cancel_count), (1, 1))
+        second.result.set_result(SimpleNamespace(status=5))
+        self.motion._request('scan', self.spin, 'turn', 30)
+        self.assertEqual(self.spin.requests, [])
+        first.result.set_result(SimpleNamespace(status=5))
+        self.motion.cancel()
+        self.motion._request('scan', self.spin, 'turn', 30)
+        self.assertEqual(len(self.spin.requests), 1)
+
     def test_rejection_is_not_reported_as_arrival(self):
         self.motion._request('waypoint', self.nav, 'go', 30)
         self.nav.requests[-1][1].set_result(SimpleNamespace(accepted=False))

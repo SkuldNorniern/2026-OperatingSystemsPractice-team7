@@ -53,6 +53,14 @@ def prepare_bringup(source, prefix, *, map_frame, map_topic, base_frame='base_li
     behavior['min_rotational_vel'] = min(behavior['min_rotational_vel'], max_turn)
     smoother = nav['velocity_smoother']['ros__parameters']
     smoother.update(max_velocity=[max_forward, 0., max_turn], min_velocity=[0., 0., -max_turn])
+    if not rust_backend:
+        # A short carrot at low speed amplifies lateral map corrections. Track
+        # ordinary heading errors on an arc and slow down before tighter turns.
+        controller['FollowPath'].update(min_lookahead_dist=.50, lookahead_time=2.,
+                                        rotate_to_heading_min_angle=.85, max_angular_accel=.5,
+                                        regulated_linear_scaling_min_radius=1.)
+        smoother['max_accel'] = [.24, 0., .5]
+        smoother['max_decel'][2] = -.5
     nav_path.write_text(yaml.safe_dump(nav, sort_keys=False))
     forward = share / 'config/navigate_forward.xml'
     tree = ET.parse(forward)

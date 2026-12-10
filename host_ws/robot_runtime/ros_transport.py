@@ -45,6 +45,8 @@ class ROSAdapter:
         if getattr(self.args,'nav2',False):
             motion_type = RustBaseMotion if self.args.rust_navigation else Nav2Motion
             self.motion = motion_type(self.node, self.args.map_frame)
+            if not self.args.rust_navigation and self.args.interior_xy_tree:
+                self.motion.waypoint_tree = str(self.args.interior_xy_tree)
             if mission is not None and self.args.interior_explorer:
                 self.interior = InteriorNav(self.node, self.motion, self.ready, self.args.interior_xy_tree)
         self.Twist=Twist;self.TwistStamped=TwistStamped
@@ -361,6 +363,16 @@ class ROSAdapter:
         if self.interior_process is not None and self.interior_process.poll() is None:
             self.interior_process.terminate()
         return True
+    def extend_wall_goal(self, current, goal, pose):
+        if (isinstance(self.motion, RustBaseMotion) or not self.ready()
+                or current != self.nav_step or current != self.nav_destination):
+            return False
+        if not self.motion.extend_waypoint(current, goal, pose):
+            return False
+        self.nav_destination = self.nav_step = goal
+        self.nav_failures = 0
+        return True
+
     def navigate(self,goal,pose,*,direct=False):
         if not self.ready():
             return False

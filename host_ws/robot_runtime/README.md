@@ -8,6 +8,8 @@
 
 기본 위쪽 보기의 중심은 `base_link`를 따라가며, 지도는 `map` 좌표계를 사용합니다. RViz의 **V1 ArUco Targets**에서 첫 관측은 주황색, 두 프레임에서 위치가 일치한 마커는 초록색, 방문을 마친 마커는 파란색으로 표시됩니다. RViz를 따로 열면 Fixed Frame을 `map`으로 두고 **MarkerArray**를 추가한 뒤 `/team7/v1/targets`와 **Transient Local**을 선택하세요.
 
+Nav2는 직선 벽을 따라갈 때 중간 목표까지 0.75 m 이내로 접근하면 다음 구간을 확인합니다. 진행 방향이 이어지고 지도에서 직선 통로가 비어 있으면 주행 중에 목표를 연장하고 `wall_navigation_goal_extended`를 기록합니다. 늦게 발견한 안쪽 코너에서는 다음 벽을 따라 앞쪽에 목표를 잡습니다. 짧은 연결면이 라이다에서 끊겨도 기존 벽 끝에서 0.8 m 이내로 들어간 평행 벽면이 관측되면 빈 통로를 확인해 그쪽으로 이어갑니다.
+
 출발 대기 중 `waiting_for_startup`에 아직 필요한 입력이 표시됩니다. `waiting_for_wall_path`는 로봇 좌표, 지도 범위와 로봇 위치의 지도 상태를 함께 기록합니다.
 
 ROS 2 Jazzy와 `rust_base` 빌드 의존성이 설치된 Ubuntu 호스트의 `mapping_algo_sj` 저장소 루트에서 실행합니다.

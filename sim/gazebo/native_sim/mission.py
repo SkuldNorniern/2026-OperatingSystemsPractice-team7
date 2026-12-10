@@ -1,5 +1,6 @@
 """ROS-free Gazebo perimeter mapping mission. Sensor input only; no world-pose lookup."""
 import argparse,hashlib,heapq,json,math,signal,threading,time
+from copy import copy
 from pathlib import Path
 import cv2
 import numpy as np
@@ -373,8 +374,35 @@ class Mission:
             self.goal = self.route.pop(0)
             self.begin_spin('PATROL')
 
+    def extend_straight_wall(self, scan, pose, now):
+        current = self.wall_step
+        extend = getattr(self.transport, 'extend_wall_goal', None)
+        if (extend is None or self.wall_survey.home is None or current is None
+                or current.next_wall is not None or current.closing or now < self.next_wall_plan):
+            return
+        offset = np.asarray(current.target) - pose[:2]
+        distance = np.linalg.norm(offset)
+        if not .25 < distance <= .75:
+            return
+        self.next_wall_plan = now + .25
+        # step() updates the tracked wall. Keep it tentative until the action
+        # client can hand off the running waypoint and the new corridor is clear.
+        survey = copy(self.wall_survey)
+        step = survey.step(scan, pose)
+        if step is None or step.closing or step.next_wall is not None:
+            return
+        delta = np.asarray(step.target) - current.target
+        length = np.linalg.norm(delta)
+        if length < .50 or delta @ offset < .94 * length * distance:
+            return
+        if self.grid.observed_wall_goal(pose[:2], step.target) != step.target:
+            return
+        if extend(self.goal, step.target, pose):
+            self.wall_survey = survey
+            self.goal, self.wall_step, self.wall_direct = step.target, step, True
+            self.event('wall_navigation_goal_extended', goal=self.goal)
+
     def follow_wall(self, scan, pose, now):
-        survey = self.wall_survey
         if self.wall_rescan_active:
             finished = self.transport.turn(math.pi / 2, 'wall_map_refresh')
             if finished is not False:
@@ -385,6 +413,9 @@ class Mission:
                 self.next_wall_plan = now + 1.0
             return
         already_there = False
+        if self.goal is not None:
+            self.extend_straight_wall(scan, pose, now)
+        survey = self.wall_survey
         if self.goal is None:
             if now < self.next_wall_plan:
                 return

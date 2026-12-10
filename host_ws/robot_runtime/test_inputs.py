@@ -253,6 +253,23 @@ class InputTests(unittest.TestCase):
         adapter.mission.grid.reachable_goal.assert_not_called()
         adapter.motion.navigate.assert_called_once_with(goal, pose)
 
+    def test_wall_extension_tracks_the_new_direct_goal_without_resending_the_old_one(self):
+        adapter = self.adapter()
+        adapter.motion, adapter.mission = Mock(), Mock()
+        adapter.ready = Mock(return_value=True)
+        current, goal, pose = (1.6, 0.), (2.6, 0.), (1., 0., 0.)
+        adapter.nav_destination = current
+        adapter.nav_step = (.8, 0.)
+        self.assertFalse(adapter.extend_wall_goal(current, goal, pose))
+        adapter.motion.extend_waypoint.assert_not_called()
+        adapter.nav_step = current
+        self.assertTrue(adapter.extend_wall_goal(current, goal, pose))
+        adapter.motion.extend_waypoint.assert_called_once_with(current, goal, pose)
+        adapter.motion.navigate.return_value = False
+        self.assertFalse(adapter.navigate(goal, pose, direct=True))
+        adapter.motion.navigate.assert_called_once_with(goal, pose)
+        adapter.mission.grid.reachable_goal.assert_not_called()
+
     def test_navigation_recovers_after_more_than_two_failed_goals(self):
         adapter = self.adapter()
         adapter.ready = Mock(return_value=True)

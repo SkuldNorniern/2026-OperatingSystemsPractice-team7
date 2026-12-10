@@ -1264,9 +1264,15 @@ impl ExplorerPolicy {
                 self.set_viz(frontiers, views);
                 return;
             }
-            let detour = views.iter().find(|v| !v.floor && v.distance <= p.view_detour && v.cells >= p.view_detour_min_cells);
+            // detours and look-round turns are for the mapping phase, while frontiers remain: after it, checked before
+            // the tour, they crawled the walls ~1 m per stop with one or two turns between (lab sim, 600 px camera:
+            // 160-415 s along the south wall), and the tour hardly chose
+            let mapping = pick().is_some();
+            let detour = views
+                .iter()
+                .find(|v| mapping && !v.floor && v.distance <= p.view_detour && v.cells >= p.view_detour_min_cells);
             let turns_here = self.look_spots.iter().filter(|s| dist(**s, (robot.x, robot.y)) <= LOOK_SPOT).count();
-            let look = (p.look_turn_min > 0 && turns_here < LOOK_TURNS)
+            let look = (mapping && p.look_turn_min > 0 && turns_here < LOOK_TURNS)
                 .then(|| p.coverage.as_ref().zip(input.map))
                 .flatten()
                 .and_then(|(cp, m)| self.coverage.look_turn(m, (robot.x, robot.y, robot.yaw), cp))

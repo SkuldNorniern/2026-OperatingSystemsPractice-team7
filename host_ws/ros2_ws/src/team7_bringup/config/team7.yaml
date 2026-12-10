@@ -114,8 +114,10 @@ explorer:
     camera_coverage: true     # after frontiers, drive to look at walls the camera has not seen
     coverage_map_topic: /map
     camera_half_fov: 0.47     # rad, 27 deg: 90 % of real detections (ids 7, 42, 5, 103) were within 20-27 deg of the axis
-    camera_range: 0.8         # m a marker is still read at camera_range_width px, scaled with the real preview width
-                              # (500 px -> 1.6 m). Replays 2026-11-25: big marker 7 read to 2-4 m, small 84 / 682 only at 0.5-0.8 m
+    camera_range: 1.04        # m a marker is still read at camera_range_width px, scaled with the real preview width
+                              # (600 px -> 2.5 m). Was 0.8 (1.92 m) from replays 2026-11-25 (84 / 682 only at 0.5-0.8 m);
+                              # the 10 cm targets of 2026-12-09 read much further: 723 decoded 183 times at 2.25-3 m and
+                              # 126 at 3-5 m (182658), 16 to 3 m (193536)
     camera_range_width: 250.0
                               # (8 px detector floor at 2.5 m); seen at an angle counts as range / cos(incidence)
     camera_max_incidence: 1.05 # rad (60 deg), wall seen further off its normal than this does not count as seen (was 1.3:

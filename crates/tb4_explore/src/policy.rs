@@ -11,6 +11,8 @@ use crate::{Coverage, CoverageParams, ExploreParams, Frontier, View, find_fronti
 const CHAIN_RADIUS: f64 = 1.0;
 /// bumps that give up a frontier goal (and ban it)
 const FRONTIER_BUMPS: u32 = 2;
+/// s an approach with every viewpoint done waits (the robot at its last view) before it is given up
+const APPROACH_DWELL: f64 = 4.0;
 /// s a turn in place may take (a full turn at the 0.26 rad/s floor is 24 s; look turns are at most half that)
 const TURN_TIMEOUT: f64 = 15.0;
 /// s without a robot pose that counts as a gap rather than a slow tick
@@ -373,6 +375,8 @@ pub struct ExplorerPolicy {
     stats: ExplorerStats,
     /// markers seen but not confirmed, and the ones given up
     approaches: Vec<Approach>,
+    /// approach serials with every viewpoint done, and when that was first seen: given up only APPROACH_DWELL later
+    approach_done_at: Vec<(u64, f64)>,
     next_serial: u64,
     /// lookahead: the next frontier goal picked while the active one runs, with its heading
     pending_next: Option<((f64, f64), f64)>,
@@ -413,6 +417,7 @@ impl ExplorerPolicy {
             viz_seq: 0,
             stats: ExplorerStats::default(),
             approaches: Vec::new(),
+            approach_done_at: Vec::new(),
             next_serial: 0,
             pending_next: None,
             blocked_logged: std::cell::Cell::new(0),
@@ -715,7 +720,11 @@ impl ExplorerPolicy {
             out.push(Action::Info("approach: marker confirmed, cancelling its view".into()));
             self.cancel_active(CancelReason::MarkerConfirmed, out);
         }
-        // time out, or every viewpoint done without a confirmation
+        // time out, or every viewpoint done without a confirmation for APPROACH_DWELL: the last viewpoint counts done
+        // the moment the robot stands at it, and giving up on that tick left the camera no still frame from it (lab
+        // sim: marker 16 given up 300 s at its last view, confirmed 3 s after arriving there on the next visit)
+        let done_at = &mut self.approach_done_at;
+        done_at.retain(|(s, _)| self.approaches.iter().any(|a| a.serial == *s && a.tried.iter().all(|t| *t)));
         let expired: Vec<(u64, &str)> = self
             .approaches
             .iter()
@@ -724,7 +733,14 @@ impl ExplorerPolicy {
                 if a.started.is_some_and(|s| now - s > ap.timeout) {
                     Some((a.serial, "timeout"))
                 } else if a.tried.iter().all(|t| *t) {
-                    Some((a.serial, "all viewpoints done, still not confirmed"))
+                    let since = match done_at.iter().find(|(s, _)| *s == a.serial) {
+                        Some((_, t)) => *t,
+                        None => {
+                            done_at.push((a.serial, now));
+                            now
+                        }
+                    };
+                    (now - since >= APPROACH_DWELL).then_some((a.serial, "all viewpoints done, still not confirmed"))
                 } else {
                     None
                 }
@@ -1221,7 +1237,9 @@ impl ExplorerPolicy {
             )));
             (f.goal, yaw, None, GoalKind::Frontier)
         } else {
-            if self.active.is_some() || now < self.next_goal_after {
+            // an approach dwelling at its last view holds the robot there (a new goal drove it off at once)
+            let dwelling = self.approach_done_at.iter().any(|(_, t)| now - t < APPROACH_DWELL);
+            if self.active.is_some() || now < self.next_goal_after || dwelling {
                 self.set_viz(frontiers, views);
                 return;
             }
@@ -2041,10 +2059,15 @@ mod tests {
         angles.sort_by(f64::total_cmp);
         assert!(angles[0] < -0.4 && angles[1].abs() < 0.1 && angles[2] > 0.4, "{angles:?}");
         assert_eq!(e.stats().sent_approach, 3);
-        // all three done and still not confirmed: given up, exploration goes on
+        // all three done and still not confirmed: kept for APPROACH_DWELL (the camera at the last view), then given up
+        // and exploration goes on
         let last = views[2];
         e.goal_accepted((last.x, last.y));
-        let next = sent(&e.tick(5.0, with_markers(input(&g, r, Some(((last.x, last.y), NavStatus::Succeeded)), 5.0), &hints)));
+        let held = e.tick(5.0, with_markers(input(&g, r, Some(((last.x, last.y), NavStatus::Succeeded)), 5.0), &hints));
+        assert_eq!(e.stats().approach_given_up, 0, "not on arrival at the last view");
+        assert!(sent(&held).is_none(), "and the robot stays there meanwhile");
+        let t = 5.0 + APPROACH_DWELL;
+        let next = sent(&e.tick(t, with_markers(input(&g, r, None, t), &hints)));
         assert_ne!(next.map(|n| n.kind), Some(GoalKind::Approach));
         assert_eq!(e.stats().approach_given_up, 1);
     }

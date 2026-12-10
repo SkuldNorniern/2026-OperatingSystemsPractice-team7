@@ -1297,10 +1297,24 @@ impl ExplorerPolicy {
                     f.goal.0, f.goal.1, f.size_m, f.distance, f.score
                 )));
                 (f.goal, yaw, None, GoalKind::Frontier)
-            } else if let Some(v) = views.first() {
+            } else if let Some(v) = {
+                // walls first, floor once no wall view is left: a marker hangs on something the lidar maps, and
+                // a wall view covers that. Toured together, floor squares filled the round (lab sim: 300 s of
+                // floor views across the desks after mapping, the alcove marker never visited)
+                let walls: Vec<View> = views.iter().filter(|v| !v.floor).cloned().collect();
+                let round = if walls.is_empty() { views.clone() } else { walls };
+                tour_first(&round, (robot.x, robot.y, robot.yaw), p.turn_weight).map(|i| round[i].clone())
+            } {
                 out.push(Action::Info(format!(
-                    "new goal ({:.2}, {:.2}) camera view of {} unseen wall cells, {:.1} m away",
-                    v.x, v.y, v.cells, v.distance
+                    "new goal ({:.2}, {:.2}) camera view of {} unseen {} cells at ({:.2}, {:.2}), {:.1} m away (first of a {}-view tour)",
+                    v.x,
+                    v.y,
+                    v.cells,
+                    if v.floor { "floor" } else { "wall" },
+                    v.target.0,
+                    v.target.1,
+                    v.distance,
+                    views.len().min(TOUR_MAX)
                 )));
                 ((v.x, v.y), v.yaw, Some(v.target), GoalKind::View)
             } else if self.spins_left > 0 {
@@ -1475,6 +1489,66 @@ fn cut_off_region(g: &Grid, goal: (f64, f64), robot: (f64, f64), thr: i8, max_ce
     )
 }
 
+/// most views a tour orders (the nearest by the greedy cost). 40 kept every tour to the robot's end of the room (lab
+/// sim: all 40 of 40 tours at the cap, the far half never in the plan), so the whole list, within reason
+const TOUR_MAX: usize = 200;
+
+/// Index of the first stop of a short open tour through the views, from the robot's pose. Picking the cheapest
+/// next view each time left far patches behind and doubled back for them (lab sim: walls crawled, a pillar face
+/// reached last); a tour plans the whole round. Leg cost: straight distance + `turn_weight` * the turn from the
+/// heading the last stop ended at (its view yaw) to the leg, + the turn at the stop to its view yaw. The order
+/// starts nearest neighbour and improves by 2-opt over a precomputed (direction dependent) leg matrix. `views` comes
+/// sorted by the greedy cost: the first TOUR_MAX are toured.
+fn tour_first(views: &[View], robot: (f64, f64, f64), turn_weight: f64) -> Option<usize> {
+    let n = views.len().min(TOUR_MAX);
+    if n <= 1 {
+        return (n == 1).then_some(0);
+    }
+    let turn = |a: f64, b: f64| (b - a).sin().atan2((b - a).cos()).abs();
+    // pose before each stop: robot for the start (index n), the view pose for a stop
+    let pose = |i: usize| if i == n { robot } else { (views[i].x, views[i].y, views[i].yaw) };
+    let m = n + 1;
+    let mut legs = vec![0.0; m * m];
+    for from in 0..m {
+        for to in 0..n {
+            let (a, b) = (pose(from), pose(to));
+            let d = (b.0 - a.0).hypot(b.1 - a.1);
+            let heading = if d > 1e-6 { (b.1 - a.1).atan2(b.0 - a.0) } else { a.2 };
+            legs[from * m + to] = d + turn_weight * (turn(a.2, heading) + turn(heading, b.2));
+        }
+    }
+    let leg = |from: usize, to: usize| legs[from * m + to];
+    let mut order: Vec<usize> = Vec::with_capacity(n);
+    let mut left: Vec<usize> = (0..n).collect();
+    let mut at = n;
+    while !left.is_empty() {
+        let (k, _) = left.iter().enumerate().map(|(k, &j)| (k, leg(at, j))).min_by(|a, b| a.1.total_cmp(&b.1))?;
+        at = left.swap_remove(k);
+        order.push(at);
+    }
+    let cost = |o: &[usize]| leg(n, o[0]) + o.windows(2).map(|w| leg(w[0], w[1])).sum::<f64>();
+    let mut best = cost(&order);
+    for _ in 0..10 {
+        let mut improved = false;
+        for i in 0..n - 1 {
+            for j in i + 1..n {
+                order[i..=j].reverse();
+                let c = cost(&order);
+                if c + 1e-9 < best {
+                    best = c;
+                    improved = true;
+                } else {
+                    order[i..=j].reverse();
+                }
+            }
+        }
+        if !improved {
+            break;
+        }
+    }
+    order.first().copied()
+}
+
 fn dist(a: (f64, f64), b: (f64, f64)) -> f64 {
     (a.0 - b.0).hypot(a.1 - b.1)
 }
@@ -1483,6 +1557,16 @@ fn dist(a: (f64, f64), b: (f64, f64)) -> f64 {
 mod tests {
     use super::*;
     use tb4_core::grid::{Cell, GridMeta, UNKNOWN};
+
+    #[test]
+    fn the_view_tour_takes_the_one_behind_before_running_off_ahead() {
+        let v = |x: f64| View { x, y: 0.0, yaw: 0.0, target: (x + 0.5, 0.0), cells: 20, distance: x.abs(), floor: false };
+        // sorted by the greedy cost: 1 m ahead first, the one 1.2 m behind (a half turn) after the far one
+        let views = [v(1.0), v(6.0), v(-1.2)];
+        assert_eq!(tour_first(&views, (0.0, 0.0, 0.0), 0.5), Some(2), "behind first, then the two ahead in one run");
+        assert_eq!(tour_first(&views[..1], (0.0, 0.0, 0.0), 0.5), Some(0));
+        assert_eq!(tour_first(&[], (0.0, 0.0, 0.0), 0.5), None);
+    }
 
     /// 4 x 4 m known free square in an 8 x 8 m unknown map, walls on the left and bottom
     fn map() -> Grid {

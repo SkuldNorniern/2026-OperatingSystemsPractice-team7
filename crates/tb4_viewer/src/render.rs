@@ -316,6 +316,8 @@ mod tests {
         v.key(KeyCode::Key4);
         assert_eq!(v.app.opts.speed, 3);
         v.key(KeyCode::W);
+        assert_eq!(v.app.opts.world, "lab");
+        v.key(KeyCode::W);
         assert_eq!(v.app.opts.world, "studio");
         v.key(KeyCode::RightBracket);
         assert_eq!(v.app.opts.seed, 2);

@@ -4,13 +4,14 @@ use tb4_core::Pose2;
 
 use crate::world::World;
 
-pub const NAMES: [&str; 3] = ["studio", "studio_glass", "small"];
+pub const NAMES: [&str; 4] = ["studio", "studio_glass", "small", "lab"];
 
 pub fn by_name(name: &str) -> Option<World> {
     match name {
         "studio" => Some(studio()),
         "studio_glass" => Some(studio_glass()),
         "small" => Some(small()),
+        "lab" => Some(lab()),
         _ => None,
     }
 }
@@ -73,6 +74,49 @@ pub fn small() -> World {
     w
 }
 
+/// 19 x 10.5 m lab after the real room of the 2026-12-09 runs (map 181052): pillars along the long walls, six
+/// blocks of back-to-back desks with chairs and 0.7 m aisles between them, a glass stretch of the west wall with a
+/// corridor behind, and a 1 m wide dead-end alcove off the east wall. Targets where the live runs struggled: the end
+/// of the alcove (193536, id 16), the side face of a pillar (only readable from along the wall) and low on a small
+/// box inside an aisle. Decoys: chair labels
+pub fn lab() -> World {
+    let mut w = World::new("lab", [-2.5, -0.5, 22.0, 11.0], Pose2::new(1.5, 1.5, 0.0));
+    // outline: south, east with the alcove opening (y 4.5-5.5), north, west with glass (y 3-6)
+    w.wall((0.0, 0.0), (19.0, 0.0)).wall((19.0, 0.0), (19.0, 4.5)).wall((19.0, 5.5), (19.0, 10.5));
+    w.wall((19.0, 10.5), (0.0, 10.5)).wall((0.0, 10.5), (0.0, 6.0)).glass((0.0, 6.0), (0.0, 3.0)).wall((0.0, 3.0), (0.0, 0.0));
+    // corridor 2 m behind the glass
+    w.wall((0.0, 3.0), (-2.0, 3.0)).wall((-2.0, 3.0), (-2.0, 6.0)).wall((-2.0, 6.0), (0.0, 6.0));
+    // dead-end alcove, 1 m wide, 2.5 m deep
+    w.wall((19.0, 4.5), (21.5, 4.5)).wall((19.0, 5.5), (21.5, 5.5)).wall((21.5, 4.5), (21.5, 5.5));
+    // pillars on the long walls: 0.4 m on the south, 0.4 x 0.6 m on the north
+    for x in [6.0, 12.0] {
+        w.rect(x, 0.0, x + 0.4, 0.4);
+    }
+    for x in [5.0, 9.5, 14.0] {
+        w.rect(x, 9.9, x + 0.4, 10.5);
+    }
+    // desk blocks: two desks side by side, two rows back to back, chairs on both long sides
+    for bx in [5.0, 9.0, 13.0] {
+        for by in [3.0, 7.0] {
+            for dx in [0.0, 1.5] {
+                w.legs(bx + dx, by, 1.3, 0.6, 0.025);
+                w.legs(bx + dx, by + 0.75, 1.3, 0.6, 0.025);
+                w.legs(bx + dx, by - 0.75, 0.42, 0.42, 0.015);
+                w.legs(bx + dx, by + 1.5, 0.42, 0.42, 0.015);
+            }
+        }
+    }
+    // a small box in the aisle between the first two blocks
+    w.rect(7.55, 2.3, 7.95, 2.7);
+    w.marker(16, (21.5, 5.0), 0.3, (-1.0, 0.0), 0.10);
+    w.marker(723, (9.9, 10.1), 0.3, (1.0, 0.0), 0.10);
+    w.marker(5, (7.75, 2.3), 0.1, (0.0, -1.0), 0.10);
+    w.decoy(1023, (9.0, 2.25), 0.45, (0.0, -1.0), 0.05);
+    w.decoy(0, (14.5, 8.5), 0.45, (0.0, 1.0), 0.04);
+    w.decoy(703, (5.0, 7.0), 0.6, (0.0, -1.0), 0.06);
+    w
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,6 +134,7 @@ mod tests {
             }
         }
         assert_eq!(studio().markers.len(), 3);
+        assert_eq!(lab().markers.len(), 3);
         // decoys hang in free space: no solid face within 10 cm
         for d in &studio().decoys {
             assert!(studio().nearest(d.pos).unwrap().dist > 0.1, "decoy {}", d.id);

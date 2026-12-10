@@ -140,7 +140,7 @@ impl SimConfig {
 }
 
 /// names `SimConfig::set` accepts
-pub const SET_NAMES: [&str; 62] = [
+pub const SET_NAMES: [&str; 63] = [
     "closing_timeout",
     "min_triangulation_spread",
     "min_free_fraction",
@@ -152,7 +152,7 @@ pub const SET_NAMES: [&str; 62] = [
     "path_switch_ratio", "slow_on_tentative", "decoys", "vision", "pnp_sigma", "bearing_sigma_deg",
     "approach_markers", "approach_standoff", "approach_spread_deg", "approach_timeout",
     "patrol", "patrol_cooldown", "lookahead",
-    "look_turn_min", "view_detour_min_cells", "trail_skip_size", "switch_max_extra", "floor_view_square", "follow_ratio", "pnp_agree_m",
+    "look_turn_min", "view_detour_min_cells", "trail_skip_size", "switch_max_extra", "floor_view_square", "follow_ratio", "pnp_agree_m", "base_delay",
 ];
 
 impl SimConfig {
@@ -239,6 +239,7 @@ impl SimConfig {
                 self.chain.smoother.max_w = x;
                 self.chain.guard.max_turn = x;
             }
+            "base_delay" => self.chain.base_delay = x,
             "path_switch_ratio" => self.nav.path_switch_ratio = x,
             "plan_with_scan" => self.nav.plan_with_scan = x != 0.0,
             "banned_cost_factor" => self.nav.banned_cost_factor = x as f32,
@@ -875,7 +876,7 @@ impl Sim {
         let (v, w) = (self.robot.v, self.robot.w);
         self.m.distance += (after.x - before.x).hypot(after.y - before.y);
         let motion = classify(v, w);
-        self.drive.on_physics(dt, v, motion, (after.x - before.x).hypot(after.y - before.y), self.nav.p.mppi.vx_max);
+        self.drive.on_physics(dt, v, w, motion, (after.x - before.x).hypot(after.y - before.y), self.nav.p.mppi.vx_max);
         match motion {
             Motion::Driving => self.m.time_driving += dt,
             Motion::Turning => self.m.time_turning += dt,

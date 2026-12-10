@@ -53,11 +53,20 @@ impl Default for GuardParams {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct ChainParams {
     pub smoother: SmootherParams,
     pub monitor: MonitorParams,
     pub guard: GuardParams,
+    /// s from the smoother's output to the wheels: collision monitor, guard, DDS and the Create 3. Live
+    /// 20261210_162834: cmd_vel_smoothed leads odom by 0.26 s (turn) and 0.24 s (speed), cmd_vel by 0.18 / 0.14 s
+    pub base_delay: f64,
+}
+
+impl Default for ChainParams {
+    fn default() -> Self {
+        Self { smoother: SmootherParams::default(), monitor: MonitorParams::default(), guard: GuardParams::default(), base_delay: 0.2 }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -68,6 +77,9 @@ pub struct Chain {
     out: (f64, f64),
     /// last collision monitor scale (1 = no change)
     pub monitor_ratio: f64,
+    /// commands on their way to the base: (time sent, command)
+    queue: std::collections::VecDeque<(f64, (f64, f64))>,
+    at_base: (f64, f64),
 }
 
 fn ramp(last: f64, target: f64, accel: f64, decel: f64, dt: f64) -> f64 {
@@ -78,7 +90,15 @@ fn ramp(last: f64, target: f64, accel: f64, decel: f64, dt: f64) -> f64 {
 
 impl Chain {
     pub fn new(p: ChainParams) -> Self {
-        Self { p, input: (0.0, 0.0), input_at: f64::NEG_INFINITY, out: (0.0, 0.0), monitor_ratio: 1.0 }
+        Self {
+            p,
+            input: (0.0, 0.0),
+            input_at: f64::NEG_INFINITY,
+            out: (0.0, 0.0),
+            monitor_ratio: 1.0,
+            queue: Default::default(),
+            at_base: (0.0, 0.0),
+        }
     }
 
     /// navigator published a command
@@ -87,8 +107,21 @@ impl Chain {
         self.input_at = now;
     }
 
-    /// one smoother period (20 Hz): returns the cmd_vel the base gets; `scan` are lidar points in the base frame
+    /// one smoother period (20 Hz): returns the command the base acts on now, sent `base_delay` ago; `scan` are
+    /// lidar points in the base frame
     pub fn update(&mut self, now: f64, dt: f64, scan: &[(f64, f64)]) -> (f64, f64) {
+        let sent = self.update_now(now, dt, scan);
+        self.queue.push_back((now, sent));
+        while let Some(&(t, c)) = self.queue.front()
+            && t <= now - self.p.base_delay + 1e-9
+        {
+            self.at_base = c;
+            self.queue.pop_front();
+        }
+        self.at_base
+    }
+
+    fn update_now(&mut self, now: f64, dt: f64, scan: &[(f64, f64)]) -> (f64, f64) {
         let s = &self.p.smoother;
         let target = if now - self.input_at > s.velocity_timeout { (0.0, 0.0) } else { self.input };
         let tv = target.0.clamp(s.min_v, s.max_v);
@@ -128,7 +161,7 @@ mod tests {
 
     #[test]
     fn smoother_ramps_with_accel_limits() {
-        let mut c = Chain::new(ChainParams::default());
+        let mut c = Chain::new(ChainParams { base_delay: 0.0, ..Default::default() });
         c.command(0.18, 0.5, 0.0);
         let (v, w) = c.update(0.0, 0.05, &[]);
         assert!((v - 0.015).abs() < 1e-9 && (w - 0.03).abs() < 1e-9);
@@ -162,8 +195,24 @@ mod tests {
     }
 
     #[test]
+    fn the_base_acts_on_a_command_base_delay_after_it_was_sent() {
+        let mut c = Chain::new(ChainParams { base_delay: 0.2, ..Default::default() });
+        let mut t = 0.0;
+        let mut first = None;
+        for k in 0..20 {
+            t = f64::from(k) * 0.05;
+            c.command(0.2, 0.0, t);
+            if c.update(t, 0.05, &[]).0 > 0.0 && first.is_none() {
+                first = Some(t);
+            }
+        }
+        assert!(t > 0.5);
+        assert!((first.unwrap() - 0.2).abs() < 1e-9, "{first:?}");
+    }
+
+    #[test]
     fn guard_drops_reverse() {
-        let mut c = Chain::new(ChainParams::default());
+        let mut c = Chain::new(ChainParams { base_delay: 0.0, ..Default::default() });
         c.p.smoother.min_v = -0.2;
         c.command(-0.1, 0.0, 0.0);
         assert_eq!(c.update(0.0, 0.05, &[]).0, 0.0);

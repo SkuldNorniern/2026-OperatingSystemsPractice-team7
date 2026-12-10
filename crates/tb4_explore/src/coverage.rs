@@ -345,16 +345,36 @@ impl Coverage {
         let free = |c: Cell| (0..p.occupied_threshold).contains(&g.get(c));
         let occ = |c: Cell| g.get(c) >= p.occupied_threshold;
         let mut want = vec![false; w * h];
+        // the way each wanted cell's face points (normal toward the free side, in 8 bins of 45 deg): a cluster keeps
+        // to one face. Clustered only by touch, a pillar's faces were one chunk round its corner, the view aimed at
+        // the corner, saw each face at ~45 deg, and the face past the corner (lab sim, marker 723) was never aimed at
+        let mut side = vec![0u8; w * h];
         for y in 0..h {
             for x in 0..w {
                 let c = Cell { x: x as u32, y: y as u32 };
                 if !occ(c) || self.is_seen(g, c) {
                     continue;
                 }
-                let touches_free = [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)]
-                    .iter()
-                    .any(|(dx, dy)| g.cell_checked(x as i64 + dx, y as i64 + dy).is_some_and(free));
-                want[g.index(c)] = touches_free;
+                let (mut fx, mut fy) = (0.0, 0.0);
+                for (dx, dy) in [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)] {
+                    if g.cell_checked(x as i64 + dx, y as i64 + dy).is_some_and(free) {
+                        fx += dx as f64;
+                        fy += dy as f64;
+                        want[g.index(c)] = true;
+                    }
+                }
+                if !want[g.index(c)] {
+                    continue;
+                }
+                let normal = match wall_direction(g, g.cell_to_world(c), p.occupied_threshold) {
+                    Some((wx, wy)) if (-wy * fx + wx * fy).abs() > 1e-9 => {
+                        let k = if -wy * fx + wx * fy > 0.0 { 1.0 } else { -1.0 };
+                        (-wy * k, wx * k)
+                    }
+                    _ => (fx, fy),
+                };
+                let bin = (normal.1.atan2(normal.0) / std::f64::consts::FRAC_PI_4).round() as i64;
+                side[g.index(c)] = bin.rem_euclid(8) as u8;
             }
         }
         let clearance = Clearance::new(g, p);
@@ -375,7 +395,7 @@ impl Coverage {
                     for dx in -1..=1 {
                         if let Some(n) = g.cell_checked(x + dx, y + dy) {
                             let j = g.index(n);
-                            if want[j] && !seen[j] {
+                            if want[j] && !seen[j] && side[j] == side[i] {
                                 seen[j] = true;
                                 q.push_back(j);
                             }
@@ -805,6 +825,25 @@ mod tests {
         // the sliver by the wall on the right, inside the flat cone: its rays end on the wall at > 60 deg
         assert_eq!(fog(1.9, 0.08), 100, "floor along the grazed wall is not");
         assert!(!c.is_seen(&g, g.world_to_cell(1.9, 0.0).unwrap()), "nor the wall");
+    }
+
+    #[test]
+    fn each_face_of_a_pillar_gets_its_own_view() {
+        // the pillar of the test below, free on its south, west and east sides
+        let mut g = room();
+        for x in 40..48u32 {
+            for y in 68..80u32 {
+                g.set(Cell { x, y }, 100);
+            }
+        }
+        let p = CoverageParams { range: 1.2, ..CoverageParams::default() };
+        let vs = Coverage::new().views(&g, (1.5, 3.0), &p);
+        let x_east = g.cell_to_world(Cell { x: 47, y: 72 }).0;
+        // a view aimed at the east face (target on its column, below the corner), looking west at it
+        let east = vs.iter().find(|v| (v.target.0 - x_east).abs() < 1e-6 && v.target.1 > g.cell_to_world(Cell { x: 47, y: 69 }).1);
+        let v = east.unwrap_or_else(|| panic!("no view aimed at the east face: {:?}", vs.iter().map(|v| v.target).collect::<Vec<_>>()));
+        let off = (v.yaw - std::f64::consts::PI).sin().atan2((v.yaw - std::f64::consts::PI).cos()).abs();
+        assert!(off <= VIEW_FACING + 1e-9, "east face view yaw {:.2}", v.yaw);
     }
 
     #[test]

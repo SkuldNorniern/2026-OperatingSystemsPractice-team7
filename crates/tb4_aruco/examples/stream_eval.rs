@@ -55,7 +55,7 @@ fn main() {
         for (k, (name, det)) in dets.iter_mut().enumerate() {
             for m in det.detect(&img, &dict) {
                 counts[k] += 1;
-                let q = tb4_aruco::quality(&img, &m, 7.0);
+                let q = tb4_aruco::quality(&img, &m, &dict);
                 writeln!(out, "{t:.3},{name},{},{:.1},{},{:.3},{:.3},{:.2},{:.2}", m.id, side(&m.corners), m.hamming, q.score, q.contrast, q.margin, q.aspect).unwrap();
             }
         }

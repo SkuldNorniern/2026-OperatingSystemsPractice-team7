@@ -9,6 +9,8 @@ use crate::{Coverage, CoverageParams, ExploreParams, Frontier, View, find_fronti
 
 /// a lookahead pick still counts when a frontier this close to it is open when its goal succeeds (m)
 const CHAIN_RADIUS: f64 = 1.0;
+/// s a turn in place may take (a full turn at the 0.26 rad/s floor is 24 s; look turns are at most half that)
+const TURN_TIMEOUT: f64 = 15.0;
 /// s without a robot pose that counts as a gap rather than a slow tick
 const POSE_GAP: f64 = 1.0;
 /// m and count: at most LOOK_TURNS look turns within LOOK_SPOT of a spot (a view sees ~0.6 m of a 1.6 m wall piece
@@ -811,6 +813,7 @@ impl ExplorerPolicy {
             {
                 self.visited_views.push(t);
             }
+            let was_turn = finished.as_ref().is_some_and(|a| a.kind == GoalKind::Turn);
             if let Some((key, slot)) = finished.and_then(|a| a.approach) {
                 self.approach_result(key, slot, status, cancel_ok, now, out);
             }
@@ -840,6 +843,10 @@ impl ExplorerPolicy {
             match status {
                 NavStatus::Succeeded => self.stats.succeeded += 1,
                 NavStatus::Canceled => self.stats.canceled += 1,
+                NavStatus::Aborted if was_turn => {
+                    self.stats.aborted += 1;
+                    out.push(Action::Info("turn in place failed; nothing banned".into()));
+                }
                 NavStatus::Aborted if p.ban_region_cost > 0 && input.costmap.is_some() && input.robot.is_ok() => {
                     self.stats.aborted += 1;
                     let g = input.costmap.unwrap();
@@ -1067,11 +1074,14 @@ impl ExplorerPolicy {
                 && a.kind != GoalKind::Turn
                 && a.closest > p.closing_epsilon
                 && now - a.last_closer > p.closing_timeout;
+            // a turn in place has the robot's own spot as its goal: it gets TURN_TIMEOUT, and failing bans nothing (a
+            // ban there blacklisted where the robot stood; replay of 185031: five 60 s waits on turns)
+            let turn = a.kind == GoalKind::Turn;
             if !a.cancelling && a.accepted {
-                if now - a.started > p.goal_timeout {
-                    abandon = Some((a.goal, CancelReason::Timeout, true));
+                if now - a.started > if turn { TURN_TIMEOUT } else { p.goal_timeout } {
+                    abandon = Some((a.goal, CancelReason::Timeout, !turn));
                 } else if now - a.last_progress > p.progress_timeout || closing_stalled {
-                    abandon = Some((a.goal, CancelReason::NoProgress, true));
+                    abandon = Some((a.goal, CancelReason::NoProgress, !turn));
                 // a view goal is only cancelled for "wall seen" while the robot is still away from it: in tight space the
                 // wall is visible from the spot before the view is reached, and cancelling then made the robot never move
                 } else if d > 0.5 && a.view_target.is_some_and(|t| !views.iter().any(|v| dist(v.target, t) < 0.6)) {
@@ -1744,6 +1754,36 @@ mod tests {
         assert_eq!(turn.kind, GoalKind::Turn);
         assert!(!turn.xy_only);
         assert!((turn.yaw - 2.0 * std::f64::consts::FRAC_PI_3).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_turn_in_place_that_fails_bans_nothing() {
+        let meta = GridMeta { width: 40, height: 40, resolution: 0.05, origin_x: 0.0, origin_y: 0.0 };
+        let g = Grid::filled(meta, 0);
+        let r = Pose2::new(1.0, 1.0, 0.0);
+        // timed out (the robot never turned, as in a replay): cancelled after TURN_TIMEOUT, not the goal timeout
+        let mut e = ExplorerPolicy::new(params(), 0.0);
+        let turn = sent(&e.tick(0.0, input(&g, r, None, 0.0))).unwrap();
+        assert_eq!(turn.kind, GoalKind::Turn);
+        e.goal_accepted((turn.x, turn.y));
+        let mut cancelled_at = None;
+        for k in 1..=80 {
+            let t = k as f64 * 0.25;
+            if e.tick(t, input(&g, r, None, t)).iter().any(|a| matches!(a, Action::Cancel(_))) {
+                cancelled_at = Some(t);
+                break;
+            }
+        }
+        let at = cancelled_at.expect("the turn is given up");
+        assert!(at <= TURN_TIMEOUT + 0.5 && at < params().goal_timeout, "cancelled at {at}");
+        assert!(e.banned().is_empty(), "{:?}", e.banned());
+        // aborted by the navigator
+        let mut e = ExplorerPolicy::new(params(), 0.0);
+        let turn = sent(&e.tick(0.0, input(&g, r, None, 0.0))).unwrap();
+        e.goal_accepted((turn.x, turn.y));
+        e.set_abort_cause(Some("timeout".into()));
+        e.tick(1.0, input(&g, r, Some(((turn.x, turn.y), NavStatus::Aborted)), 1.0));
+        assert!(e.banned().is_empty(), "{:?}", e.banned());
     }
 
     #[test]

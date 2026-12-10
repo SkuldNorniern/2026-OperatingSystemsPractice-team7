@@ -19,6 +19,9 @@ use tb4_explore::{
 
 type Nav = NavigateToPose::Action;
 
+/// s without a new odom -> base transform before the robot counts as silent (odom comes at 20 Hz)
+const ROBOT_SILENT_SECS: f64 = 2.0;
+
 struct State {
     /// all decisions; this node only feeds it and carries out its actions
     policy: ExplorerPolicy,
@@ -43,6 +46,9 @@ struct State {
     /// yaw and time of the last coverage update, for the turn rate (motion blur)
     cov_yaw: Option<(f64, Instant)>,
     timing_logged: Instant,
+    /// newest odom -> base stamp seen and when (node time) it last moved on: the robot is silent when it stops
+    base_seen: Option<(Stamp, f64)>,
+    silent_logged: bool,
 }
 
 impl State {
@@ -93,6 +99,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         markers: Vec::new(),
         timing: [Timing::default(); 2],
         timing_logged: Instant::now(),
+        base_seen: None,
+        silent_logged: false,
         cov_yaw: None,
     }));
 
@@ -305,10 +313,34 @@ fn tick(io: &Io, state: &Rc<RefCell<State>>, tf: &TfBuffer) {
     let mut s = state.borrow_mut();
     let s = &mut *s;
     let now = s.now();
-    let robot = tf
-        .lookup(io.map_frame, io.base_frame, Stamp::LATEST)
-        .map(|t| Pose2::from_isometry(&t))
-        .map_err(|e| e.to_string());
+    // a silent robot (battery cut out, network gone: live 20261209_193536 at 11 %) leaves the last pose in tf, and
+    // every goal then failed "no progress" for 140 s and banned its spot. Without a fresh base pose the policy only
+    // waits: nothing is sent, cancelled or banned until the robot is back
+    let newest = tf.newest(io.base_frame);
+    if let Some(n) = newest
+        && s.base_seen.is_none_or(|(b, _)| n > b)
+    {
+        s.base_seen = Some((n, now));
+    }
+    let silent = s.base_seen.map(|(_, at)| now - at).filter(|age| *age > ROBOT_SILENT_SECS);
+    match (silent, s.silent_logged) {
+        (Some(age), false) => {
+            log_warn!(log, "robot silent: no new {} pose for {age:.1} s; exploration paused (battery or network?)", io.base_frame);
+            s.silent_logged = true;
+        }
+        (None, true) => {
+            log_info!(log, "robot pose is back: exploration resumed");
+            s.silent_logged = false;
+        }
+        _ => {}
+    }
+    let robot = match silent {
+        Some(age) => Err(format!("robot silent for {age:.1} s")),
+        None => tf
+            .lookup(io.map_frame, io.base_frame, Stamp::LATEST)
+            .map(|t| Pose2::from_isometry(&t))
+            .map_err(|e| e.to_string()),
+    };
     let cause = s.abort_cause.take();
     s.policy.set_abort_cause(cause);
     let input = TickInput {

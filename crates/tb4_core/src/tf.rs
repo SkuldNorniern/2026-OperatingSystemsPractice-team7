@@ -70,6 +70,11 @@ fn strip(frame: &str) -> &str {
 }
 
 impl TfBuffer {
+    /// stamp of the newest transform to `child` (its edge from its parent); None for an unknown or static frame
+    pub fn newest(&self, child: &str) -> Option<Stamp> {
+        self.edges.get(strip(child)).filter(|e| !e.is_static).and_then(|e| e.samples.back()).map(|(s, _)| *s)
+    }
+
     pub fn new(cache_secs: f64, tolerance_secs: f64) -> Self {
         Self {
             edges: HashMap::new(),

@@ -15,6 +15,8 @@ const VISITED_SIDE: f64 = 1.0;
 const FRONTIER_BUMPS: u32 = 2;
 /// s an approach with every viewpoint done waits (the robot at its last view) before it is given up
 const APPROACH_DWELL: f64 = 4.0;
+/// m round a reached view's target: wall cells still unseen there are not targeted again
+const RETIRE_RADIUS: f64 = 0.45;
 /// s a turn in place may take (a full turn at the 0.26 rad/s floor is 24 s; look turns are at most half that)
 const TURN_TIMEOUT: f64 = 15.0;
 /// s without a robot pose that counts as a gap rather than a slow tick
@@ -841,6 +843,9 @@ impl ExplorerPolicy {
                 && let Some(t) = a.view_target
             {
                 self.visited_views.push((t, (t.1 - a.goal.1).atan2(t.0 - a.goal.0)));
+                if let (Some(cp), Some(m)) = (self.p.coverage.as_ref(), input.map) {
+                    self.coverage.retire_near(m, a.goal, t, RETIRE_RADIUS, cp.occupied_threshold);
+                }
             }
             let was_turn = finished.as_ref().is_some_and(|a| a.kind == GoalKind::Turn);
             if let Some((key, slot)) = finished.and_then(|a| a.approach) {

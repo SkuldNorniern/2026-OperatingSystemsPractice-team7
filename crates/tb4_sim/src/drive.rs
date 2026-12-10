@@ -32,7 +32,19 @@ pub struct DriveTracker {
     pub end_jitter: Vec<f64>,
     /// moving below AT_CAP * cap, per cause (s), sampled per navigator tick
     pub slow: std::collections::BTreeMap<&'static str, f64>,
+    /// driving (|v| >= WEAVE_V) while turning faster than WEAVE_W: frames the camera drops (s)
+    pub weave_time: f64,
+    pub weave_drive_time: f64,
+    /// turning direction changes (|w| past WEAVE_FLIP_W each way) while driving: a weaving path
+    pub weave_flips: u64,
+    weave_sign: f64,
 }
+
+/// driving at this speed or more counts for the weave numbers (m/s)
+pub const WEAVE_V: f64 = 0.1;
+/// marker_mapper drops frames turning faster than this (rad/s)
+pub const WEAVE_W: f64 = 0.3;
+pub const WEAVE_FLIP_W: f64 = 0.15;
 
 /// what the sim knows at a navigator tick, to name why the robot moves below the cap
 #[derive(Debug, Clone, Copy)]
@@ -77,7 +89,19 @@ impl SlowInput {
 
 impl DriveTracker {
     /// one physics step of `dt` with the measured base velocity and the distance it moved
-    pub fn on_physics(&mut self, dt: f64, v: f64, motion: Motion, ds: f64, cap: f64) {
+    pub fn on_physics(&mut self, dt: f64, v: f64, w: f64, motion: Motion, ds: f64, cap: f64) {
+        if v.abs() >= WEAVE_V {
+            self.weave_drive_time += dt;
+            if w.abs() > WEAVE_W {
+                self.weave_time += dt;
+            }
+            if w.abs() > WEAVE_FLIP_W {
+                if self.weave_sign != 0.0 && w.signum() != self.weave_sign {
+                    self.weave_flips += 1;
+                }
+                self.weave_sign = w.signum();
+            }
+        }
         if v.abs() >= STILL_V {
             self.moving_distance += ds;
             self.moving_time += dt;
@@ -146,6 +170,9 @@ pub struct DriveSummary {
     pub end_jump_p95: f64,
     pub end_jitter_p95: f64,
     pub slow: std::collections::BTreeMap<&'static str, f64>,
+    /// share of driving time turning faster than WEAVE_W, and turning direction changes per metre driven
+    pub weave_share: f64,
+    pub weave_flips_per_m: f64,
 }
 
 impl DriveTracker {
@@ -161,6 +188,8 @@ impl DriveTracker {
             end_jump_p95: quantile(&self.end_jump, 0.95),
             end_jitter_p95: quantile(&self.end_jitter, 0.95),
             slow: self.slow.clone(),
+            weave_share: self.weave_time / self.weave_drive_time.max(1e-9),
+            weave_flips_per_m: self.weave_flips as f64 / self.moving_distance.max(1e-9),
         }
     }
 }
@@ -202,7 +231,7 @@ mod tests {
         let mut d = DriveTracker::default();
         let seq = [Motion::Driving, Motion::Still, Motion::Turning, Motion::Turning, Motion::Driving, Motion::Turning, Motion::Still, Motion::Turning];
         for m in seq {
-            d.on_physics(0.1, if m == Motion::Driving { 0.25 } else { 0.0 }, m, 0.025, 0.26);
+            d.on_physics(0.1, if m == Motion::Driving { 0.25 } else { 0.0 }, 0.0, m, 0.025, 0.26);
         }
         assert_eq!(d.stop_turns, 2);
         assert!((d.moving_time - 0.2).abs() < 1e-12 && (d.time_at_cap - 0.2).abs() < 1e-12);

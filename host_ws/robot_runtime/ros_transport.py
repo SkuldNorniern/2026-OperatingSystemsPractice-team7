@@ -99,7 +99,7 @@ class ROSAdapter:
         clear.action = self.Marker.DELETEALL
         result = [clear]
         for key, target in markers.items():
-            confirmed = target['observations'] >= 2
+            confirmed = target.get('confirmed', False)
             namespace = 'target_confirmed' if confirmed else 'target_tentative'
             color = (0.25, 0.65, 1.0) if key in visited else (
                 (0.15, 0.95, 0.30) if confirmed else (1.0, 0.70, 0.15))

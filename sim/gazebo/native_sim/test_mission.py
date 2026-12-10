@@ -1,4 +1,5 @@
-import math,threading,time,unittest
+import math,tempfile,threading,time,unittest
+from pathlib import Path
 from types import SimpleNamespace
 import cv2,numpy as np
 from mission import Grid,Mission,overlaps_qr,wrap
@@ -11,7 +12,7 @@ class MissionTests(unittest.TestCase):
         m=Mission.__new__(Mission);m.cfg={'room_width':19.85,'room_height':11.05,'wall_standoff':.8,'scan_every_m':5.,'marker_sizes':{'8':.25,'19':.2,'29':.28},'marker_standoff':.8}
         m.interior_exploration=False
         m.wall_survey=None
-        m.pose=(-5.,0.,0.);m.markers={};m.visited=set();m.visit_ids=None;m.expected_targets=3;m.command=lambda *a:None;m.events=[];m.event=lambda e,**kw:m.events.append((e,kw));m.grid=Grid();m.path=[]
+        m.pose=(-5.,0.,0.);m.markers={};m.visited=set();m.visit_ids=None;m.expected_targets=3;m.confirm_views=4;m.command=lambda *a:None;m.events=[];m.event=lambda e,**kw:m.events.append((e,kw));m.grid=Grid();m.path=[]
         return m
     def rectangle_scan(self, pose, *, half_width=10, half_height=5.5, reach=12):
         scan = LaserScan(range_min=.1, range_max=reach, angle_min=-math.pi, angle_step=2*math.pi/360)
@@ -71,13 +72,31 @@ class MissionTests(unittest.TestCase):
         m=self.stub();m.state='PATROL';m.pose=(0,0,0)
         stops=[];m.command=lambda *a:stops.append(a)
         for mid,x in [('8',4),('19',2),('29',6)]:
-            m.markers[mid]={'id':int(mid),'x':x,'y':0,'normal_x':-1,'normal_y':0,'observations':2}
-        m.markers['29']['observations']=1
+            m.markers[mid]={'id':int(mid),'x':x,'y':0,'normal_x':-1,'normal_y':0,'observations':4}
+        # three views of the third id are not enough (a chair read as a marker reached 3 in the recordings)
+        m.markers['29']['observations']=3
         self.assertFalse(m.begin_marker_visits());self.assertEqual(stops,[])
-        m.markers['29']['observations']=2
+        m.markers['29']['observations']=4
         self.assertTrue(m.begin_marker_visits());self.assertEqual(stops,[()])
         self.assertEqual(m.state,'VISIT_MARKER');self.assertEqual(m.target['id'],19)
         self.assertFalse(m.begin_marker_visits())
+    def seeing_marker_19(self,side,out):
+        # a mission whose detector reads id 19 as a square of the given side (px) in the middle of a 640x480 image
+        m=self.stub();m.bounds=None;m.last_image=0.;m.allowed_ids=set();m.frame='map';m.transport=SimpleNamespace()
+        m.cfg['dictionary']='DICT_ARUCO_ORIGINAL';m.qr_detector=cv2.QRCodeDetector();m.show_markers=lambda:None;m.out=Path(out)
+        h=side/2;quad=np.array([[[320-h,240-h],[320+h,240-h],[320+h,240+h],[320-h,240+h]]],np.float32)
+        m.detector=SimpleNamespace(detectMarkers=lambda gray:((quad,),np.array([[19]]),None))
+        return m
+    def frame(self,k):
+        return SimpleNamespace(header=SimpleNamespace(stamp=SimpleNamespace(sec=k,nsec=0)),width=640,height=480,step=640*3,data=bytes(480*640*3))
+    def test_fourth_kept_view_confirms_a_marker(self):
+        # a chair or a floor lane read as a marker reached 3 kept views in the robot recordings
+        with tempfile.TemporaryDirectory() as out:
+            m=self.seeing_marker_19(60,out)
+            for k in range(1,6):
+                m.detect((self.frame(k),m.pose))
+                confirmed_events=[kw['id'] for name,kw in m.events if name=='marker_confirmed']
+                self.assertEqual((m.markers['19']['observations'],m.markers['19']['confirmed'],confirmed_events),(k,k>=4,[19] if k>=4 else []))
     def test_hybrid_handoff_waits_for_active_rust_goal_to_finish_cancelling(self):
         mission = self.stub()
         mission.interior_exploration = True
@@ -88,7 +107,7 @@ class MissionTests(unittest.TestCase):
         terminal = iter([False, True])
         mission.transport = SimpleNamespace(stop_exploration=lambda: next(terminal))
         for mid, x in [(8, 4), (19, 2), (29, 6)]:
-            mission.markers[str(mid)] = {'id':mid,'x':x,'y':0,'normal_x':-1,'normal_y':0,'observations':2}
+            mission.markers[str(mid)] = {'id':mid,'x':x,'y':0,'normal_x':-1,'normal_y':0,'observations':4}
         self.assertTrue(mission.begin_marker_visits())
         self.assertIsNone(mission.visit_ids)
         self.assertTrue(mission.begin_marker_visits())

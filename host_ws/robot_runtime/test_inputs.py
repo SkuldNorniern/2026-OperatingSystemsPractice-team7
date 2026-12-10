@@ -192,7 +192,7 @@ class InputTests(unittest.TestCase):
         adapter.node = Mock()
         adapter.marker_pub = Mock()
         targets = {'8': dict(id=8, x=1, y=2, observations=1),
-                   '19': dict(id=19, x=3, y=4, observations=2)}
+                   '19': dict(id=19, x=3, y=4, observations=4, confirmed=True)}
         adapter.publish_markers(targets, {'19'})
         clear, candidate, label, confirmed, _ = adapter.marker_pub.publish.call_args.args[0].markers
         self.assertEqual(clear.action, clear.DELETEALL)

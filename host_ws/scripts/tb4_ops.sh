@@ -20,6 +20,11 @@
 #                                   OAK-D preview size in the Pi's oakd_pro.yaml (shipped 250). 500 doubles the
 #                                   distance a marker is read at (small markers: ~0.8 m -> ~1.6 m). Backup .orig kept,
 #                                   restarts the bringup. The detector reads the new size from camera_info.
+#    tb4_ops.sh camera-queue [N|check]
+#                                   OAK-D output queue (i_max_q_size, shipped 10) in the same file. At the 600 preview
+#                                   the laptop got about 8 of the camera's 30 frames a second, 0.85 s old (12/09).
+#                                   If the Pi falls behind, a full queue of 10 holds frames about 0.3 s old; 2 keeps
+#                                   the newest (not measured on the robot yet). camera-preview restore puts both back.
 #    tb4_ops.sh create3-off         ask the Create3 to power off (/robot_power). Needs a button press to boot again.
 #
 #  Environment (all optional):
@@ -219,6 +224,27 @@ EOS
   esac
 }
 
+cmd_camera_queue() {
+  case "${1:-check}" in
+    check)
+      rssh "grep -n 'i_max_q_size' $OAKD" || echo "oakd_pro.yaml: no i_max_q_size line"
+      ;;
+    ''|*[!0-9]*|0) die "camera-queue: N (e.g. 2, at least 1) or check" ;;
+    *)
+      local n="$1"
+      sudo_script <<EOS
+set -e
+F=$OAKD
+[ -f "\$F.orig" ] || cp "\$F" "\$F.orig"
+sed -i -E 's/^(\s*i_max_q_size:\s*)[0-9]+/\1$n/' "\$F"
+grep -n 'i_max_q_size' "\$F"
+EOS
+      cmd_restart_bringup
+      echo "the camera starts about 30 s after the bringup; image age: ros2 topic delay /oakd/rgb/preview/image_raw/compressed"
+      ;;
+  esac
+}
+
 cmd_restart_bringup() {
   echo "restarting turtlebot4.service on the Pi (ROS bringup; the Create3 is not restarted)"
   sudo_remote "systemctl restart turtlebot4.service"
@@ -273,7 +299,8 @@ case "${1:-}" in
   tunnel-stop)      cmd_tunnel_stop ;;
   sensors)          shift; cmd_sensors "$@" ;;
   camera-preview)   shift; cmd_camera_preview "$@" ;;
+  camera-queue)     shift; cmd_camera_queue "$@" ;;
   create3-off)      cmd_create3_off ;;
   set-domain)       cmd_set_domain ;;
-  *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

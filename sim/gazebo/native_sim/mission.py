@@ -8,6 +8,11 @@ from wall_survey import WallSurvey
 
 ROOT=Path(__file__).resolve().parent
 TAU=2*math.pi
+# Kept views (all filters passed, within 1 m of the marker's averaged position) before a marker counts as found. Replaying 7 robot
+# recordings with ARUCO_ORIGINAL, a chair or a floor lane read as a marker in at most 3 views, and real markers
+# reached 4 views 0.2-1.1 s after their 2nd at 4-8 frames/s. A time span instead of a count made a real marker
+# seen in one short burst wait for its next sighting (58 s on the bench run). Override: confirm_views in the config.
+CONFIRM_VIEWS=4
 
 def wrap(a):return (a+math.pi)%TAU-math.pi
 
@@ -170,6 +175,7 @@ class Mission:
         self.detector=RustDetector(self.cfg['dictionary'], allow_correction=bool(self.allowed_ids))
         self.qr_detector = cv2.QRCodeDetector()
         self.expected_targets = self.cfg.get('expected_targets', len(self.cfg['marker_sizes']))
+        self.confirm_views = int(self.cfg.get('confirm_views', CONFIRM_VIEWS))
         self.visit_ids = None
         self.patrol_route = ()
         self.total_distance=0.;self.total_rotation=0.;self.first_sim_time=None
@@ -266,7 +272,7 @@ class Mission:
                 if math.hypot(mx-old['x'],my-old['y'])>1:continue
                 count=old['observations']+1;weight=1/min(count,20)
                 mx=old['x']*(1-weight)+mx*weight;my=old['y']*(1-weight)+my*weight
-            self.markers[str(mid)]={'id':int(mid),'x':mx,'y':my,'normal_x':float(nx),'normal_y':float(ny),'size_m':size,'observations':count}
+            self.markers[str(mid)]={'id':int(mid),'x':mx,'y':my,'normal_x':float(nx),'normal_y':float(ny),'size_m':size,'observations':count,'confirmed':count>=self.confirm_views}
             depth_count = old.get('depth_observations', 0) if old else 0
             if refined is not None:
                 if depth_count == 0:
@@ -281,7 +287,7 @@ class Mission:
                 slowdown = getattr(self.transport, 'request_marker_slowdown', None)
                 if slowdown is not None:
                     slowdown()
-            if count == 2:self.event('marker_confirmed',id=int(mid),x=mx,y=my)
+            if count == self.confirm_views:self.event('marker_confirmed',id=int(mid),x=mx,y=my)
         if updated:
             self.show_markers()
             temporary=self.out/'markers.json.tmp'
@@ -351,7 +357,7 @@ class Mission:
     def begin_marker_visits(self):
         if self.visit_ids is not None:
             return False
-        confirmed = [key for key, marker in self.markers.items() if marker['observations'] >= 2]
+        confirmed = [key for key, marker in self.markers.items() if marker['observations'] >= self.confirm_views]
         if len(confirmed) < self.expected_targets:
             return False
         if self.state == 'EXPLORE_INTERIOR' and not self.transport.stop_exploration():
@@ -363,7 +369,7 @@ class Mission:
         return True
 
     def finish_perimeter(self):
-        self.event('patrol_lap_complete', confirmed=sum(m['observations'] >= 2 for m in self.markers.values()))
+        self.event('patrol_lap_complete', confirmed=sum(m['observations'] >= self.confirm_views for m in self.markers.values()))
         if self.interior_exploration:
             self.state = 'EXPLORE_INTERIOR'
             self.goal = None

@@ -13,7 +13,9 @@ marker_mapper:
     csv_name: targets.csv
     max_range: 4.0
     occupied_threshold: 65
-    range_ratio_gate: 1.5        # 3.0 -> 1.5: a map ray counts only when it agrees with the pnp range. Real markers of 12-03 stand on things the lidar does not see (true/pnp 1.06, ray/pnp 1.2-2.5), and a ray hitting something near the robot (0.2-0.4 x pnp) put views at the robot. Offline 202144: real 1023 confirmed 0.37 m from truth (was not confirmed, 1.11 m off)
+    range_ratio_gate: 3.0        # 1.5 -> 3.0, lidar first: markers here are printed 10-25 cm (723 learned 2.5x, 817 2.06x) and 1.5
+                                 # threw their wall hits away. Replays of all 12-11 runs: at 3.0 every confirmed marker lies on a
+                                 # mapped surface (0.00-0.04 m), at 1.5 they floated 0.37-0.57 m off it; 817 and 723 of 195308 confirm
     allow_pnp_fallback: true
     max_abs_bearing_z: 0.8
     min_views: 5

@@ -2633,6 +2633,17 @@ mod tests {
     }
 
     #[test]
+    fn the_camera_range_scales_with_the_preview_up_to_its_cap() {
+        // 1.04 m at 250 px: 600 px reads 2.5 m, 900 px would read 3.74 m, capped at 2.5
+        let s = CameraScale { range: 1.04, width: 250.0, standoff_ratio: 0.0, max_range: 2.5 };
+        let mut e = ExplorerPolicy::new(params(), 0.0);
+        assert!((e.set_camera(&s, 600.0, 0.0).0 - 2.496).abs() < 1e-9);
+        assert!((e.set_camera(&s, 900.0, 0.0).0 - 2.5).abs() < 1e-9);
+        let open = CameraScale { max_range: 0.0, ..s };
+        assert!((e.set_camera(&open, 900.0, 0.0).0 - 3.744).abs() < 1e-9);
+    }
+
+    #[test]
     fn a_jumping_estimate_with_the_same_id_keeps_its_approach() {
         let g = room();
         let mut e = ExplorerPolicy::new(approach_params(), 0.0);

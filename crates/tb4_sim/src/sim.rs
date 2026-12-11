@@ -140,7 +140,7 @@ impl SimConfig {
 }
 
 /// names `SimConfig::set` accepts
-pub const SET_NAMES: [&str; 69] = [
+pub const SET_NAMES: [&str; 74] = [
     "closing_timeout",
     "min_triangulation_spread",
     "min_free_fraction",
@@ -152,7 +152,7 @@ pub const SET_NAMES: [&str; 69] = [
     "path_switch_ratio", "route_hold_turn", "slow_on_tentative", "decoys", "vision", "pnp_sigma", "bearing_sigma_deg",
     "approach_markers", "approach_standoff", "approach_spread_deg", "approach_timeout",
     "patrol", "patrol_cooldown", "lookahead",
-    "look_turn_min", "view_detour_min_cells", "view_over_frontier_cells", "perimeter_weight", "trail_skip_size", "switch_max_extra", "floor_view_square", "follow_ratio", "pnp_agree_m", "base_delay", "look_turn_max_extra", "trail_defer",
+    "look_turn_min", "view_detour_min_cells", "view_over_frontier_cells", "view_over_frontier_max", "look_turns_per_spot", "start_turns", "near_bonus", "near_radius", "perimeter_weight", "trail_skip_size", "switch_max_extra", "floor_view_square", "follow_ratio", "pnp_agree_m", "base_delay", "look_turn_max_extra", "trail_defer",
 ];
 
 impl SimConfig {
@@ -212,6 +212,11 @@ impl SimConfig {
             "trail_defer" => e.trail_defer = x != 0.0,
             "view_detour_min_cells" => e.view_detour_min_cells = x as usize,
             "view_over_frontier_cells" => e.view_over_frontier_cells = x as usize,
+            "view_over_frontier_max" => e.view_over_frontier_max = x,
+            "look_turns_per_spot" => e.look_turns_per_spot = x as usize,
+            "start_turns" => e.start_turns = x as u32,
+            "near_bonus" => e.explore.near_bonus = x,
+            "near_radius" => e.explore.near_radius = x,
             "perimeter_weight" => e.perimeter_weight = x,
             "trail_skip_size" => e.trail_skip_size = x,
             "switch_max_extra" => e.switch_max_extra = x,

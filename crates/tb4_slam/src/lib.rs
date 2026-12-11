@@ -740,6 +740,33 @@ fn build_map(p: &SlamParams, jobs: &[(Pose2, &[(f32, f32)])]) -> LogOddsMap {
     map
 }
 
+impl SlamParams {
+    /// the slam node's parameters (team7.yaml `slam`, same keys; defaults as SlamParams::default)
+    pub fn from_params(p: &impl tb4_core::ParamGet) -> Self {
+        let d = SlamParams::default();
+        SlamParams {
+            resolution: p.f64("resolution", d.resolution),
+            min_travel_dist: p.f64("min_travel_dist", d.min_travel_dist),
+            min_travel_yaw: p.f64("min_travel_yaw", d.min_travel_yaw),
+            max_range: p.f64("max_range", d.max_range),
+            min_match_score: p.f64("min_match_score", d.min_match_score),
+            loop_search_radius: p.f64("loop_search_radius", d.loop_search_radius),
+            loop_prefer_oldest: p.bool("loop_prefer_oldest", d.loop_prefer_oldest),
+            icp: p.bool("icp", d.icp),
+            icp_max_flatness: p.f64("icp_max_flatness", d.icp_max_flatness),
+            publish_occupied_on: p.f64("publish_occupied_on", d.publish_occupied_on as f64) as f32,
+            publish_occupied_keep: p.f64("publish_occupied_keep", d.publish_occupied_keep as f64) as f32,
+            loop_min_score: p.f64("loop_min_score", d.loop_min_score),
+            loop_max_unexplained: p.f64("loop_max_unexplained", d.loop_max_unexplained),
+            loop_unexplained_per_m: p.f64("loop_unexplained_per_m", d.loop_unexplained_per_m),
+            loop_robust_phi: p.f64("loop_robust_phi", d.loop_robust_phi),
+            prior_weight_ang: p.f64("prior_weight_ang", d.prior_weight_ang),
+            prior_weight_lin: p.f64("prior_weight_lin", d.prior_weight_lin),
+            ..d
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -785,32 +812,5 @@ mod tests {
         assert_eq!(never.stats().map_redraws, 0);
         // keyframes keep their optimised poses either way, only the drawing lags
         assert!(never.kfs.iter().any(|k| k.drawn.distance_to(k.pose.x, k.pose.y) > 1e-6 || k.drawn.yaw != k.pose.yaw));
-    }
-}
-
-impl SlamParams {
-    /// the slam node's parameters (team7.yaml `slam`, same keys; defaults as SlamParams::default)
-    pub fn from_params(p: &impl tb4_core::ParamGet) -> Self {
-        let d = SlamParams::default();
-        SlamParams {
-            resolution: p.f64("resolution", d.resolution),
-            min_travel_dist: p.f64("min_travel_dist", d.min_travel_dist),
-            min_travel_yaw: p.f64("min_travel_yaw", d.min_travel_yaw),
-            max_range: p.f64("max_range", d.max_range),
-            min_match_score: p.f64("min_match_score", d.min_match_score),
-            loop_search_radius: p.f64("loop_search_radius", d.loop_search_radius),
-            loop_prefer_oldest: p.bool("loop_prefer_oldest", d.loop_prefer_oldest),
-            icp: p.bool("icp", d.icp),
-            icp_max_flatness: p.f64("icp_max_flatness", d.icp_max_flatness),
-            publish_occupied_on: p.f64("publish_occupied_on", d.publish_occupied_on as f64) as f32,
-            publish_occupied_keep: p.f64("publish_occupied_keep", d.publish_occupied_keep as f64) as f32,
-            loop_min_score: p.f64("loop_min_score", d.loop_min_score),
-            loop_max_unexplained: p.f64("loop_max_unexplained", d.loop_max_unexplained),
-            loop_unexplained_per_m: p.f64("loop_unexplained_per_m", d.loop_unexplained_per_m),
-            loop_robust_phi: p.f64("loop_robust_phi", d.loop_robust_phi),
-            prior_weight_ang: p.f64("prior_weight_ang", d.prior_weight_ang),
-            prior_weight_lin: p.f64("prior_weight_lin", d.prior_weight_lin),
-            ..d
-        }
     }
 }

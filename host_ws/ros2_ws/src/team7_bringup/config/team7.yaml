@@ -272,6 +272,9 @@ navigator:
     allow_unknown: true
     goal_tolerance: 0.3
     replan_period: 2.0
+    route_hold_turn: 1.75     # rad (100 deg): a route blocked ahead is driven on while the new plan would set off further than this
+                              # from the heading and 1 m of it is still free. Real 12-11 183056: chair legs on the route, the new
+                              # way round the other side, full-rate spins from 0.3 m/s (4x). Sim: never triggers, no change
     goal_timeout: 60.0       # s per goal: a view or frontier that takes longer is cancelled (the explorer progress check cancels stuck goals at 15 s)
     smooth_iterations: 2
     use_scan_obstacles: true

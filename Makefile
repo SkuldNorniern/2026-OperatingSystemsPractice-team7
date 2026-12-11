@@ -3,13 +3,14 @@
 #   make run ARGS="--target-ids 8,19,29"
 #   make run ARGS="--replay ~/team7_runs/<run>/rosbag_0"
 #   make sim ARGS="--world studio_glass --seed 2 --set perimeter_weight=1"
+#   make sim-gui ARGS="--world lab_plus --seed 1 --speed 4x"
 #   make eval ARGS="--targets ~/team7_run/targets.csv --truth truth.csv --tol 0.25"
 ARGS ?=
 # make run / make stock build first (~14 s when nothing changed); NOBUILD=1 skips it
 NOBUILD ?=
 PREP = $(if $(NOBUILD),@echo "[*] NOBUILD set: not building",bash host_ws/scripts/prep.sh)
 
-.PHONY: help build crates test run stock timesync timesync-status sim eval markers clean
+.PHONY: help build crates test run stock timesync timesync-status sim sim-gui eval markers clean
 
 help:
 	@echo "make build    ROS workspace with the team7 nodes (host_ws/scripts/prep.sh; ARGS=\"--deps\" installs dependencies first)"
@@ -20,6 +21,7 @@ help:
 	@echo "make crates   Rust crates only, release"
 	@echo "make test     Rust crate tests"
 	@echo "make sim      one closed-loop run in tb4_sim (ARGS: --world --seed --seconds --set name=value)"
+	@echo "make sim-gui  the same in a window (ARGS: --world --seed --set name=value --speed 1x|4x|16x|max --paused --exit-after S)"
 	@echo "make eval     score targets.csv against measured positions (ARGS: --targets --truth [--tol])"
 	@echo "make markers  printable marker sheet, markers/aruco_original_sheet.pdf"
 	@echo "make clean    cargo clean"
@@ -50,6 +52,9 @@ test:
 
 sim:
 	cargo run --release -p tb4_sim --example run -- $(ARGS)
+
+sim-gui:
+	cargo run --release -p tb4_viewer -- $(ARGS)
 
 eval:
 	cargo run --release -q -p tb4_markers --example eval_targets -- $(ARGS)

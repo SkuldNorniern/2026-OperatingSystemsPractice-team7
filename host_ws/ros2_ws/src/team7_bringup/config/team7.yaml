@@ -27,6 +27,7 @@ marker_mapper:
                               # longer veto. Real 12-11 195308: 817 (a 21 cm print on a box) had 36 wall views within 1 cm,
                               # all from driving straight at it, and never confirmed. Replays of all 12-11 runs: 817 confirms,
                               # 920 of 183056 moves onto the wall, nothing else confirms
+    free_space_clear: 0.3    # m: a scaled pnp spot on open floor is no marker, wall hit farther on or drop (42 of 213520)
     max_triangulation_gap: 0.3      # m intersection must agree with the fused position (labels in front of a wall fail)
     min_range: 0.3            # m, ignore hits / pnp ranges closer to the camera (robot's own cells)
     strict_ids: []           # empty: computed from the dictionary's barcode-like ids (barcode_max_flips)

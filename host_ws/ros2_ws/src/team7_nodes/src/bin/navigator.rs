@@ -13,7 +13,7 @@ use r2r::sensor_msgs::msg::LaserScan;
 use r2r::{ActionClient, ActionClientGoal, ActionServerGoal, GoalStatus, QosProfile, log_info, log_warn};
 use tb4_control::{Mppi, MppiParams, RobotState};
 use tb4_core::{DistanceField, Grid, Pose2, Stamp, TfBuffer};
-use tb4_planning::{CSpace, CSpaceParams, ForbiddenZones, IrParams, Planner, PlannerParams, VirtualObstacles, VirtualParams, bump_zone_angle, ir_points, remaining_free};
+use tb4_planning::{CSpace, CSpaceParams, ForbiddenZones, IrParams, Planner, PlannerParams, VirtualObstacles, VirtualParams, bump_zone_angle, choose_route, ir_points, RouteChoice, RouteRules};
 use team7_nodes::{Params, grid_from_msg, pose_msg, spawn_tf_listener, topic};
 
 type Nav = NavigateToPose::Action;
@@ -87,6 +87,10 @@ struct Cfg {
     controller_id: String,
     /// keep the current route while it is free unless a new one is shorter than this fraction of it
     path_switch_ratio: f64,
+    /// rad and m: a blocked route is driven on while a new plan would set off further than route_hold_turn from the
+    /// heading and route_hold_min_ahead m are still free (tb4_planning::choose_route); 0 = off
+    route_hold_turn: f64,
+    route_hold_min_ahead: f64,
     /// areas the planner and MPPI never enter (glass walls); goals inside are aborted
     forbidden: ForbiddenZones,
     /// cost factor for crossing the explorer's banned areas (CSpace::penalize); <= 1 = off
@@ -120,6 +124,8 @@ struct State {
     w: f64,
     goal: Option<Goal>,
     path: Vec<(f64, f64)>,
+    /// driving the free part of a blocked route: its end is no goal
+    held: bool,
     last_plan: Instant,
     /// a new planning space is in (map, marks, banned areas): replan now instead of at the next replan_period
     replan_now: bool,
@@ -296,6 +302,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         scan_obstacle_range: p.f64("scan_obstacle_range", 2.5),
         controller_id: p.string("controller_id", "FollowPath"),
         path_switch_ratio: p.f64("path_switch_ratio", 0.8),
+        route_hold_turn: p.f64("route_hold_turn", 0.0),
+        route_hold_min_ahead: p.f64("route_hold_min_ahead", 1.0),
         forbidden,
         banned_cost_factor: p.f64("banned_cost_factor", 0.0) as f32,
     });
@@ -334,6 +342,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         w: 0.0,
         goal: None,
         path: Vec::new(),
+        held: false,
         last_plan: Instant::now(),
         replan_now: false,
         abort_msg: String::new(),
@@ -532,6 +541,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 s.goal = Some(g);
                 // keep MPPI warm start across goal switches, reset only from standstill (stop())
                 s.path.clear();
+                s.held = false;
             }
             let st2 = st.clone();
             let uuid = handle.uuid;
@@ -775,6 +785,7 @@ fn finish(log: &str, s: &mut State, ok: bool, why: &str) {
         let _ = f.cancel();
     }
     s.path.clear();
+    s.held = false;
 }
 
 /// use a finished plan if it is still for this goal. false: no path, goal aborted
@@ -810,7 +821,7 @@ fn take_plan(
                         if out.bare {
                             log_info!(log, "no path with the bump/IR marks: planned on the map without them");
                         }
-                        if let Err(e) = use_plan(s, state, io, cfg, spawner, now, (robot.x, robot.y), gyaw, out.res, &out.cs) {
+                        if let Err(e) = use_plan(s, state, io, cfg, spawner, now, (robot.x, robot.y, robot.yaw), gyaw, out.res, &out.cs) {
                             let cause = tb4_planning::failure_cause(&out.cs, (robot.x, robot.y), e, &cfg.pp);
                             s.abort_msg = cause.to_owned();
                             finish(log, s, false, &format!("aborted: {e} ({cause})"));
@@ -875,13 +886,17 @@ fn control(log: &str, cfg: &Cfg, s: &mut State, io: &Rc<Io>, now: &r2r::builtin_
             s.obstacles = obstacles;
             let traj: Vec<(f64, f64)> = s.mppi.optimal_trajectory().iter().map(|p| (p.x, p.y)).collect();
             let _ = io.traj.publish(&path_msg(&cfg.map_frame, &traj, now));
-            if cmd.goal_reached {
+            // the end of a held route is not the goal: plan from here
+            if cmd.goal_reached && s.held {
+                s.replan_now = true;
+            } else if cmd.goal_reached {
                 finish(log, s, true, "reached");
                 stop(s, io, cfg, now);
                 return;
             }
             if !cmd.collision_free {
                 s.path.clear(); // force replan next tick
+                s.held = false;
             }
             let (v, w) = apply_speed_limit(s.speed_limit, s.mppi.params().vx_max, cmd.v, cmd.w);
             publish_cmd(io, cfg, now, v, w);
@@ -898,6 +913,7 @@ fn control(log: &str, cfg: &Cfg, s: &mut State, io: &Rc<Io>, now: &r2r::builtin_
                         log_warn!(log, "FollowPath ended {other:?}, replanning");
                         s.follow = None;
                         s.path.clear();
+                        s.held = false;
                     }
                 }
             }
@@ -917,7 +933,7 @@ fn use_plan(
     cfg: &Cfg,
     spawner: &LocalSpawner,
     now: &r2r::builtin_interfaces::msg::Time,
-    robot: (f64, f64),
+    robot: (f64, f64, f64),
     gyaw: Option<f64>,
     res: Result<tb4_planning::Path, tb4_planning::PlanError>,
     cs: &CSpace,
@@ -926,18 +942,19 @@ fn use_plan(
     let pts = if cfg.smooth_iterations > 0 { tb4_planning::smooth(cs, &p.points, cfg.smooth_iterations, 0.3) } else { p.points };
     // Field run 20261118_184838: among chair legs every 2 s replan picked another way round, and the
     // robot circled for 45 s until the goal timed out. Keep the route it is on while that is still free,
-    // unless the new one is clearly shorter.
-    let pts = match remaining_free(cs, &s.path, robot) {
-        Some(rest) if tb4_planning::path_length(&pts) >= cfg.path_switch_ratio * tb4_planning::path_length(&rest) => s.path.clone(),
-        _ => pts,
-    };
-    let changed = pts != s.path;
+    // unless the new one is clearly shorter; a blocked one is driven on while the new way turns back and the
+    // block is still far (tb4_planning::choose_route)
+    let rules = RouteRules { switch_ratio: cfg.path_switch_ratio, hold_turn: cfg.route_hold_turn, hold_min_ahead: cfg.route_hold_min_ahead };
+    let (pts, how) = choose_route(cs, &s.path, &pts, robot, s.v.abs() > 0.1, &rules);
+    let held = how == RouteChoice::Held;
+    let changed = pts != s.path || held != s.held;
+    s.held = held;
     s.path = pts;
     let msg = path_msg(&cfg.map_frame, &s.path, now);
     let _ = io.path.publish(&msg);
     match cfg.mode {
         // same route kept: leave MPPI's tracking state (rotate / goal reached) alone
-        Mode::Mppi if changed => s.mppi.set_path(&s.path, gyaw),
+        Mode::Mppi if changed => s.mppi.set_path(&s.path, if held { None } else { gyaw }),
         Mode::Mppi => {}
         Mode::Nav2Controller if changed || s.follow.is_none() => {
             // nav2 critics index path points, any-angle corners alone give them nothing to follow

@@ -149,10 +149,11 @@ pub struct CoverageParams {
     pub glance_range: f64,
     /// rad off the wall's normal a glance still counts
     pub glance_incidence: f64,
-    /// rad off the camera axis a pillar or box face still counts: it has to be turned to, a pass by does not. 0 = off
+    /// rad off the camera axis a pillar or box side still counts: it has to be turned to, a pass by does not. With it
+    /// each box gets up to 4 views, one a side, instead of per-cell face pieces. 0 = off
     pub object_axis: f64,
-    /// rad off the face's normal for that
-    pub object_incidence: f64,
+    /// wall cells a box needs to get side views; fewer is lidar noise (people, chair legs)
+    pub object_min_cells: usize,
     #[cfg(test)]
     plain_range: bool,
 }
@@ -192,7 +193,7 @@ impl Default for CoverageParams {
             glance_range: 4.0,
             glance_incidence: 1.2,
             object_axis: 0.0,
-            object_incidence: 0.8,
+            object_min_cells: 12,
             #[cfg(test)]
             plain_range: false,
         }
@@ -230,8 +231,8 @@ pub struct Coverage {
     retired: CellSet,
     /// wall cells the camera met within the glance limits (see `CoverageParams::plain_wall_length`)
     glanced: CellSet,
-    /// per wall cell: faces the camera looked straight at (see `CoverageParams::object_axis`)
-    faced: std::collections::HashMap<(i64, i64), u8, CellHash>,
+    /// per wall cell: from where the camera axis met it, 16 bins of the direction cell -> camera (`object_axis`)
+    looks: std::collections::HashMap<(i64, i64), u16, CellHash>,
     res: f64,
     /// per seen cell: bit s set when a ray came within max_incidence of face s's normal (east, north, west, south)
     faces: std::collections::HashMap<(i64, i64), u8, CellHash>,
@@ -323,13 +324,14 @@ impl Coverage {
     }
 
     /// per map cell: in a wall piece at least `plain_wall_length` long (None when off)
-    fn plain_walls(&self, g: &Grid, p: &CoverageParams) -> Option<Vec<bool>> {
+    fn plain_walls(&self, g: &Grid, p: &CoverageParams) -> Option<(Vec<bool>, Vec<Vec<usize>>)> {
         if p.plain_wall_length <= 0.0 || self.res <= 0.0 {
             return None;
         }
         let (w, h) = (g.meta.width as usize, g.meta.height as usize);
         let occ = |i: usize| g.get(Cell { x: (i % w) as u32, y: (i / w) as u32 }) >= p.occupied_threshold;
         let mut out = vec![false; w * h];
+        let mut short = Vec::new();
         let mut done = vec![false; w * h];
         let mut q = VecDeque::new();
         for start in 0..w * h {
@@ -344,8 +346,9 @@ impl Coverage {
                 members.push(i);
                 let (x, y) = (i % w, i / w);
                 (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
-                for dy in -1i64..=1 {
-                    for dx in -1i64..=1 {
+                // 2 cells: a box's outline has gaps
+                for dy in -2i64..=2 {
+                    for dx in -2i64..=2 {
                         let (nx, ny) = (x as i64 + dx, y as i64 + dy);
                         if nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 {
                             continue;
@@ -363,9 +366,64 @@ impl Coverage {
                 for i in members {
                     out[i] = true;
                 }
+            } else if members.len() >= p.object_min_cells.max(1) {
+                short.push(members);
             }
         }
-        Some(out)
+        Some((out, short))
+    }
+
+    /// a box or pillar: its 4 sides along its own axes, a view for each side the camera axis never met from that side.
+    /// A side with no clear spot (against a wall) gets none
+    fn side_views(&self, g: &Grid, clearance: &Clearance, piece: &[usize], robot: (f64, f64), p: &CoverageParams, out: &mut Vec<View>) {
+        use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
+        let w = g.meta.width as usize;
+        let cells: Vec<Cell> = piece.iter().map(|&i| Cell { x: (i % w) as u32, y: (i / w) as u32 }).collect();
+        let pts: Vec<(f64, f64)> = cells.iter().map(|&c| g.cell_to_world(c)).collect();
+        let n = pts.len() as f64;
+        let mid = (pts.iter().map(|q| q.0).sum::<f64>() / n, pts.iter().map(|q| q.1).sum::<f64>() / n);
+        let uv = |q: (f64, f64), t: f64| {
+            let (dx, dy) = (q.0 - mid.0, q.1 - mid.1);
+            (dx * t.cos() + dy * t.sin(), -dx * t.sin() + dy * t.cos())
+        };
+        // its axes: the turn with the smallest bounding box
+        let area = |t: f64| {
+            let (mut u0, mut u1, mut v0, mut v1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+            for q in &pts {
+                let (u, v) = uv(*q, t);
+                (u0, u1, v0, v1) = (u0.min(u), u1.max(u), v0.min(v), v1.max(v));
+            }
+            (u1 - u0) * (v1 - v0)
+        };
+        let theta = (0..18).map(|k| k as f64 * FRAC_PI_2 / 18.0).min_by(|a, b| area(*a).total_cmp(&area(*b))).unwrap_or(0.0);
+        let masks: Vec<u16> = cells.iter().map(|&c| self.looks.get(&self.key_of(g, c)).copied().unwrap_or(0)).collect();
+        for k in 0..4 {
+            let dir = theta + k as f64 * FRAC_PI_2;
+            let looked = masks.iter().any(|m| {
+                (0..16).any(|b| m & (1 << b) != 0 && {
+                    let c = (b as f64 + 0.5) * TAU / 16.0 - dir;
+                    c.sin().atan2(c.cos()).abs() <= FRAC_PI_4
+                })
+            });
+            if looked {
+                continue;
+            }
+            // the side's middle: furthest out that way, near its axis
+            let Some(&target) = pts.iter().max_by(|a, b| {
+                let s = |q: &(f64, f64)| {
+                    let (u, v) = uv(*q, dir);
+                    u - v.abs()
+                };
+                s(a).total_cmp(&s(b))
+            }) else {
+                continue;
+            };
+            let rings = [p.standoff.min(1.5), 1.0, 2.0];
+            if let Some(mut v) = viewpoint_facing(g, clearance, target, robot, piece.len(), p, &rings, Some(dir), false, None, 0.0) {
+                v.object = true;
+                out.push(v);
+            }
+        }
     }
 
     fn key(&self, x: f64, y: f64) -> (i64, i64) {
@@ -385,12 +443,6 @@ impl Coverage {
     /// more faces: seen from the west only, the north face of a 0.15 m pillar counted as seen
     fn sides_seen(&self, g: &Grid, c: Cell, k: (i64, i64)) -> bool {
         let mask = self.faces.get(&k).copied().unwrap_or(0);
-        (0..4).all(|s| mask & (1 << s) != 0 || !is_face(g, c, s, self.occupied))
-    }
-
-    /// every open face of `c` was looked at straight (`object_axis`)
-    fn faced_all(&self, g: &Grid, c: Cell) -> bool {
-        let mask = self.faced.get(&self.key_of(g, c)).copied().unwrap_or(0);
         (0..4).all(|s| mask & (1 << s) != 0 || !is_face(g, c, s, self.occupied))
     }
 
@@ -455,6 +507,18 @@ impl Coverage {
                 }
             }
             let hit = hit.filter(|h| h.range <= p.range);
+            // straight ahead: a box side counts from here (no incidence rule, a small box has no wall direction)
+            if p.object_axis > 0.0
+                && blur_depth > 0.0
+                && let Some(h) = hit.as_ref()
+                && (a - pose.2).sin().atan2((a - pose.2).cos()).abs() <= p.object_axis
+                && h.range >= p.min_view_depth
+            {
+                let to_cam = (a + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU);
+                let b = ((to_cam / (std::f64::consts::TAU / 16.0)) as usize) % 16;
+                let k = self.key(h.x + a.cos() * 1e-3, h.y + a.sin() * 1e-3);
+                *self.looks.entry(k).or_insert(0) |= 1u16 << b;
+            }
             // a ray that meets a wall beyond max_incidence of its normal counts nothing, its floor neither: where a
             // wall runs along one side of the camera, the cone loses that side by the wall's own angle (from the map)
             #[cfg(test)]
@@ -497,15 +561,6 @@ impl Coverage {
                     continue;
                 }
                 let k = self.key(hx, hy);
-                let off = (a - pose.2).sin().atan2((a - pose.2).cos()).abs();
-                if p.object_axis > 0.0 && off <= p.object_axis && cos_inc >= p.object_incidence.cos() {
-                    let to_cam = a + std::f64::consts::PI;
-                    let looked = FACES.iter().enumerate().fold(0u8, |m, (s, &(_, _, n))| {
-                        let d = (to_cam - n + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
-                        if d.abs() <= p.object_incidence { m | 1 << s } else { m }
-                    });
-                    *self.faced.entry(k).or_insert(0) |= looked;
-                }
                 self.seen.insert(k);
                 *self.bins.entry(k).or_insert(0) |= 1u8 << bin_of(a);
                 // the faces this ray looks at within max_incidence of their normal (the camera is on their side)
@@ -581,13 +636,16 @@ impl Coverage {
         // to one face. Clustered only by touch, a pillar's faces were one chunk round its corner, the view aimed at
         // the corner, saw each face at ~45 deg, and the face past the corner (lab sim, marker 723) was never aimed at
         let mut side = vec![0u8; w * h];
-        let plain = self.plain_walls(g, p);
+        let (plain, pieces) = match self.plain_walls(g, p) {
+            Some((m, pc)) => (Some(m), pc),
+            None => (None, Vec::new()),
+        };
+        let by_side = p.object_axis > 0.0;
         for y in 0..h {
             for x in 0..w {
                 let c = Cell { x: x as u32, y: y as u32 };
-                let object = p.object_axis > 0.0 && plain.as_ref().is_some_and(|pl| !pl[g.index(c)]);
-                let seen = if object { self.faced_all(g, c) } else { self.is_seen(g, c) };
-                if !occ(c) || seen || self.retired(g, c) {
+                // boxes and pillars go by side below
+                if !occ(c) || self.is_seen(g, c) || self.retired(g, c) || (by_side && plain.as_ref().is_some_and(|pl| !pl[g.index(c)])) {
                     continue;
                 }
                 if plain.as_ref().is_some_and(|pl| pl[g.index(c)]) && self.glanced.contains(&self.key_of(g, c)) {
@@ -662,6 +720,11 @@ impl Coverage {
                     v.object = plain.as_ref().is_some_and(|pl| g.world_to_cell(c.0, c.1).is_some_and(|k| !pl[g.index(k)]));
                     out.push(v);
                 }
+            }
+        }
+        if by_side {
+            for piece in &pieces {
+                self.side_views(g, &clearance, piece, robot, p, &mut out);
             }
         }
         out.sort_by(|a, b| (a.distance - 0.2 * a.cells as f64 * g.meta.resolution)
@@ -1069,7 +1132,7 @@ impl CoverageParams {
             glance_range: p.f64("glance_range", 4.0),
             glance_incidence: p.f64("glance_incidence", 1.2),
             object_axis: p.f64("object_axis", 0.0),
-            object_incidence: p.f64("object_incidence", 0.8),
+            object_min_cells: p.i64("object_min_cells", 12) as usize,
             // near-wall rule: a marker must fit in the image (image half fov from camera_info); 0 = off
             marker_half_width: p.f64("camera_marker_half_width", 0.0),
             min_view_depth: p.f64("camera_min_depth", 0.0),

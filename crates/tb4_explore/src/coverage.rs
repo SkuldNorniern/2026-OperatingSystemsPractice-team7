@@ -143,8 +143,7 @@ pub struct CoverageParams {
     /// marker side in modules, border included (5x5 ArUco + border: 7)
     pub marker_modules: f64,
     pub max_blur_modules: f64,
-    /// m: a wall piece this long (bounding box) is a plain wall, not a pillar or box. A glance counts for it
-    /// (`glance_range`, `glance_incidence`); only shorter pieces get the strict per-face views. 0 = off
+    /// m: wall piece this long is plain wall, a glance does for it. shorter = pillar or box, face by face. 0 = off
     pub plain_wall_length: f64,
     /// m, a plain wall cell counts as seen within this range (scaled by cos incidence like `range`)
     pub glance_range: f64,
@@ -315,8 +314,7 @@ impl Coverage {
         self.key(x, y)
     }
 
-    /// per map cell: a wall cell in a touching piece at least `plain_wall_length` long (None when off). The room's walls
-    /// are one long piece, a pillar or box a short one: only these get looked at face by face
+    /// per map cell: in a wall piece at least `plain_wall_length` long (None when off)
     fn plain_walls(&self, g: &Grid, p: &CoverageParams) -> Option<Vec<bool>> {
         if p.plain_wall_length <= 0.0 || self.res <= 0.0 {
             return None;

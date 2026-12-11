@@ -140,8 +140,7 @@ pub struct ExplorerParams {
     pub coverage_after: f64,
     /// m: after coverage_after a frontier this wide still comes before the tour; 0 = off
     pub tour_frontier_size: f64,
-    /// unseen floor squares join the wall tour's round (not only once every wall is done): one planned route over
-    /// box faces and floor (real 12-12 024254: the south-west half waited behind wall pieces)
+    /// unseen floor joins the tour: one planned route over box faces and floor (024254: south-west half waited)
     pub tour_with_floor: bool,
     /// s a planned tour is followed in its order before it is planned again; 0 = plan after every stop
     pub tour_replan: f64,
@@ -1435,8 +1434,7 @@ impl ExplorerPolicy {
             // 12-11 211947: the west half never driven, 723 there missed). Frontiers wait until no unseen wall is left
             let t_start = *self.first_decide.get_or_insert(now);
             let tour_time = p.coverage_after > 0.0 && now - t_start >= p.coverage_after && views.iter().any(|v| !v.floor);
-            // a wide frontier still goes first: wall slivers came back as the map grew and the unmapped west half
-            // waited all run (sim lab_plus seed 1)
+            // wide frontier still first: slivers kept coming and the unmapped west waited (sim lab_plus seed 1)
             let wide: Vec<Frontier> = if tour_time && p.tour_frontier_size > 0.0 {
                 pickable.iter().filter(|f| f.size_m >= p.tour_frontier_size).cloned().collect()
             } else {

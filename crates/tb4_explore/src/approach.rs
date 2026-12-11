@@ -38,8 +38,7 @@ pub struct ApproachParams {
     /// alcove 0.3 m left one spot, straight in front: 25 views 5 deg apart, the tracker needs 11 (lab sim, id 16
     /// never confirmed); 0 = no fallback
     pub tight_clearance: f64,
-    /// m: the "back where it was seen" try only when that spot is this near the marker; far away it was a 7 m drive
-    /// to see the same blur again (real 12-12 024254: 920, 16). 0 = always
+    /// m: "back where it was seen" only from this near the marker (024254: 7 m drives for 920, 16). 0 = always
     pub seen_max: f64,
     pub occupied_threshold: i8,
 }

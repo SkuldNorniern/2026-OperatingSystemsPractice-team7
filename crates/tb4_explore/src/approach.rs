@@ -70,8 +70,10 @@ pub(crate) struct Approach {
     pub present: bool,
     /// time of the first approach goal
     pub started: Option<f64>,
-    /// viewpoints done or failed, per offset (0, +spread, -spread)
-    pub tried: [bool; 3],
+    /// viewpoints done or failed, per slot: offsets (0, +spread, -spread), then SEEN_SLOT
+    pub tried: [bool; 4],
+    /// robot position when the marker first showed up: the camera saw it from there, whatever its range said
+    pub seen_from: Option<(f64, f64)>,
     pub failures: u32,
     /// given up until this time
     pub ignore_until: f64,
@@ -98,13 +100,19 @@ pub struct Viewpoint {
 }
 
 pub(crate) const OFFSETS: [f64; 3] = [0.0, 1.0, -1.0];
+/// last slot: back where the marker was first seen, a little aside, once the others are done. A range off by 2x put
+/// the views where the marker was not (real run 12-11 180922, marker 975: pnp 0.8-1.7 m in one second, one view
+/// reached, nothing seen from it, given up after 4 s, never seen again)
+pub(crate) const SEEN_SLOT: usize = 3;
+/// m aside of the line of sight it was seen along: 15 deg more view angle at 1.3 m, the tracker needs 11.5
+const SEEN_ASIDE: [f64; 3] = [0.35, -0.35, 0.0];
 /// rad off the facing direction a side view falls back to when its slot has no spot, and the nearest ring (m)
 const TIGHT_SIDE: [f64; 2] = [0.3, 0.25];
 const TIGHT_MIN_RANGE: f64 = 0.6;
 
 /// update the remembered markers from this tick's hints. A marker that left the hints was confirmed
 /// by the mapper (or its estimate jumped): it is dropped unless it is being ignored.
-pub(crate) fn sync(list: &mut Vec<Approach>, hints: &[MarkerHint], p: &ApproachParams, now: f64, serial: &mut u64) {
+pub(crate) fn sync(list: &mut Vec<Approach>, hints: &[MarkerHint], p: &ApproachParams, now: f64, serial: &mut u64, robot: (f64, f64)) {
     for a in list.iter_mut() {
         a.present = false;
     }
@@ -137,7 +145,8 @@ pub(crate) fn sync(list: &mut Vec<Approach>, hints: &[MarkerHint], p: &ApproachP
                 id: h.id,
                 present: true,
                 started: None,
-                tried: [false; 3],
+                tried: [false; 4],
+                seen_from: Some(robot),
                 failures: 0,
                 ignore_until: f64::NEG_INFINITY,
             }),
@@ -198,6 +207,21 @@ pub(crate) fn viewpoints(a: &Approach, g: &Grid, clearance: &DistanceField, p: &
             break 'slot;
         }
     }
+    if let Some(seen) = a.seen_from.filter(|_| !a.tried[SEEN_SLOT] && a.tried[..SEEN_SLOT].iter().all(|t| *t)) {
+        // no line-of-sight test against the estimate: the estimate is what may be wrong, the camera saw it from here
+        let (dx, dy) = (a.pos.0 - seen.0, a.pos.1 - seen.1);
+        let d = dx.hypot(dy).max(1e-6);
+        let (nx, ny) = (-dy / d, dx / d);
+        let spot = [p.min_clearance, p.tight_clearance].into_iter().filter(|&cl| cl > 0.0).find_map(|cl| {
+            SEEN_ASIDE.iter().map(|o| (seen.0 + o * nx, seen.1 + o * ny)).find(|&(x, y)| {
+                g.world_to_cell(x, y)
+                    .is_some_and(|c| (0..p.occupied_threshold).contains(&g.get(c)) && clearance.get(c) as f64 >= cl)
+            })
+        });
+        if let Some((x, y)) = spot {
+            out.push(Viewpoint { x, y, yaw: (a.pos.1 - y).atan2(a.pos.0 - x), slot: SEEN_SLOT });
+        }
+    }
     out
 }
 
@@ -246,7 +270,8 @@ mod tests {
             id: Some(16),
             present: true,
             started: None,
-            tried: [false; 3],
+            tried: [false; 4],
+            seen_from: None,
             failures: 0,
             ignore_until: 0.0,
         };
@@ -275,7 +300,8 @@ mod tests {
             id: Some(16),
             present: true,
             started: None,
-            tried: [false; 3],
+            tried: [false; 4],
+            seen_from: None,
             failures: 0,
             ignore_until: 0.0,
         };
@@ -288,5 +314,50 @@ mod tests {
             assert!(d >= TIGHT_SIDE[1] - 1e-9, "side view {v:?} only {d:.2} rad from the straight one");
             assert!((0.5 + 0.3..=1.5 - 0.3).contains(&v.y), "{v:?} too near a wall");
         }
+    }
+
+    #[test]
+    fn once_the_views_are_done_it_goes_back_to_where_the_marker_was_seen() {
+        // seen from (0.6, 1.0); the range put it at (2.0, 1.0). Until the three views are done there is no seen-from
+        // view, then one 0.35 m aside of where it was seen, facing the estimate. Room 3.5 x 2 m
+        let meta = GridMeta { width: 175, height: 100, resolution: 0.02, origin_x: 0.0, origin_y: 0.0 };
+        let mut g = Grid::filled(meta, 100);
+        for x in 1..174 {
+            for y in 1..99 {
+                g.set(Cell { x, y }, 0);
+            }
+        }
+        let clearance = DistanceField::from_grid(&g, 65, true);
+        let p = ApproachParams::default();
+        let mut a = Approach {
+            serial: 0,
+            pos: (2.0, 1.0),
+            facing: std::f64::consts::PI,
+            id: Some(975),
+            present: true,
+            started: None,
+            tried: [false; 4],
+            seen_from: Some((0.6, 1.0)),
+            failures: 0,
+            ignore_until: 0.0,
+        };
+        assert!(viewpoints(&a, &g, &clearance, &p).iter().all(|v| v.slot != SEEN_SLOT));
+        a.tried[..SEEN_SLOT].fill(true);
+        let vps = viewpoints(&a, &g, &clearance, &p);
+        assert_eq!(vps.len(), 1, "{vps:?}");
+        let v = vps[0];
+        assert_eq!(v.slot, SEEN_SLOT);
+        assert!((v.x - 0.6).abs() < 1e-9 && (v.y - 1.0).abs() > 0.3 - 1e-9 && (v.y - 1.0).abs() <= 0.35 + 1e-9, "{v:?}");
+        assert!(clearance.get(g.world_to_cell(v.x, v.y).unwrap()) as f64 >= p.tight_clearance - 1e-6, "{v:?}");
+        let want = (a.pos.1 - v.y).atan2(a.pos.0 - v.x);
+        assert!((v.yaw - want).abs() < 1e-9);
+        a.tried[SEEN_SLOT] = true;
+        assert!(viewpoints(&a, &g, &clearance, &p).is_empty());
+        // 1 m corridor: no room aside, the spot it was seen from itself
+        let g = corridor_end();
+        let clearance = DistanceField::from_grid(&g, 65, true);
+        a.tried[SEEN_SLOT] = false;
+        let v = viewpoints(&a, &g, &clearance, &p);
+        assert!(v.len() == 1 && (v[0].x - 0.6).abs() < 1e-9 && (v[0].y - 1.0).abs() < 1e-9, "{v:?}");
     }
 }

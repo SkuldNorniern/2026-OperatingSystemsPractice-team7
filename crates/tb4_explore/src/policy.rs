@@ -715,7 +715,7 @@ impl ExplorerPolicy {
         if let Some(a) = self.approach_entry(serial) {
             a.ignore_until = now + ap.blacklist_duration;
             a.started = None;
-            a.tried = [false; 3];
+            a.tried = [false; 4];
             a.failures = 0;
             let label = a.label();
             self.stats.approach_given_up += 1;
@@ -752,7 +752,7 @@ impl ExplorerPolicy {
         // the budget only stops new approach trips: an approach already running is still cancelled when its
         // marker is confirmed or times out (returning here used to leave a confirmed marker's goal running)
         let budget_spent = self.p.approach_budget > 0.0 && self.approach_spent >= self.p.approach_budget;
-        approach::sync(&mut self.approaches, markers, &ap, now, &mut self.next_serial);
+        approach::sync(&mut self.approaches, markers, &ap, now, &mut self.next_serial, (robot.x, robot.y));
         let active = self.active.as_ref().filter(|a| a.accepted && !a.cancelling).and_then(|a| a.approach);
         if let Some((serial, _)) = active
             && self.approach_entry(serial).is_none()
@@ -1288,13 +1288,15 @@ impl ExplorerPolicy {
                 a.started.get_or_insert(now);
                 a.label()
             });
-            let offset = approach::OFFSETS[vp.slot] * p.approach.as_ref().map_or(0.0, |a| a.spread);
+            let view = match approach::OFFSETS.get(vp.slot) {
+                Some(k) => format!("view at {:+.0} deg", (k * p.approach.as_ref().map_or(0.0, |a| a.spread)).to_degrees()),
+                None => "back where it was seen".to_owned(),
+            };
             out.push(Action::Info(format!(
-                "new goal ({:.2}, {:.2}) yaw={:.2}: approach {label}, view at {:+.0} deg{}",
+                "new goal ({:.2}, {:.2}) yaw={:.2}: approach {label}, {view}{}",
                 vp.x,
                 vp.y,
                 vp.yaw,
-                offset.to_degrees(),
                 if replace { ", replacing the current goal" } else { "" }
             )));
             ((vp.x, vp.y), vp.yaw, None, GoalKind::Approach)

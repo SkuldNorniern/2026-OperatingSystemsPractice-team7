@@ -234,25 +234,42 @@ impl Detector {
         self.process_components(img, dict);
     }
 
+    /// summed-area table, (w + 1) x (h + 1) with a zero first row and column. Each row is its own prefix sum, then the
+    /// row above added in a second pass the compiler vectorizes: in one loop the index arithmetic and bounds checks
+    /// took 22 % of a frame (bench, 600 px). Same size as the last frame: the buffer is reused without zeroing, row 0
+    /// and column 0 are never written
     fn build_integral(&mut self, img: &GrayImage) {
         let (w, h) = (img.width, img.height);
         let s = w + 1;
-        self.integral.clear();
-        self.integral.resize(s * (h + 1), 0);
-        for y in 0..h {
+        if w == 0 {
+            return;
+        }
+        if self.integral.len() != s * (h + 1) {
+            self.integral.clear();
+            self.integral.resize(s * (h + 1), 0);
+        }
+        for (y, row) in img.data.chunks_exact(w).take(h).enumerate() {
+            let (above, rest) = self.integral.split_at_mut((y + 1) * s);
+            let above = &above[y * s + 1..y * s + s];
+            let cur = &mut rest[1..s];
             let mut acc = 0u32;
-            let row = &img.data[y * w..(y + 1) * w];
-            for (x, &v) in row.iter().enumerate() {
+            for (o, &v) in cur.iter_mut().zip(row) {
                 acc += v as u32;
-                self.integral[(y + 1) * s + x + 1] = self.integral[y * s + x + 1] + acc;
+                *o = acc;
+            }
+            for (o, &a) in cur.iter_mut().zip(above) {
+                *o += a;
             }
         }
     }
 
     fn threshold(&mut self, img: &GrayImage, win: usize) {
         let (w, h) = (img.width, img.height);
-        self.dark.clear();
-        self.dark.resize(w * h, 0);
+        // every cell is written below: no zeroing
+        if self.dark.len() != w * h {
+            self.dark.clear();
+            self.dark.resize(w * h, 0);
+        }
         threshold_rows(&img.data, &self.integral, w, h, win / 2, self.params.thresh_constant, &mut self.dark, 0);
     }
 

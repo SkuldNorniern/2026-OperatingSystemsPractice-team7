@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # usage: run_demo.sh [--stock] [--replay BAG_DIR [--start-offset SEC]] [--no-prepare] [--no-record]
 #                        [--name value | --name=value | name:=value ...]
-#   The core run script. launch_team7.sh and launch_stock.sh call this.
+#   The core run script. `make run` and `make stock` (root Makefile) call this.
 #   default: live robot, team7 navigation (Lazy Theta* + MPPI) with team7 SLAM.
 #            Before launching: records the run, checks the robot topics, undocks if docked and
 #            resets odometry (map origin = current pose). The robot must be on its start pose.

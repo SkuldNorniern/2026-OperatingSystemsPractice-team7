@@ -310,6 +310,11 @@ pub struct TrackParams {
     pub pnp_sigma: f64,
     /// edge hit before any scale is learned: ray/pnp must be within this factor
     pub edge_ratio_gate: f64,
+    /// clean wall hits with ray/pnp outside range_ratio_gate but within this factor still teach a size, kept apart:
+    /// used only once 3 of them from cameras 0.3 m apart agree within half of scale_tolerance. A marker printed 2x
+    /// the configured size has ray/pnp 2.0 on every view; the 1.5 gate threw all of them away and its size was never
+    /// learned (real run 12-11 173925, marker 723). 0 = off
+    pub scale_learn_gate: f64,
     /// m, an edge hit this close to where earlier bearings cross is on the marker's face whatever
     /// the pnp range says, and teaches the scale (spec: marker sizes differ, boxes have only edges)
     pub edge_triangulation_gap: f64,
@@ -410,6 +415,7 @@ impl Default for TrackParams {
             pnp_sigma: 0.08,
             edge_ratio_gate: 1.5,
             edge_triangulation_gap: 0.15,
+            scale_learn_gate: 0.0,
         }
     }
 }
@@ -468,6 +474,8 @@ pub struct Tracker {
     estimates: BTreeMap<i64, Vec<Estimate>>,
     /// per id: ray range / pnp range of raycasts that passed the coarse gate
     scales: BTreeMap<i64, Vec<f64>>,
+    /// ratios from clean hits outside range_ratio_gate, with the camera position: see scale_learn_gate
+    wide_scales: BTreeMap<i64, Vec<(f64, (f64, f64))>>,
     /// per id: camera xy and bearing angle of the last view used
     last_view: BTreeMap<i64, (f64, f64, f64)>,
     sticky: std::collections::BTreeSet<i64>,
@@ -550,9 +558,19 @@ impl Tracker {
         let depth = Some(o.depth_range * horiz).filter(|d| tp.depth_agree > 0.0 && *d >= p.min_range && *d <= p.max_range);
         let hit = hit.filter(|h| depth.is_none_or(|d| (h.0 - d).abs() <= tp.depth_agree * d));
         // a hit the depth agrees with is on the face: the pnp gate is for hits nothing else vouches for
-        let ratio = hit
-            .map(|h| h.0 / pnp)
-            .filter(|r| depth.is_some() || (*r <= p.range_ratio_gate && *r >= 1.0 / p.range_ratio_gate));
+        let raw_ratio = hit.map(|h| h.0 / pnp);
+        let ratio = raw_ratio.filter(|r| depth.is_some() || (*r <= p.range_ratio_gate && *r >= 1.0 / p.range_ratio_gate));
+        if ratio.is_none()
+            && depth.is_none()
+            && hit.is_some_and(|h| h.2 == Hit::Clean)
+            && let Some(r) = raw_ratio.filter(|r| tp.scale_learn_gate > 0.0 && *r <= tp.scale_learn_gate && *r >= 1.0 / tp.scale_learn_gate)
+        {
+            let v = self.wide_scales.entry(o.id).or_default();
+            v.push((r, (o.camera.0, o.camera.1)));
+            if v.len() > self.params.max_history {
+                v.remove(0);
+            }
+        }
         // edge hit where earlier bearings from other places cross: the marker is on this face, so a
         // marker of another size on a box can still learn its scale (else it never gets a wall view)
         let tri_agrees = hit.is_some_and(|h| {
@@ -570,12 +588,10 @@ impl Tracker {
                 v.remove(0);
             }
         }
-        let learned = self
-            .scales
-            .get(&o.id)
-            .filter(|v| v.len() >= self.params.scale_min_samples)
-            .map(|v| median(v.clone()));
+        let learned = self.scale(o.id);
         let tp = &self.params;
+        // a size learned from the wide samples vouches for the hits that taught it
+        let ratio = ratio.or(raw_ratio.filter(|q| depth.is_none() && learned.is_some_and(|k| (q / k - 1.0).abs() <= tp.scale_tolerance)));
         // edge hit: check against this marker's scale, else any marker's (same print size), else
         // marker size close to configured one
         let hit = hit.filter(|h| {
@@ -662,7 +678,7 @@ impl Tracker {
 
     /// learned scale whose samples agree: median absolute deviation within scale_tolerance of the median
     pub fn scale_consistent(&self, id: i64) -> bool {
-        let Some(v) = self.scales.get(&id).filter(|v| v.len() >= self.params.scale_min_samples) else { return false };
+        let Some(v) = self.scale_samples(id) else { return false };
         let m = median(v.clone());
         let mad = median(v.iter().map(|s| (s - m).abs()).collect());
         m > 0.0 && mad <= self.params.scale_tolerance * m
@@ -670,7 +686,21 @@ impl Tracker {
 
     /// learned ray/pnp scale of a marker, if enough samples
     pub fn scale(&self, id: i64) -> Option<f64> {
-        self.scales.get(&id).filter(|v| v.len() >= self.params.scale_min_samples).map(|v| median(v.clone()))
+        self.scale_samples(id).map(median)
+    }
+
+    /// the gated samples once there are enough, else the wide ones once they agree (scale_learn_gate)
+    fn scale_samples(&self, id: i64) -> Option<Vec<f64>> {
+        let p = &self.params;
+        if let Some(v) = self.scales.get(&id).filter(|v| v.len() >= p.scale_min_samples) {
+            return Some(v.clone());
+        }
+        let w = self.wide_scales.get(&id).filter(|w| w.len() >= 3)?;
+        let r: Vec<f64> = w.iter().map(|s| s.0).collect();
+        let m = median(r.clone());
+        let mad = median(r.iter().map(|s| (s - m).abs()).collect());
+        let apart = w.iter().any(|a| w.iter().any(|b| (a.1.0 - b.1.0).hypot(a.1.1 - b.1.1) >= 0.3));
+        (m > 0.0 && mad <= 0.5 * p.scale_tolerance * m && apart).then_some(r)
     }
 
     pub fn add(&mut self, id: i64, e: &Estimate) {
@@ -1308,6 +1338,7 @@ impl TrackParams {
             pnp_sigma: f("pnp_sigma", 0.08),
             edge_ratio_gate: f("edge_ratio_gate", 1.5),
             edge_triangulation_gap: f("edge_triangulation_gap", 0.15),
+            scale_learn_gate: f("scale_learn_gate", 0.0),
             pnp_only_spread: f("pnp_only_spread", 0.0),
             pnp_only_max_consistency: f("pnp_only_max_consistency", 14.0),
             glass_max_resid: f("glass_max_resid", 0.0),
@@ -1752,6 +1783,32 @@ mod tests {
         let v = box_marker_views(&mut t, &g, &lp, 0.5, true);
         assert!(v.iter().all(|e| (e.x - 1.5).hypot(e.y) < 0.02), "{v:?}");
         assert!(t.scale(7).is_some_and(|k| (k - 2.0).abs() < 1e-6), "{:?}", t.scale(7));
+    }
+
+    #[test]
+    fn a_marker_printed_bigger_learns_its_size_from_wall_hits_that_agree() {
+        // marker on the wall at (3, 0), printed 2x: pnp says half the range on every view, so every hit is outside
+        // the 1.5 gate. Off, it never gets a wall view; with scale_learn_gate the steady ratio is its size
+        let g = wall_map();
+        let run = |gate: f64| {
+            let lp = LocateParams { range_ratio_gate: 1.5, ..LocateParams::default() };
+            let mut t = Tracker::new(TrackParams { scale_learn_gate: gate, ..TrackParams::default() });
+            let mut rays = 0;
+            for k in 0..8 {
+                let cam = (0.0, -1.2 + 0.3 * k as f64);
+                let (dx, dy): (f64, f64) = (3.0 - cam.0, 0.0 - cam.1);
+                let r = dx.hypot(dy);
+                let o = Observation { quality: 1.0, id: 7, camera: (cam.0, cam.1, 0.25), bearing: (dx / r, dy / r, 0.0),
+                    pnp_range: 0.5 * r, depth_range: 0.0 };
+                if t.observe(Some(&g), &o, &lp).is_some_and(|e| e.source == Source::Raycast) {
+                    rays += 1;
+                }
+            }
+            (rays, t.scale(7))
+        };
+        assert_eq!(run(0.0), (0, None));
+        let (rays, k) = run(3.0);
+        assert!(rays >= 4 && k.is_some_and(|k| (k - 2.0).abs() < 0.05), "{rays} {k:?}");
     }
 
     #[test]

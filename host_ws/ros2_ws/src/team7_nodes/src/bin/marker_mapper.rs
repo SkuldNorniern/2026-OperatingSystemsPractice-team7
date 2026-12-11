@@ -34,6 +34,8 @@ struct State {
     locate: LocateParams,
     map_frame: String,
     ignore_ids: Vec<i64>,
+    /// the task's marker ids: when not empty, every other id is dropped before it becomes a view
+    target_ids: Vec<i64>,
     /// chair-barcode ids (ARUCO_ORIGINAL 0, 341, 682, 1023): never approached on sight, they only confirm
     /// from a wall with a learned size
     approach_ignore: Vec<i64>,
@@ -127,6 +129,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             locate,
             map_frame: p.string("map_frame", "map"),
             ignore_ids: p.i64_list("ignore_ids"),
+            target_ids: parse_ids(&p.string("target_ids", "")),
             approach_ignore: p.i64_list("approach_ignore_ids"),
             approach_min_views: p.i64("approach_min_views", 5) as usize,
             barcode_ids: tb4_aruco::Dictionary::by_name(&p.string("marker_dict", "ARUCO_ORIGINAL"))
@@ -184,6 +187,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Err(e) => log_warn!(&log, "cannot write {}: {e}", s.csv_path.display()),
         }
         log_info!(&log, "writing confirmed targets to {}", s.csv_path.display());
+        if !s.target_ids.is_empty() {
+            log_info!(&log, "only marker ids {:?} count (target_ids)", s.target_ids);
+        }
     }
 
     let pool = LocalPool::new();
@@ -272,7 +278,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut views_added = false;
         for m in &det.markers {
             let id = m.marker_id as i64;
-            if s.ignore_ids.contains(&id) {
+            if s.ignore_ids.contains(&id) || !(s.target_ids.is_empty() || s.target_ids.contains(&id)) {
                 continue;
             }
             let p = &m.pose.position;
@@ -425,6 +431,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// a camera view seen from above: apex at the camera, rim points at the bearing +/- half fov
+/// "8,19,29" or "8 19 29" -> [8, 19, 29]; empty = no whitelist
+fn parse_ids(s: &str) -> Vec<i64> {
+    s.split(|c: char| c == ',' || c.is_whitespace()).filter_map(|t| t.trim().parse().ok()).collect()
+}
+
 fn view_wedge(cam: (f64, f64), yaw: f64) -> [(f64, f64); 6] {
     let at = |a: f64| (cam.0 + VIEW_LEN * (yaw + a).cos(), cam.1 + VIEW_LEN * (yaw + a).sin());
     let (l, r) = (at(VIEW_HALF_FOV), at(-VIEW_HALF_FOV));

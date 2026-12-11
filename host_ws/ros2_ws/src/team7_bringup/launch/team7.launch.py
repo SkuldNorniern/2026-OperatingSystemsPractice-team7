@@ -30,6 +30,7 @@ ARGS = [
     ('marker_dict', 'ARUCO_ORIGINAL', 'ArUco dictionary for both detectors, OpenCV name without DICT_ '
                                       '(task sheet: ARUCO_ORIGINAL, our test prints 10 and 11: 6X6_250)'),
     ('marker_size', '0.10', 'ArUco side length in m (only used for the PnP fallback)'),
+    ('target_ids', '', 'Marker ids of the task, comma separated (target_ids:=8,19,29); other ids are dropped. Empty = any id'),
     ('time_limit', '590.0', 'Seconds until the mission stops'),
     ('expected_targets', '3', 'Stop once this many marker IDs are confirmed'),
     ('slam_sync', 'false', 'Synchronous SLAM; false processes latest scans without a backlog'),
@@ -187,7 +188,9 @@ def setup(context):
     # slam_toolbox grid sits half a cell (+0.025 m in x and y) off its own map frame, measured in sim
     shift = {'map_origin_shift': -0.025 if slam_be == 'toolbox' else 0.0}
     actions.append(Node(package='team7_nodes', executable='marker_mapper', name='marker_mapper',
-                        parameters=[team7_yaml, *overlay, out_dir, shift], output='screen'))
+                        parameters=[team7_yaml, *overlay, out_dir, shift,
+                                    {'target_ids': ParameterValue(arg('target_ids'), value_type=str)}],
+                        output='screen'))
     if on('mission'):
         actions.append(Node(package='team7_nodes', executable='mission', name='mission',
                             parameters=[team7_yaml, *overlay, out_dir, shift, {

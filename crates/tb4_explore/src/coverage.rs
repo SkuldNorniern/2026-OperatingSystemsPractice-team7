@@ -143,6 +143,13 @@ pub struct CoverageParams {
     /// marker side in modules, border included (5x5 ArUco + border: 7)
     pub marker_modules: f64,
     pub max_blur_modules: f64,
+    /// m: a wall piece this long (bounding box) is a plain wall, not a pillar or box. A glance counts for it
+    /// (`glance_range`, `glance_incidence`); only shorter pieces get the strict per-face views. 0 = off
+    pub plain_wall_length: f64,
+    /// m, a plain wall cell counts as seen within this range (scaled by cos incidence like `range`)
+    pub glance_range: f64,
+    /// rad off the wall's normal a glance still counts
+    pub glance_incidence: f64,
     #[cfg(test)]
     plain_range: bool,
 }
@@ -178,6 +185,9 @@ impl Default for CoverageParams {
             max_turn_rate: 0.0,
             marker_modules: 7.0,
             max_blur_modules: 0.5,
+            plain_wall_length: 0.0,
+            glance_range: 4.0,
+            glance_incidence: 1.2,
             #[cfg(test)]
             plain_range: false,
         }
@@ -211,6 +221,8 @@ pub struct Coverage {
     floor: CellSet,
     /// unseen wall cells a reached view was aimed at that still do not count: no view targets them again
     retired: CellSet,
+    /// wall cells the camera met within the glance limits (see `CoverageParams::plain_wall_length`)
+    glanced: CellSet,
     res: f64,
     /// per seen cell: bit s set when a ray came within max_incidence of face s's normal (east, north, west, south)
     faces: std::collections::HashMap<(i64, i64), u8, CellHash>,
@@ -296,6 +308,58 @@ impl Coverage {
         self.res > 0.0 && self.retired.contains(&self.key(x, y))
     }
 
+    fn key_of(&self, g: &Grid, c: Cell) -> (i64, i64) {
+        let (x, y) = g.cell_to_world(c);
+        self.key(x, y)
+    }
+
+    /// per map cell: a wall cell in a touching piece at least `plain_wall_length` long (None when off). The room's walls
+    /// are one long piece, a pillar or box a short one: only these get looked at face by face
+    fn plain_walls(&self, g: &Grid, p: &CoverageParams) -> Option<Vec<bool>> {
+        if p.plain_wall_length <= 0.0 || self.res <= 0.0 {
+            return None;
+        }
+        let (w, h) = (g.meta.width as usize, g.meta.height as usize);
+        let occ = |i: usize| g.get(Cell { x: (i % w) as u32, y: (i / w) as u32 }) >= p.occupied_threshold;
+        let mut out = vec![false; w * h];
+        let mut done = vec![false; w * h];
+        let mut q = VecDeque::new();
+        for start in 0..w * h {
+            if done[start] || !occ(start) {
+                continue;
+            }
+            done[start] = true;
+            q.push_back(start);
+            let mut members = Vec::new();
+            let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
+            while let Some(i) = q.pop_front() {
+                members.push(i);
+                let (x, y) = (i % w, i / w);
+                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+                for dy in -1i64..=1 {
+                    for dx in -1i64..=1 {
+                        let (nx, ny) = (x as i64 + dx, y as i64 + dy);
+                        if nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 {
+                            continue;
+                        }
+                        let j = ny as usize * w + nx as usize;
+                        if !done[j] && occ(j) {
+                            done[j] = true;
+                            q.push_back(j);
+                        }
+                    }
+                }
+            }
+            let long = ((x1 - x0) as f64).hypot((y1 - y0) as f64) * g.meta.resolution >= p.plain_wall_length;
+            if long {
+                for i in members {
+                    out[i] = true;
+                }
+            }
+        }
+        Some(out)
+    }
+
     fn key(&self, x: f64, y: f64) -> (i64, i64) {
         ((x / self.res).floor() as i64, (y / self.res).floor() as i64)
     }
@@ -364,7 +428,19 @@ impl Coverage {
         let n = ((2.0 * p.half_fov) / (0.5 * g.meta.resolution / p.range)).ceil().max(2.0) as usize;
         for i in 0..=n {
             let a = pose.2 - p.half_fov + 2.0 * p.half_fov * i as f64 / n as f64;
-            let hit = g.raycast(cx, cy, a.cos(), a.sin(), p.range, p.occupied_threshold);
+            let hit = g.raycast(cx, cy, a.cos(), a.sin(), p.range.max(if p.plain_wall_length > 0.0 { p.glance_range } else { 0.0 }), p.occupied_threshold);
+            if p.plain_wall_length > 0.0 && blur_depth > 0.0
+                && let Some(h) = hit.as_ref()
+            {
+                let (hx, hy) = (h.x + a.cos() * 1e-3, h.y + a.sin() * 1e-3);
+                if incidence_cos(g, (hx, hy), a, p.occupied_threshold)
+                    .is_some_and(|c| c >= p.glance_incidence.cos() && h.range <= p.glance_range * c)
+                {
+                    let k = self.key(hx, hy);
+                    self.glanced.insert(k);
+                }
+            }
+            let hit = hit.filter(|h| h.range <= p.range);
             // a ray that meets a wall beyond max_incidence of its normal counts nothing, its floor neither: where a
             // wall runs along one side of the camera, the cone loses that side by the wall's own angle (from the map)
             #[cfg(test)]
@@ -482,10 +558,14 @@ impl Coverage {
         // to one face. Clustered only by touch, a pillar's faces were one chunk round its corner, the view aimed at
         // the corner, saw each face at ~45 deg, and the face past the corner (lab sim, marker 723) was never aimed at
         let mut side = vec![0u8; w * h];
+        let plain = self.plain_walls(g, p);
         for y in 0..h {
             for x in 0..w {
                 let c = Cell { x: x as u32, y: y as u32 };
                 if !occ(c) || self.is_seen(g, c) || self.retired(g, c) {
+                    continue;
+                }
+                if plain.as_ref().is_some_and(|pl| pl[g.index(c)]) && self.glanced.contains(&self.key_of(g, c)) {
                     continue;
                 }
                 let (mut fx, mut fy) = (0.0, 0.0);
@@ -957,6 +1037,9 @@ impl CoverageParams {
             view_min_standoff: p.f64("view_min_standoff", 0.6),
             max_cluster_cells: p.i64("view_max_cells", 32) as usize,
             max_incidence: p.f64("camera_max_incidence", 1.05),
+            plain_wall_length: p.f64("plain_wall_length", 0.0),
+            glance_range: p.f64("glance_range", 4.0),
+            glance_incidence: p.f64("glance_incidence", 1.2),
             // near-wall rule: a marker must fit in the image (image half fov from camera_info); 0 = off
             marker_half_width: p.f64("camera_marker_half_width", 0.0),
             min_view_depth: p.f64("camera_min_depth", 0.0),
@@ -1435,6 +1518,30 @@ mod tests {
             cov.update(&g, (3.0, 2.0, k as f64 * std::f64::consts::TAU / 16.0), &far);
         }
         assert!(cov.views(&g, (3.0, 2.0), &p).is_empty(), "{:?}", cov.views(&g, (3.0, 2.0), &p));
+    }
+
+    #[test]
+    fn a_glance_does_for_plain_walls_not_for_a_box() {
+        // 6 x 4 m room with a 0.3 m box in it
+        let mut g = room();
+        for y in 38..44 {
+            for x in 78..84 {
+                g.set(Cell { x, y }, 100);
+            }
+        }
+        let p = CoverageParams { range: 1.0, plain_wall_length: 2.0, glance_range: 4.0, ..Default::default() };
+        let mut cov = Coverage::new();
+        // spin in the west half: walls glanced, the box (2.5 m east) only from its west side
+        for k in 0..16 {
+            cov.update(&g, (1.6, 2.0, k as f64 * std::f64::consts::TAU / 16.0), &p);
+        }
+        let near_box = |v: &View| (v.target.0 - 4.05).abs() < 0.4 && (v.target.1 - 2.05).abs() < 0.4;
+        let views = cov.views(&g, (1.6, 2.0), &p);
+        assert!(views.iter().any(near_box), "{views:?}");
+        assert!(views.iter().all(|v| near_box(v) || v.target.0 > 4.2), "{views:?}");
+        // the same without the rule: the west walls want views too
+        let strict = CoverageParams { plain_wall_length: 0.0, ..p };
+        assert!(cov.views(&g, (1.6, 2.0), &strict).iter().any(|v| v.target.0 < 3.0));
     }
 
     #[test]

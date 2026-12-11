@@ -40,6 +40,8 @@ pub struct ApproachParams {
     pub tight_clearance: f64,
     /// m: "back where it was seen" only from this near the marker (024254: 7 m drives for 920, 16). 0 = always
     pub seen_max: f64,
+    /// one look per marker: the straight-on view only, then never again (041244: 920 approached 6 times)
+    pub once: bool,
     pub occupied_threshold: i8,
 }
 
@@ -56,6 +58,7 @@ impl Default for ApproachParams {
             min_clearance: 0.3,
             tight_clearance: 0.23,
             seen_max: 0.0,
+            once: false,
             occupied_threshold: 65,
         }
     }

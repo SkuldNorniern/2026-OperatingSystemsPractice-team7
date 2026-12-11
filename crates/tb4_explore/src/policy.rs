@@ -786,7 +786,7 @@ impl ExplorerPolicy {
     fn give_up(&mut self, serial: u64, now: f64, why: &str, out: &mut Vec<Action>) {
         let Some(ap) = self.p.approach.clone() else { return };
         if let Some(a) = self.approach_entry(serial) {
-            a.ignore_until = now + ap.blacklist_duration;
+            a.ignore_until = if ap.once { f64::INFINITY } else { now + ap.blacklist_duration };
             a.started = None;
             a.tried = [false; 4];
             a.failures = 0;
@@ -799,9 +799,14 @@ impl ExplorerPolicy {
     /// outcome of an approach goal for its marker
     fn approach_result(&mut self, serial: u64, slot: usize, status: NavStatus, cancel_ok: bool, now: f64, out: &mut Vec<Action>) {
         let max_failures = self.p.approach.as_ref().map_or(0, |a| a.max_failures);
+        let once = self.p.approach.as_ref().is_some_and(|a| a.once);
         let Some(a) = self.approach_entry(serial) else { return };
         if status == NavStatus::Succeeded {
             a.tried[slot] = true;
+            if once {
+                a.ignore_until = f64::INFINITY;
+                out.push(Action::Info(format!("approach: looked at {} once, done", a.label())));
+            }
         } else if !cancel_ok {
             a.tried[slot] = true;
             a.failures += 1;
@@ -894,10 +899,20 @@ impl ExplorerPolicy {
                 }
             }
             // standing at one already: it counts as done
+            let mut stood = false;
             for v in vps.iter().filter(|v| robot.distance_to(v.x, v.y) < 0.25 && (robot.yaw - v.yaw).sin().atan2((robot.yaw - v.yaw).cos()).abs() < 0.35) {
                 a.tried[v.slot] = true;
+                stood = true;
+            }
+            if ap.once && stood {
+                a.ignore_until = f64::INFINITY;
+                continue;
             }
             vps.retain(|v| !a.tried[v.slot]);
+            // straight on when it has a spot
+            if ap.once && vps.iter().any(|v| v.slot == 0) {
+                vps.retain(|v| v.slot == 0);
+            }
             if let Some(v) = approach::nearest(&vps, robot, self.p.turn_weight)
                 && best.is_none_or(|(b, _)| cost(&v) < cost(&b))
             {
@@ -959,6 +974,7 @@ impl ExplorerPolicy {
                 }
             }
             let was_turn = finished.as_ref().is_some_and(|a| a.kind == GoalKind::Turn);
+            let was_approach = finished.as_ref().is_some_and(|a| a.approach.is_some());
             if let Some((key, slot)) = finished.and_then(|a| a.approach) {
                 self.approach_result(key, slot, status, cancel_ok, now, out);
             }
@@ -978,7 +994,9 @@ impl ExplorerPolicy {
             // a reached view counts as visited, so its wall must get one frame the mapper keeps: the arrival
             // turn is often faster than marker_mapper's max_turn_rate, and chaining straight on left the wall
             // unread for good (sim 1.3 rad/s, mapper filter: 11/20 confirmed vs 17/20 not modelling it)
-            if view_reached && p.coverage.as_ref().is_some_and(|c| c.max_turn_rate > 0.0 || c.exposure > 0.0) {
+            // one look at a marker: hold for its still frame too
+            let looked = status == NavStatus::Succeeded && was_approach && p.approach.as_ref().is_some_and(|a| a.once);
+            if (view_reached || looked) && p.coverage.as_ref().is_some_and(|c| c.max_turn_rate > 0.0 || c.exposure > 0.0) {
                 self.await_still = true;
                 self.still_frame = false;
                 self.next_goal_after = now + VIEW_HOLD;
@@ -3113,6 +3131,7 @@ impl ExplorerParams {
                     blacklist_duration: p.f64("approach_blacklist_duration", d.blacklist_duration),
                     tight_clearance: p.f64("approach_tight_clearance", d.tight_clearance),
                     seen_max: p.f64("approach_seen_max", d.seen_max),
+                    once: p.bool("approach_once", d.once),
                     ..d
                 }
             }),

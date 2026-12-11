@@ -53,7 +53,7 @@ fn main() {
     let p = CoverageParams {
         half_fov: 0.47, range: 2.5, standoff: 1.875, max_cluster_cells: 40, max_incidence: 1.05,
         marker_half_width: 0.05, min_view_depth: 0.25,
-        plain_wall_length: f("PLAIN", 2.0), glance_range: 4.0, glance_incidence: 1.2, object_axis: f("AXIS", 0.15), object_min_cells: f("MINC", 12.0) as usize,
+        plain_wall_length: f("PLAIN", 2.0), glance_range: 4.0, glance_incidence: 1.2, object_axis: f("AXIS", 0.15), object_min_cells: f("MINC", 40.0) as usize, bump_depth: f("BUMP", 0.15), bump_min_cells: f("BMIN", 15.0) as usize,
         ..Default::default()
     };
     let mut fresh = Coverage::new();

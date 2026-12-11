@@ -295,10 +295,10 @@ navigator:
     wz_max: 0.7
     goal_tolerance_xy: 0.15
     goal_tolerance_yaw: 0.3
-    turn_step: 0.6             # rad (34 deg, under the camera's 54 deg view): the final heading turn (look turns, view arrivals)
+    turn_step: 0.9             # rad (52 deg, under the 1056 px camera's 64 deg view; was 0.6 for the 54 deg preview): the final heading turn (look turns, view arrivals)
                                # goes in steps with the robot still in between; marker_mapper drops frames turning > 0.3 rad/s,
                                # so a smooth turn read nothing on the way round. 0 = one smooth turn
-    turn_hold: 0.5             # s still after each step: the preview comes at 6-9 Hz, and the base needs a moment to stop
+    turn_hold: 0.25            # s still after each step (was 0.5 for the 6-9 Hz preview; the camera's own jpeg comes at 30 Hz, 50 ms old)
     banned_cost_factor: 8.0    # crossing the explorer's banned areas (/team7/banned_grid) costs up to 8x: paths go round them when there
                                # is a fair way round, and still cross when there is none (never a trap); <= 1 = off
     bump_ttl: 0.0              # s a bumper mark lasts; 0 = whole run: glass does not move, and expired marks (180 s) sent the robot into

@@ -90,7 +90,7 @@ Run only one demo at a time; the wrapper holds a process lock to prevent duplica
 SLAM, navigation, or command publishers. For manual RViz goals, launch with
 `--explorer none` so autonomous frontier goals do not compete with manual goals.
 
-clock sync is needed or TF lookups at image stamps fail. use `Reference/tb4_timesync/`, laptop serves NTP to pi and default subnet already matches the cable.
+clock sync is needed or TF lookups at image stamps fail. run `make timesync` (`make timesync-status` to only check), scripts in `Reference/tb4_timesync/`, laptop serves NTP to pi and default subnet already matches the cable.
 `chronyc tracking` on both, offset should be under ~10 ms.
 
 ## run

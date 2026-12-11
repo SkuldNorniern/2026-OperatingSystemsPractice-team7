@@ -109,6 +109,82 @@ fn cell_dist(cs: &CSpace, x: i64, y: i64) -> f64 {
     cs.dist.dist[y as usize * cs.width() + x as usize] as f64
 }
 
+/// how the next route was chosen (`choose_route`)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RouteChoice {
+    /// the new plan
+    New,
+    /// the current route, still free and not much longer
+    Kept,
+    /// the free part of the blocked current route: the new plan sets off the other way round and the blockage is
+    /// still far, so drive on and decide nearer. Its end is no goal: reaching it means plan again
+    Held,
+}
+
+/// settings for `choose_route`
+#[derive(Debug, Clone, Copy)]
+pub struct RouteRules {
+    /// keep the free current route unless the new one is shorter than this fraction of it
+    pub switch_ratio: f64,
+    /// rad: a new plan that sets off further than this from the robot's heading does not replace a blocked route
+    /// while the robot drives and the blockage is far; 0 = off
+    pub hold_turn: f64,
+    /// m of free route ahead needed to hold it
+    pub hold_min_ahead: f64,
+}
+
+/// the route to drive: `planned` is the new plan, `current` the route driven so far, `robot` (x, y, yaw).
+/// Field run 20261118_184838: among chair legs every replan picked another way round and the robot circled, so a free
+/// route is kept. Real run 12-11 183056: chair legs showing up on the kept route blocked it, the new way went round
+/// the other side, the robot spun at full rate from 0.3 m/s (4 times, 3 in 2 s at one cluster) and then turned back
+pub fn choose_route(
+    cs: &CSpace,
+    current: &[(f64, f64)],
+    planned: &[(f64, f64)],
+    robot: (f64, f64, f64),
+    moving: bool,
+    r: &RouteRules,
+) -> (Vec<(f64, f64)>, RouteChoice) {
+    let at = (robot.0, robot.1);
+    if let Some(rest) = remaining_free(cs, current, at) {
+        return if path_length(planned) >= r.switch_ratio * path_length(&rest) {
+            (current.to_vec(), RouteChoice::Kept)
+        } else {
+            (planned.to_vec(), RouteChoice::New)
+        };
+    }
+    if r.hold_turn <= 0.0 || !moving || set_off_turn(planned, robot) <= r.hold_turn {
+        return (planned.to_vec(), RouteChoice::New);
+    }
+    let free = free_prefix(cs, current, at);
+    if free.len() >= 2 && path_length(&free) >= r.hold_min_ahead {
+        (free, RouteChoice::Held)
+    } else {
+        (planned.to_vec(), RouteChoice::New)
+    }
+}
+
+/// rad between the robot's heading and the way `path` leaves it, measured 0.5 m out (the start may wiggle)
+fn set_off_turn(path: &[(f64, f64)], robot: (f64, f64, f64)) -> f64 {
+    let Some(p) = path.iter().find(|p| (p.0 - robot.0).hypot(p.1 - robot.1) >= 0.5).or(path.last()) else { return 0.0 };
+    let a = (p.1 - robot.1).atan2(p.0 - robot.0) - robot.2;
+    a.sin().atan2(a.cos()).abs()
+}
+
+/// the robot, then `path` ahead of its nearest point up to the first blocked segment
+fn free_prefix(cs: &CSpace, path: &[(f64, f64)], robot: (f64, f64)) -> Vec<(f64, f64)> {
+    let d = |p: &(f64, f64)| (p.0 - robot.0).hypot(p.1 - robot.1);
+    let Some(i) = (0..path.len()).min_by(|&a, &b| d(&path[a]).total_cmp(&d(&path[b]))) else { return Vec::new() };
+    let mut out = vec![robot];
+    for w in path[i..].windows(2) {
+        if !segment_free(cs, w[0], w[1]) {
+            break;
+        }
+        out.push(w[1]);
+    }
+    out
+}
+
 /// rest of `path` from the point nearest `robot`, starting at the robot, if every segment past that
 /// point is still free (the first one may start inside inflation, as the planner snaps its start)
 pub fn remaining_free(cs: &CSpace, path: &[(f64, f64)], robot: (f64, f64)) -> Option<Vec<(f64, f64)>> {

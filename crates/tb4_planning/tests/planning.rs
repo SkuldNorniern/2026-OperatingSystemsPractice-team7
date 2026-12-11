@@ -397,3 +397,44 @@ fn goal_snaps_to_reachable_side() {
         Err(PlanError::NoPath)
     );
 }
+
+/// a box in the middle of open floor, route along y = 1 west to east, the box later on the route
+fn route_case() -> (CSpace, Vec<(f64, f64)>) {
+    let mut g = empty(120, 60);
+    rect(&mut g, 70, 16, 78, 24, 100);
+    (cs(&g), vec![(0.5, 1.0), (1.5, 1.0), (2.5, 1.0), (3.0, 1.0), (3.3, 1.0), (4.2, 1.0), (5.5, 1.0)])
+}
+
+#[test]
+fn a_free_route_is_kept_unless_the_new_one_is_clearly_shorter() {
+    let (_, current) = route_case();
+    let open = cs(&empty(120, 60));
+    let rules = RouteRules { switch_ratio: 0.8, hold_turn: 1.75, hold_min_ahead: 1.0 };
+    let longer = vec![(0.5, 1.0), (2.0, 2.0), (5.5, 1.0)];
+    let (p, k) = choose_route(&open, &current, &longer, (1.0, 1.0, 0.0), true, &rules);
+    assert_eq!((k, p), (RouteChoice::Kept, current.clone()));
+    // a detour of 6.5 m left against 4.5 m straight: the straight one
+    let detour = vec![(0.5, 1.0), (1.5, 2.5), (4.5, 2.5), (5.5, 1.0)];
+    let straight = vec![(1.0, 1.0), (5.5, 1.0)];
+    assert_eq!(choose_route(&open, &detour, &straight, (1.0, 1.0, 0.0), true, &rules).1, RouteChoice::New);
+}
+
+#[test]
+fn a_blocked_route_is_held_while_the_new_way_turns_back_and_the_block_is_far() {
+    // the box at x 3.5-3.9 blocks the route ahead; the new plan sets off backwards (round the other side)
+    let (c, current) = route_case();
+    let rules = RouteRules { switch_ratio: 0.8, hold_turn: 1.75, hold_min_ahead: 1.0 };
+    let back = vec![(1.0, 1.0), (0.3, 2.5), (5.5, 2.5), (5.5, 1.0)];
+    let (p, k) = choose_route(&c, &current, &back, (1.0, 1.0, 0.0), true, &rules);
+    assert_eq!(k, RouteChoice::Held, "{p:?}");
+    assert!(p.iter().all(|q| q.0 < 3.5), "held part stops before the box: {p:?}");
+    assert!(path_length(&p) >= 1.0);
+    // standing still, or the new way sets off ahead, or the hold is off: the new plan
+    assert_eq!(choose_route(&c, &current, &back, (1.0, 1.0, 0.0), false, &rules).1, RouteChoice::New);
+    let ahead = vec![(1.0, 1.0), (2.0, 0.4), (5.5, 1.0)];
+    assert_eq!(choose_route(&c, &current, &ahead, (1.0, 1.0, 0.0), true, &rules).1, RouteChoice::New);
+    let off = RouteRules { hold_turn: 0.0, ..rules };
+    assert_eq!(choose_route(&c, &current, &back, (1.0, 1.0, 0.0), true, &off).1, RouteChoice::New);
+    // the box close: decide now
+    assert_eq!(choose_route(&c, &current, &back, (2.9, 1.0, 0.0), true, &rules).1, RouteChoice::New);
+}

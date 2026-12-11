@@ -29,7 +29,7 @@ ARGS = [
     ('camera_topic', '/oakd/rgb/image_raw', 'Image topic for ArUco detection'),
     ('marker_dict', 'ARUCO_ORIGINAL', 'ArUco dictionary for both detectors, OpenCV name without DICT_ '
                                       '(task sheet: ARUCO_ORIGINAL, our test prints 10 and 11: 6X6_250)'),
-    ('marker_size', '0.10', 'ArUco side length in m (only used for the PnP fallback)'),
+    ('marker_size', '0.20', 'ArUco side length in m: the prints here are ~20 cm (lidar 1.9-2.7x of 0.10)'),
     ('target_ids', '', 'Marker ids of the task, comma separated (--target-ids 8,19,29); other ids are dropped. Empty = any id'),
     ('time_limit', '590.0', 'Seconds until the mission stops'),
     ('expected_targets', '3', 'Stop once this many marker IDs are confirmed'),

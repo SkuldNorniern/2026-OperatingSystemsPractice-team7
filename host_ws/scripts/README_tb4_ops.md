@@ -14,10 +14,10 @@ cd host_ws/scripts
 ./tb4_ops.sh tunnel              # Create3 web UI at http://localhost:8081
 ```
 
-The script asks for the robot password once per command. To skip the prompt:
+robot password is the vendor default `turtlebot4`. if it was changed:
 
 ```bash
-TB4_PW=... ./tb4_ops.sh status   # set in the command, never saved to a file
+TB4_PW=... ./tb4_ops.sh status
 ```
 
 ## Commands
@@ -40,7 +40,7 @@ TB4_PW=... ./tb4_ops.sh status   # set in the command, never saved to a file
 |---|---|---|
 | `TB4_HOST` | `192.168.185.3` | Pi address on the robot LAN. |
 | `TB4_USER` | `ubuntu` | Pi login. |
-| `TB4_PW` | (asked) | Robot password. Passed to ssh through a temporary askpass helper that is deleted on exit. Never written to disk. |
+| `TB4_PW` | `turtlebot4` | robot password, given to ssh through a temporary askpass helper |
 
 ## Why a tunnel for the web UI
 

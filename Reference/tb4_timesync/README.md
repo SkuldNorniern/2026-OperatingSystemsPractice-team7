@@ -55,7 +55,7 @@ Use one approach or the other. Running the course script turns off chrony on the
 `tb4_push_timesync.sh` does steps 1 and 2 for you: it sets up the laptop server if needed, finds the laptop IP on the robot route, copies `tb4_rpi_timesync.sh` to the RPi, runs `setup` there, and checks the result.
 
 ```bash
-./tb4_push_timesync.sh            # push + setup + check (asks for the robot password)
+./tb4_push_timesync.sh            # push + setup + check (robot password TB4_PW, default turtlebot4)
 ./tb4_push_timesync.sh status     # check only
 ```
 
@@ -79,7 +79,7 @@ From the repository root on the Ubuntu laptop, collect both sets of timing outpu
 bash Reference/tb4_timesync/save_tb4_timing_log.sh
 ```
 
-The script connects to `ubuntu@192.168.185.3` and uses ROS domain 7 by default. Set `TB4_USER`, `TB4_HOST`, or `TB4_DOMAIN` if the robot uses different settings. When passwordless sudo is available on the Pi, the report also lists whether the Create3 appears as an NTP client.
+The script connects to `ubuntu@192.168.185.3` and uses ROS domain 7 by default. Set `TB4_USER`, `TB4_HOST`, or `TB4_DOMAIN` if the robot uses different settings. The report also lists whether the Create3 appears as an NTP client (sudo with `TB4_PW`, default `turtlebot4`).
 
 ## Troubleshooting
 

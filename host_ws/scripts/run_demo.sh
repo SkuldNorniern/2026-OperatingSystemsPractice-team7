@@ -193,7 +193,7 @@ prepare_live() {
     exit 1
   fi
   # run still works without these, but no markers / no odom means wasted 10 min, so say it now
-  for topic in /odom /oakd/rgb/preview/image_raw/compressed /oakd/rgb/preview/camera_info; do
+  for topic in /odom /oakd/rgb/image_raw/compressed /oakd/rgb/camera_info; do
     grep -qx "$topic" <<<"$topics" || echo "warning: $topic not visible; check the robot camera / create3 bridge" >&2
   done
   # bump and IR data for the later wall filling; none of the 2026-11-18 bags had them
@@ -369,7 +369,7 @@ PY
   # (2026-12-04: its /team7/path, mppi trajectory, camera fog and marker_approach overlapped the replay's
   # own in the viewer, and the old marker_approach reached the new explorer).
   ros2 bag play "$BAG" --clock ${OFFSET:+--start-offset "$OFFSET"} \
-    --topics /scan /odom /imu /tf /tf_static /oakd/rgb/preview/image_raw/compressed /oakd/rgb/preview/camera_info \
+    --topics /scan /odom /imu /tf /tf_static /oakd/rgb/image_raw/compressed /oakd/rgb/camera_info \
       /hazard_detection /ir_intensity /wheel_status /battery_state /dock_status \
       --remap /tf:=/old_tf /tf_static:=/old_tf_static > "$TMP/bag.log" 2>&1 &
   BAG_PID=$!

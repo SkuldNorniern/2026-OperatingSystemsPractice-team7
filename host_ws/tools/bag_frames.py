@@ -14,7 +14,7 @@ import rosbag2_py
 from rclpy.serialization import deserialize_message
 from sensor_msgs.msg import CompressedImage
 
-topic = sys.argv[2] if len(sys.argv) > 2 else '/oakd/rgb/preview/image_raw/compressed'
+topic = sys.argv[2] if len(sys.argv) > 2 else '/oakd/rgb/image_raw/compressed'
 r = rosbag2_py.SequentialReader()
 r.open(rosbag2_py.StorageOptions(uri=sys.argv[1], storage_id='mcap'), rosbag2_py.ConverterOptions('', ''))
 r.set_filter(rosbag2_py.StorageFilter(topics=[topic]))

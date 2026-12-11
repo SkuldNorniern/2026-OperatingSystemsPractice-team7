@@ -9,7 +9,7 @@ BAG_DIR=${BAG_DIR:-$HOME/bags}
 PID_FILE=$BAG_DIR/.recording.pid
 
 RAW=(/scan /odom /imu /tf /tf_static /robot_description /cmd_vel
-     /oakd/rgb/preview/image_raw /oakd/rgb/preview/camera_info)
+     /oakd/rgb/image_raw /oakd/rgb/camera_info)
 FULL=("${RAW[@]}" /map /global_costmap/costmap /plan /aruco_detections
       /team7/targets /team7/frontiers /team7/mission_state)
 

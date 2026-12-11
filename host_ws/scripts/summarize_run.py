@@ -26,7 +26,7 @@ def summarize(bag):
         counts[topic] += 1
         first = at if first is None else min(first, at)
         last = at if last is None else max(last, at)
-        if topic not in ('/scan', '/odom', '/oakd/rgb/preview/image_raw/compressed',
+        if topic not in ('/scan', '/odom', '/oakd/rgb/image_raw/compressed',
                          '/aruco_detections', '/cmd_vel', '/team7/mission_state',
                          '/navigate_to_pose/_action/status'):
             continue

@@ -145,6 +145,8 @@ pub struct Metrics {
     pub bumps_by_zone: BTreeMap<String, u64>,
     /// contacts behind the bumper
     pub rear_contacts: u64,
+    /// each contact episode: sim time and where on the obstacle
+    pub contacts: Vec<(f64, f64, f64)>,
     pub markers: Vec<MarkerRecord>,
     pub all_readable_at: Option<f64>,
     pub all_within_2m_at: Option<f64>,
@@ -304,6 +306,8 @@ impl Metrics {
         let _ = writeln!(w, "  \"bumps\": {},", self.bumps);
         let _ = writeln!(w, "  \"bumps_by_zone\": {{{}}},", zones.join(", "));
         let _ = writeln!(w, "  \"rear_contacts\": {},", self.rear_contacts);
+        let contacts: Vec<String> = self.contacts.iter().map(|(t, x, y)| format!("[{t:.1}, {x:.3}, {y:.3}]")).collect();
+        let _ = writeln!(w, "  \"contacts\": [{}],", contacts.join(", "));
         let record = |m: &MarkerRecord| {
             let closest = if m.closest.is_finite() { format!("{:.3}", m.closest) } else { "null".into() };
             format!("{{\"id\": {}, \"size\": {:.3}, \"first_readable\": {}, \"coverage_seen\": {}, \"first_within_2m\": {}, \"readable_frames\": {}, \"views\": {}, \"views5_at\": {}, \"max_side_px\": {:.2}, \"closest_m\": {closest}, \"detections\": {}, \"first_tentative\": {}, \"first_confirmed\": {}, \"err_confirmed_m\": {}, \"err_end_m\": {}, \"confirmed_end\": {}, \"tracker_views\": {}}}",

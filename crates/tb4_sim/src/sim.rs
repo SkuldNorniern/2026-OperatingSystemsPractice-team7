@@ -845,6 +845,7 @@ impl Sim {
                 self.m.rear_contacts += 1;
             }
             if c.new_episode {
+                self.m.contacts.push((t, c.point.0, c.point.1));
                 let zone = c.zone.map_or("rear", |z| z.frame_id());
                 self.note(format!("collision at ({:.2}, {:.2}), {zone}", c.point.0, c.point.1));
             }

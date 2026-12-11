@@ -43,6 +43,11 @@ struct State {
     barcode_ids: Vec<i64>,
     /// views a tentative marker needs before the explorer approaches it (2 let decoys like 255 send the robot away for 300 s)
     approach_min_views: usize,
+    /// m: a confirmed marker stays an approach hint until the camera has been this close to it (the task scores a
+    /// marker only when the robot came within 1 m); 0 = confirmed markers are never approached
+    visit_radius: f64,
+    /// closest the camera came to each confirmed marker (m)
+    closest: std::collections::BTreeMap<i64, f64>,
     csv_path: PathBuf,
     last_csv: String,
     out_dir: PathBuf,
@@ -138,6 +143,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             target_ids: parse_ids(&p.string("target_ids", "")),
             approach_ignore: p.i64_list("approach_ignore_ids"),
             approach_min_views: p.i64("approach_min_views", 5) as usize,
+            visit_radius: p.f64("visit_radius", 0.0),
+            closest: std::collections::BTreeMap::new(),
             barcode_ids: tb4_aruco::Dictionary::by_name(&p.string("marker_dict", "ARUCO_ORIGINAL"))
                 .map(|d| d.barcode_ids(p.i64("barcode_max_flips", 1) as u32))
                 .unwrap_or_default(),
@@ -340,6 +347,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         let targets = s.tracker.targets();
+        // how close the camera has come to each confirmed marker; the first time inside visit_radius is logged
+        if s.visit_radius > 0.0 {
+            for t in targets.iter().filter(|t| t.confirmed) {
+                let d = (t.x - origin.x).hypot(t.y - origin.y);
+                let was = s.closest.get(&t.id).copied().unwrap_or(f64::INFINITY);
+                if d < was {
+                    s.closest.insert(t.id, d);
+                    if was > s.visit_radius && d <= s.visit_radius {
+                        log_info!(&log2, "visited marker {} at {:.2} m", t.id, d);
+                    }
+                }
+            }
+        }
         let seen_unconfirmed = det.markers.iter().any(|m| {
             targets.iter().any(|t| t.id == m.marker_id as i64 && !t.confirmed)
         });
@@ -368,7 +388,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(f) = s.track_log.as_mut() {
             let _ = f.flush();
         }
-        let _ = pub_targets.publish(&markers(&s.map_frame, &targets, |id| s.tracker.pending(id)));
+        let visit_radius = s.visit_radius;
+        let _ = pub_targets.publish(&markers(&s.map_frame, &targets, |id| s.tracker.pending(id), |id| {
+            visit_radius <= 0.0 || s.closest.get(&id).is_some_and(|d| *d <= visit_radius)
+        }));
         if views_added {
             let _ = pub_views.publish(&views_markers(&s.map_frame, &s.views));
         }
@@ -377,7 +400,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let approach = MarkerArray {
             markers: targets
                 .iter()
-                .filter(|t| !t.confirmed && t.views >= s.approach_min_views && !s.approach_ignore.contains(&t.id) && !s.barcode_ids.contains(&t.id))
+                .filter(|t| {
+                    let unvisited = s.visit_radius > 0.0 && s.closest.get(&t.id).is_none_or(|d| *d > s.visit_radius);
+                    (!t.confirmed || unvisited)
+                        && t.views >= s.approach_min_views
+                        && !s.approach_ignore.contains(&t.id)
+                        && !s.barcode_ids.contains(&t.id)
+                })
                 .filter_map(|t| {
                     let yaw = s.tracker.facing(t.id, s.grid.as_ref(), s.locate.occupied_threshold)?;
                     let mut m = team7_nodes::viz::base(&s.map_frame, "tentative", t.id as i32, team7_nodes::viz::SPHERE);
@@ -467,9 +496,20 @@ fn views_markers(frame: &str, ring: &VecDeque<[(f64, f64); 6]>) -> MarkerArray {
 }
 
 /// candidate labels: "ID 3? 5v | wall 1/3, angle 4/11 deg" (rules still failing after the bar)
-fn markers(frame: &str, targets: &[Target], pending: impl Fn(i64) -> Vec<String>) -> MarkerArray {
+fn markers(frame: &str, targets: &[Target], pending: impl Fn(i64) -> Vec<String>, visited: impl Fn(i64) -> bool) -> MarkerArray {
     let mut out = vec![viz::delete_all(frame)];
     for t in targets {
+        // mission counts a target as done once it is also visited: a flat ring under the sphere
+        if t.confirmed && visited(t.id) {
+            let mut v = viz::base(frame, tb4_markers::NS_VISITED, t.id as i32, viz::CYLINDER);
+            v.pose.position.x = t.x;
+            v.pose.position.y = t.y;
+            v.scale.x = 0.4;
+            v.scale.y = 0.4;
+            v.scale.z = 0.02;
+            v.color = viz::color(0.2, 0.5, 1.0, 0.8);
+            out.push(v);
+        }
         // mission counts ids in the confirmed namespace
         let ns = t.ns();
         let c = if t.confirmed { viz::color(0.1, 0.9, 0.2, 0.9) } else { viz::color(1.0, 0.8, 0.0, 0.6) };

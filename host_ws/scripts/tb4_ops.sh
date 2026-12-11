@@ -26,6 +26,11 @@
 #                                   If the Pi falls behind, a full queue of 10 holds frames about 0.3 s old; 2 keeps
 #                                   the newest (not measured on the robot yet). camera-preview restore puts both back.
 #    tb4_ops.sh camera-mjpeg [SIZE [QUALITY]|check|off]   camera-side JPEG of the SIZE square centre, /oakd/rgb/image_raw/compressed
+#    tb4_ops.sh net-buffers [check|set|restore]
+#                                   Pi socket buffers (/etc/sysctl.d/60-team7-net.conf): 4 MB max, 1 MB default, so Fast
+#                                   DDS on the Pi sends 30 x 96 kB camera frames a second without a full 208 kB buffer
+#                                   (run 12-11 213520: odom, scan and camera stalled together 0.3-0.6 s a dozen times).
+#                                   Applied now for new sockets; the bringup picks it up at its next start or boot.
 #    tb4_ops.sh create3-off         ask the Create3 to power off (/robot_power). Needs a button press to boot again.
 #
 #  Environment (all optional):
@@ -289,6 +294,36 @@ EOS
   esac
 }
 
+cmd_net_buffers() {
+  local f=/etc/sysctl.d/60-team7-net.conf
+  case "${1:-check}" in
+    check)
+      rssh "sysctl net.core.rmem_max net.core.wmem_max net.core.rmem_default net.core.wmem_default; cat $f 2>/dev/null || echo 'no $f'"
+      ;;
+    set)
+      sudo_script <<EOS
+set -e
+cat > $f <<'EOC'
+# team7: room for 30 camera frames a second (96 kB each) through Fast DDS
+net.core.rmem_max = 4194304
+net.core.wmem_max = 4194304
+net.core.rmem_default = 1048576
+net.core.wmem_default = 1048576
+EOC
+sysctl -p $f
+EOS
+      echo "set; the bringup uses it from its next start (tb4_ops.sh restart-bringup) or the next boot"
+      ;;
+    restore)
+      sudo_script <<EOS
+rm -f $f
+sysctl -w net.core.rmem_max=212992 net.core.wmem_max=212992 net.core.rmem_default=212992 net.core.wmem_default=212992
+EOS
+      ;;
+    *) die "net-buffers: check, set or restore" ;;
+  esac
+}
+
 cmd_restart_bringup() {
   echo "restarting turtlebot4.service on the Pi (ROS bringup; the Create3 is not restarted)"
   sudo_remote "systemctl restart turtlebot4.service"
@@ -346,6 +381,7 @@ case "${1:-}" in
   camera-mjpeg)     shift; cmd_camera_mjpeg "$@" ;;
   camera-queue)     shift; cmd_camera_queue "$@" ;;
   create3-off)      cmd_create3_off ;;
+  net-buffers)      shift; cmd_net_buffers "$@" ;;
   set-domain)       cmd_set_domain ;;
   *) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

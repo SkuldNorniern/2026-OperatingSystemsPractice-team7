@@ -140,7 +140,7 @@ impl SimConfig {
 }
 
 /// names `SimConfig::set` accepts
-pub const SET_NAMES: [&str; 65] = [
+pub const SET_NAMES: [&str; 66] = [
     "closing_timeout",
     "min_triangulation_spread",
     "min_free_fraction",
@@ -152,7 +152,7 @@ pub const SET_NAMES: [&str; 65] = [
     "path_switch_ratio", "slow_on_tentative", "decoys", "vision", "pnp_sigma", "bearing_sigma_deg",
     "approach_markers", "approach_standoff", "approach_spread_deg", "approach_timeout",
     "patrol", "patrol_cooldown", "lookahead",
-    "look_turn_min", "view_detour_min_cells", "trail_skip_size", "switch_max_extra", "floor_view_square", "follow_ratio", "pnp_agree_m", "base_delay", "look_turn_max_extra", "trail_defer",
+    "look_turn_min", "view_detour_min_cells", "perimeter_weight", "trail_skip_size", "switch_max_extra", "floor_view_square", "follow_ratio", "pnp_agree_m", "base_delay", "look_turn_max_extra", "trail_defer",
 ];
 
 impl SimConfig {
@@ -211,6 +211,7 @@ impl SimConfig {
             "look_turn_max_extra" => e.look_turn_max_extra = x,
             "trail_defer" => e.trail_defer = x != 0.0,
             "view_detour_min_cells" => e.view_detour_min_cells = x as usize,
+            "perimeter_weight" => e.perimeter_weight = x,
             "trail_skip_size" => e.trail_skip_size = x,
             "switch_max_extra" => e.switch_max_extra = x,
             "floor_view_square" => e.coverage.iter_mut().for_each(|c| c.floor_square = x),

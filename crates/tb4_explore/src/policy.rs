@@ -93,6 +93,10 @@ pub struct ExplorerParams {
     /// a detour view needs at least this many unseen wall cells (tiny pieces pulled the robot about); floor views are
     /// never detours, they wait for the frontiers to finish
     pub view_detour_min_cells: usize,
+    /// perimeter-first wall views (from mapping_algo_sj's wall survey): a wall view costs this many m per m of arc it
+    /// lies behind the robot in one sweep direction round the room, so the views are taken in order round the walls
+    /// instead of nearest first. The direction is set by the first wall view picked. 0 = off (nearest first)
+    pub perimeter_weight: f64,
     /// m: a frontier smaller than this whose goal is within TRAIL_RADIUS of where the robot was TRAIL_AGE s or more
     /// ago is skipped: the lidar has looked at it from close by and it stayed open, so it is glass or a dark
     /// surface, not a way on (live 20261209_181052: sent 23.5 m back for a 1.2 m frontier it had driven past). 0 = off
@@ -194,6 +198,7 @@ impl Default for ExplorerParams {
             }),
             view_detour: 0.0,
             view_detour_min_cells: 0,
+            perimeter_weight: 0.0,
             trail_skip_size: 0.0,
             trail_defer: false,
             look_turn_min: 0,
@@ -402,6 +407,8 @@ pub struct ExplorerPolicy {
     next_serial: u64,
     /// lookahead: the next frontier goal picked while the active one runs, with its heading
     pending_next: Option<((f64, f64), f64)>,
+    /// perimeter_weight: +1 counterclockwise / -1 clockwise round the room, set by the first wall view picked
+    sweep: Option<f64>,
     blocked_logged: std::cell::Cell<usize>,
     frontier_audit: std::cell::Cell<usize>,
 }
@@ -412,6 +419,7 @@ impl ExplorerPolicy {
             marks: Vec::new(),
             coverage: Coverage::new(),
             visited_views: Vec::new(),
+            sweep: None,
             patrolled: Vec::new(),
             reached: Vec::new(),
             trail: Vec::new(),
@@ -1112,13 +1120,31 @@ impl ExplorerPolicy {
         // nearest first doubled back along the walls (sim studio); like frontiers, prefer views
         // ahead: cost = distance + turn_weight * |turn to the view| (m-equivalent)
         let mut views = views;
-        views.sort_by(|a, b| {
-            let cost = |v: &View| {
-                let ang = (v.y - robot.y).atan2(v.x - robot.x) - robot.yaw;
-                v.distance + p.turn_weight * ang.sin().atan2(ang.cos()).abs()
-            };
-            cost(a).total_cmp(&cost(b))
-        });
+        let base = |v: &View| {
+            let ang = (v.y - robot.y).atan2(v.x - robot.x) - robot.yaw;
+            v.distance + p.turn_weight * ang.sin().atan2(ang.cos()).abs()
+        };
+        // perimeter first: wall views in order round the room in one direction, as a wall follower takes them
+        let centre = (p.perimeter_weight > 0.0 && views.iter().any(|v| !v.floor))
+            .then(|| input.map.and_then(|m| free_centre(m, p.explore.free_threshold)))
+            .flatten();
+        if let Some(c) = centre
+            && self.sweep.is_none()
+            && let Some(first) = views.iter().filter(|v| !v.floor).min_by(|a, b| base(a).total_cmp(&base(b)))
+        {
+            let turn = polar(c, first.target) - polar(c, (robot.x, robot.y));
+            let s = if turn.sin() < 0.0 { -1.0 } else { 1.0 };
+            self.sweep = Some(s);
+            out.push(Action::Info(format!(
+                "perimeter: wall views {} round the room centre ({:.1}, {:.1})",
+                if s > 0.0 { "counterclockwise" } else { "clockwise" }, c.0, c.1
+            )));
+        }
+        let arc = |v: &View| match (centre, self.sweep) {
+            (Some(c), Some(s)) if !v.floor => perimeter_arc(c, (robot.x, robot.y), v.target, s),
+            _ => 0.0,
+        };
+        views.sort_by(|a, b| (base(a) + p.perimeter_weight * arc(a)).total_cmp(&(base(b) + p.perimeter_weight * arc(b))));
 
         if let Some(g) = self.active.as_ref().filter(|a| !a.accepted && !a.cancelling && now - a.started > ACCEPT_TIMEOUT).map(|a| a.goal) {
             out.push(Action::Warn(format!(
@@ -1610,10 +1636,73 @@ fn dist(a: (f64, f64), b: (f64, f64)) -> f64 {
     (a.0 - b.0).hypot(a.1 - b.1)
 }
 
+/// m of arc round `centre` from the robot to `target` going the `sweep` way (+1 counterclockwise), at the robot's
+/// radius (at least 1 m). A view just behind (up to 0.3 rad, the robot passed it) costs nothing, one further behind
+/// almost a whole lap
+fn perimeter_arc(centre: (f64, f64), robot: (f64, f64), target: (f64, f64), sweep: f64) -> f64 {
+    const BEHIND: f64 = 0.3;
+    let d = sweep * (polar(centre, target) - polar(centre, robot));
+    let d = d.sin().atan2(d.cos());
+    let ahead = if d >= -BEHIND { d.max(0.0) } else { d + std::f64::consts::TAU };
+    ahead * (robot.0 - centre.0).hypot(robot.1 - centre.1).max(1.0)
+}
+
+fn polar(centre: (f64, f64), p: (f64, f64)) -> f64 {
+    (p.1 - centre.1).atan2(p.0 - centre.0)
+}
+
+/// middle of the known free cells' bounding box (the room as mapped so far)
+fn free_centre(m: &Grid, free_threshold: i8) -> Option<(f64, f64)> {
+    let w = m.meta.width as usize;
+    let (mut x0, mut x1, mut y0, mut y1) = (usize::MAX, 0, usize::MAX, 0);
+    for (i, &v) in m.data.iter().enumerate() {
+        if v >= 0 && v < free_threshold {
+            let (x, y) = (i % w, i / w);
+            (x0, x1, y0, y1) = (x0.min(x), x1.max(x), y0.min(y), y1.max(y));
+        }
+    }
+    (x0 <= x1).then(|| {
+        let a = m.cell_to_world(Cell { x: x0 as u32, y: y0 as u32 });
+        let b = m.cell_to_world(Cell { x: x1 as u32, y: y1 as u32 });
+        ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tb4_core::grid::{Cell, GridMeta, UNKNOWN};
+
+    #[test]
+    fn perimeter_arc_counts_the_way_round_in_the_sweep_direction() {
+        let c = (0.0, 0.0);
+        let robot = (5.0, 0.0);
+        let left = (0.0, 5.0); // a quarter turn counterclockwise
+        let right = (0.0, -5.0);
+        let quarter = 5.0 * std::f64::consts::FRAC_PI_2;
+        assert!((perimeter_arc(c, robot, left, 1.0) - quarter).abs() < 1e-9);
+        assert!((perimeter_arc(c, robot, right, 1.0) - 3.0 * quarter).abs() < 1e-9);
+        assert!((perimeter_arc(c, robot, right, -1.0) - quarter).abs() < 1e-9);
+        // just passed (0.2 rad behind): free, it is still beside the robot
+        let passed = (5.0 * (-0.2f64).cos(), 5.0 * (-0.2f64).sin());
+        assert_eq!(perimeter_arc(c, robot, passed, 1.0), 0.0);
+        // near the centre the radius counts as 1 m
+        assert!((perimeter_arc(c, (0.1, 0.0), (0.0, 0.1), 1.0) - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
+    }
+
+    #[test]
+    fn free_centre_is_the_middle_of_the_mapped_room() {
+        let meta = GridMeta { width: 20, height: 10, resolution: 0.5, origin_x: 0.0, origin_y: 0.0 };
+        let mut g = Grid::filled(meta, UNKNOWN);
+        for y in 2..8u32 {
+            for x in 4..16u32 {
+                g.set(Cell { x, y }, 0);
+            }
+        }
+        let (cx, cy) = free_centre(&g, 50).unwrap();
+        assert!((cx - 5.0).abs() < 1e-9 && (cy - 2.5).abs() < 1e-9, "{cx} {cy}");
+        assert!(free_centre(&Grid::filled(meta, UNKNOWN), 50).is_none());
+    }
 
     #[test]
     fn the_view_tour_takes_the_one_behind_before_running_off_ahead() {
@@ -2520,6 +2609,7 @@ impl ExplorerParams {
             coverage: p.bool("camera_coverage", true).then(|| CoverageParams::from_params(p)),
             view_detour: p.f64("view_detour", 0.0),
             view_detour_min_cells: p.i64("view_detour_min_cells", 0) as usize,
+            perimeter_weight: p.f64("perimeter_weight", 0.0),
             trail_skip_size: p.f64("trail_skip_size", 0.0),
             trail_defer: p.bool("trail_defer", false),
             look_turn_min: p.i64("look_turn_min", 0) as usize,

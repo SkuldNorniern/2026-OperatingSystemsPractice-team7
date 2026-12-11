@@ -149,6 +149,9 @@ explorer:
     view_detour: 1.5          # m, an unseen wall this close gets a camera view during the frontier phase (was 0: walls passed
                               # close by were never looked at; 1.0 earlier kept the robot spinning on tiny pieces, hence:)
     view_detour_min_cells: 20 # a detour needs 20+ unseen wall cells (0.8 m); floor views never detour
+    view_over_frontier_cells: 40 # an unseen wall of 40+ cells (1.6 m) nearer by path than the next frontier beats it while
+                              # mapping: real 12-11 183056 crossed the room for 0.6 m frontiers, walls unseen. Sim 480 s x 4 seeds:
+                              # lab_plus 29 -> 37 of 80, lab 5 -> 5 of 12 (80 cells: no change)
     trail_skip_size: 1.5      # m, a frontier smaller than this next to where the robot was 10+ s ago is skipped (glass,
                               # dark surface; live 20261209_181052 was sent 23.5 m back for a 1.2 m one it had passed). 0 = off
     look_turn_min: 100        # before the next goal, turn on the spot when a camera-wide window (~33 rays) in reach has

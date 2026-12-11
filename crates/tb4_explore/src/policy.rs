@@ -792,7 +792,8 @@ impl ExplorerPolicy {
             a.failures = 0;
             let label = a.label();
             self.stats.approach_given_up += 1;
-            out.push(Action::Info(format!("approach: giving up on {label} for {:.0} s: {why}", ap.blacklist_duration)));
+            let span = if ap.once { "for good".to_owned() } else { format!("for {:.0} s", ap.blacklist_duration) };
+            out.push(Action::Info(format!("approach: giving up on {label} {span}: {why}")));
         }
     }
 

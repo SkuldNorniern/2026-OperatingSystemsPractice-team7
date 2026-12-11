@@ -138,6 +138,8 @@ pub struct ExplorerParams {
     pub spin_grace: f64,
     /// s from the first decision after which unseen walls come before frontiers (see tour_time); 0 = off
     pub coverage_after: f64,
+    /// m: after coverage_after a frontier this wide still comes before the tour; 0 = off
+    pub tour_frontier_size: f64,
     /// s a planned tour is followed in its order before it is planned again; 0 = plan after every stop
     pub tour_replan: f64,
     /// wall views under this many unseen cells wait until no bigger one is left; 0 = all toured together
@@ -254,6 +256,7 @@ impl Default for ExplorerParams {
             look_around_turns: 3,
             spin_grace: 0.0,
             coverage_after: 0.0,
+            tour_frontier_size: 0.0,
             tour_replan: 0.0,
             tour_min_cells: 0,
             tour_keep: 0.0,
@@ -1428,7 +1431,18 @@ impl ExplorerPolicy {
             // 12-11 211947: the west half never driven, 723 there missed). Frontiers wait until no unseen wall is left
             let t_start = *self.first_decide.get_or_insert(now);
             let tour_time = p.coverage_after > 0.0 && now - t_start >= p.coverage_after && views.iter().any(|v| !v.floor);
-            let next = if tour_time { None } else { pick() };
+            // a wide frontier still goes first: wall slivers came back as the map grew and the unmapped west half
+            // waited all run (sim lab_plus seed 1)
+            let wide: Vec<Frontier> = if tour_time && p.tour_frontier_size > 0.0 {
+                pickable.iter().filter(|f| f.size_m >= p.tour_frontier_size).cloned().collect()
+            } else {
+                Vec::new()
+            };
+            let next = if !tour_time {
+                pick()
+            } else {
+                select_goal_with_heading(&wide, &blacklist, &p.explore, (robot.x, robot.y), robot.yaw, p.turn_weight)
+            };
             let mapping = next.is_some();
             // the heading the robot turns to anyway for the next frontier goal
             let toward = next.map(|f| ((f.goal.1 - robot.y).atan2(f.goal.0 - robot.x), p.look_turn_max_extra));
@@ -3057,6 +3071,7 @@ impl ExplorerParams {
             look_around_turns: p.i64("look_around_turns", 3).max(0) as u32,
             spin_grace: p.f64("spin_grace", 0.0),
             coverage_after: p.f64("coverage_after", 0.0),
+            tour_frontier_size: p.f64("tour_frontier_size", 0.0),
             tour_replan: p.f64("tour_replan", 0.0),
             tour_min_cells: p.i64("tour_min_cells", 0).max(0) as usize,
             tour_keep: p.f64("tour_keep", 0.0),

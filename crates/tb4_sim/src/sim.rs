@@ -140,7 +140,7 @@ impl SimConfig {
 }
 
 /// names `SimConfig::set` accepts
-pub const SET_NAMES: [&str; 84] = [
+pub const SET_NAMES: [&str; 85] = [
     "closing_timeout",
     "min_triangulation_spread",
     "min_free_fraction",
@@ -148,7 +148,7 @@ pub const SET_NAMES: [&str; 84] = [
     "max_consistency", "scale_tolerance", "scale_min_samples", "min_cluster_share", "strict_min_views", "min_view_quality", "min_confidence", "banned_cost_factor", "bump_ttl",
     "goal_timeout", "progress_timeout", "retry_delay", "blacklist_duration", "blacklist_max_duration", "turn_weight", "distance_weight",
     "size_weight", "min_goal_distance", "goal_standoff", "blacklist_radius", "camera_range", "view_standoff",
-    "view_detour", "preempt_distance", "switch_cooldown", "min_unknown_area", "revisit_radius", "revisit_penalty", "approach_budget", "approach_tight_clearance", "gain_weight", "gain_radius", "idle_fallback", "min_frontier_cells", "plan_with_scan", "look_around_turns", "spin_grace", "coverage_after", "view_region_radius", "view_region_cells", "tour_replan", "tour_min_cells", "tour_keep", "tour_gain_radius", "tour_gain_cost", "tour_floor_weight", "camera_coverage", "vx_max", "wz_max",
+    "view_detour", "preempt_distance", "switch_cooldown", "min_unknown_area", "revisit_radius", "revisit_penalty", "approach_budget", "approach_tight_clearance", "gain_weight", "gain_radius", "idle_fallback", "min_frontier_cells", "plan_with_scan", "look_around_turns", "spin_grace", "coverage_after", "tour_frontier_size", "view_region_radius", "view_region_cells", "tour_replan", "tour_min_cells", "tour_keep", "tour_gain_radius", "tour_gain_cost", "tour_floor_weight", "camera_coverage", "vx_max", "wz_max",
     "path_switch_ratio", "route_hold_turn", "slow_on_tentative", "decoys", "vision", "pnp_sigma", "bearing_sigma_deg",
     "approach_markers", "approach_standoff", "approach_spread_deg", "approach_timeout",
     "patrol", "patrol_cooldown", "lookahead",
@@ -238,6 +238,7 @@ impl SimConfig {
             "look_around_turns" => e.look_around_turns = x as u32,
             "spin_grace" => e.spin_grace = x,
             "coverage_after" => e.coverage_after = x,
+            "tour_frontier_size" => e.tour_frontier_size = x,
             "view_region_radius" => e.view_region_radius = x,
             "view_region_cells" => e.view_region_cells = x as usize,
             "tour_replan" => e.tour_replan = x,

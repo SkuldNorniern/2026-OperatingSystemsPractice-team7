@@ -1148,16 +1148,22 @@ pub struct Fused {
 /// of the range: rays from one spot meet at the camera, not at the marker
 pub const MIN_CROSS_BASELINE: f64 = 0.15;
 
-/// camera spread of the views (diagonal of their cameras' bounding box) against their median range
+/// camera spread of the views across their mean line of sight against their median range. Spread along it gives
+/// no parallax: driving 1 m straight at a marker, rays 3 deg apart from bearing noise crossed at the robot and the
+/// estimate jumped 1.2 m back onto its path (real run 12-11 191412: 920 from 3.6 to 2.3, 42 onto the path too; the
+/// bounding-box diagonal, as before, counted that 1 m)
 fn crossable(v: &[Estimate]) -> bool {
-    let cams = v.iter().map(|e| (e.x - e.dir.0 * e.range, e.y - e.dir.1 * e.range));
-    let (mut lo, mut hi) = ((f64::INFINITY, f64::INFINITY), (f64::NEG_INFINITY, f64::NEG_INFINITY));
-    for (x, y) in cams {
-        lo = (lo.0.min(x), lo.1.min(y));
-        hi = (hi.0.max(x), hi.1.max(y));
+    let (sx, sy) = v.iter().fold((0.0, 0.0), |(x, y), e| (x + e.dir.0, y + e.dir.1));
+    let n = sx.hypot(sy);
+    if n < 1e-9 {
+        return true; // views from opposite sides: a wide baseline whatever it measures
     }
-    let base = (hi.0 - lo.0).hypot(hi.1 - lo.1);
-    base >= MIN_CROSS_BASELINE * median(v.iter().map(|e| e.range).collect())
+    let (nx, ny) = (-sy / n, sx / n);
+    let (lo, hi) = v.iter().map(|e| (e.x - e.dir.0 * e.range) * nx + (e.y - e.dir.1 * e.range) * ny).fold(
+        (f64::INFINITY, f64::NEG_INFINITY),
+        |(lo, hi), a| (lo.min(a), hi.max(a)),
+    );
+    hi - lo >= MIN_CROSS_BASELINE * median(v.iter().map(|e| e.range).collect())
 }
 
 pub fn fuse(v: &[Estimate]) -> Fused {
@@ -1833,6 +1839,32 @@ mod tests {
             }
         }
         assert_eq!(rays, 8, "{:?}", t.sources(7));
+    }
+
+    #[test]
+    fn views_from_a_drive_straight_at_the_marker_never_fuse_onto_the_path() {
+        // marker at (3.7, 0); the camera drives from x 1.3 to 2.3 straight at it, pnp right to 5 %, bearings off by up to
+        // 3 deg (real run 191412, 920: fused at 2.3, on the robot's path)
+        let mut v = Vec::new();
+        for k in 0..12 {
+            let cx = 1.3 + k as f64 / 11.0;
+            let off: f64 = [0.05, -0.04, 0.03, -0.05, 0.02, -0.03][k % 6];
+            let (s, c) = off.sin_cos();
+            let r = (3.7 - cx) * [1.05, 0.96, 1.02, 0.97][k % 4];
+            v.push(Estimate { quality: 1.0, x: cx + r * c, y: r * s, source: Source::PnpRange, dir: (c, s), sigma_along: 0.5 * r,
+                sigma_across: 0.012 * r, anchor: None, range: r, pnp: r, });
+        }
+        assert!(!crossable(&v));
+        let f = fuse(&v);
+        assert!((f.x - 3.7).abs() < 0.3 && f.y.abs() < 0.2, "{f:?}");
+        // the same views with the cameras 1 m apart across the line of sight do cross
+        let side: Vec<Estimate> = v.iter().enumerate().map(|(k, e)| {
+            let cy = -0.5 + k as f64 / 11.0;
+            let (dx, dy): (f64, f64) = (3.7 - 1.8, -cy);
+            let r = dx.hypot(dy);
+            Estimate { x: 1.8 + r * dx / r, y: cy + r * dy / r, dir: (dx / r, dy / r), range: r, pnp: r, ..*e }
+        }).collect();
+        assert!(crossable(&side));
     }
 
     #[test]

@@ -6,12 +6,14 @@
 #   make eval ARGS="--targets ~/team7_run/targets.csv --truth truth.csv --tol 0.25"
 ARGS ?=
 
-.PHONY: help build crates test run stock sim eval markers clean
+.PHONY: help build crates test run stock timesync timesync-status sim eval markers clean
 
 help:
 	@echo "make build    ROS workspace with the team7 nodes (host_ws/scripts/prep.sh; ARGS=\"--deps\" installs dependencies first)"
 	@echo "make run      team7 run on the robot, or a replay with ARGS=\"--replay BAG_DIR\" (host_ws/scripts/run_demo.sh)"
 	@echo "make stock    the same run on the stock stack (Nav2, slam_toolbox)"
+	@echo "make timesync         clock sync laptop -> Pi -> Create3 and ROS domain (Reference/tb4_timesync/tb4_push_timesync.sh)"
+	@echo "make timesync-status  only check the Pi and Create3 clocks"
 	@echo "make crates   Rust crates only, release"
 	@echo "make test     Rust crate tests"
 	@echo "make sim      one closed-loop run in tb4_sim (ARGS: --world --seed --seconds --set name=value)"
@@ -28,6 +30,12 @@ run:
 
 stock:
 	bash host_ws/scripts/run_demo.sh --stock $(ARGS)
+
+timesync:
+	bash Reference/tb4_timesync/tb4_push_timesync.sh $(ARGS)
+
+timesync-status:
+	bash Reference/tb4_timesync/tb4_push_timesync.sh status
 
 crates:
 	cargo build --release

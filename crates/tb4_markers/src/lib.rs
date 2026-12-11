@@ -26,6 +26,9 @@ pub enum Source {
     Depth,
 }
 
+/// a ray/pnp ratio from a clean wall hit outside the ratio gate, and the camera position it was taken from
+type WideScale = (f64, (f64, f64));
+
 #[derive(Debug, Clone, Copy)]
 pub struct Estimate {
     /// detection quality 0..1 (tb4_aruco::quality) of the frame this view came from; 1 when unknown
@@ -475,7 +478,7 @@ pub struct Tracker {
     /// per id: ray range / pnp range of raycasts that passed the coarse gate
     scales: BTreeMap<i64, Vec<f64>>,
     /// ratios from clean hits outside range_ratio_gate, with the camera position: see scale_learn_gate
-    wide_scales: BTreeMap<i64, Vec<(f64, (f64, f64))>>,
+    wide_scales: BTreeMap<i64, Vec<WideScale>>,
     /// per id: camera xy and bearing angle of the last view used
     last_view: BTreeMap<i64, (f64, f64, f64)>,
     sticky: std::collections::BTreeSet<i64>,

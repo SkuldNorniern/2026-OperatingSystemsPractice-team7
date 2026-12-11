@@ -6,7 +6,7 @@ use tb4_aruco::{Detector, DetectorParams, Dictionary};
 fn main() {
     let dict = Dictionary::aruco_original();
     let runs = 200;
-    for size in [250usize, 480] {
+    for size in [250usize, 480, 600] {
         let s = size as f64 / 250.0;
         let markers = [
             (3u32, square_corners(60.0 * s, 70.0 * s, 40.0 * s, 0.3)),

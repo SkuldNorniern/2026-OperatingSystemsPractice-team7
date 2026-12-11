@@ -800,7 +800,7 @@ fn tick(
             cfg.forbidden.stamp(&mut g, 100);
             g
         });
-        let (pp, csp, from) = (cfg.pp.clone(), cfg.cs, (robot.x, robot.y));
+        let (pp, csp, from) = (cfg.pp, cfg.cs, (robot.x, robot.y));
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let t = Instant::now();

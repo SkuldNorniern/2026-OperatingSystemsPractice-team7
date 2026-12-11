@@ -812,7 +812,10 @@ impl ExplorerPolicy {
             // approach ends (or goes on to the next slot) instead of waiting for its timeout
             if robot.distance_to(a.pos.0, a.pos.1) < 3.0 {
                 for slot in 0..a.tried.len() {
-                    if !vps.iter().any(|v| v.slot == slot) {
+                    // the seen-from slot opens only once the others are done: before that it has no spot by design
+                    // (counted done here at once, it never opened: real run 12-11 183056, 920 and 42 given up as before)
+                    let waiting = slot == approach::SEEN_SLOT && !a.tried[..approach::SEEN_SLOT].iter().all(|t| *t);
+                    if !waiting && !vps.iter().any(|v| v.slot == slot) {
                         a.tried[slot] = true;
                     }
                 }
@@ -2528,7 +2531,7 @@ mod tests {
     }
 
     #[test]
-    fn approach_replaces_a_frontier_goal_and_looks_from_three_angles() {
+    fn approach_replaces_a_frontier_goal_looks_from_three_angles_then_where_it_was_seen() {
         let g = room();
         let mut e = ExplorerPolicy::new(approach_params(), 0.0);
         let r = Pose2::new(2.5, 1.0, 0.0);
@@ -2557,9 +2560,21 @@ mod tests {
         angles.sort_by(f64::total_cmp);
         assert!(angles[0] < -0.4 && angles[1].abs() < 0.1 && angles[2] > 0.4, "{angles:?}");
         assert_eq!(e.stats().sent_approach, 3);
-        // all three done and still not confirmed: kept for APPROACH_DWELL (the camera at the last view), then given up
-        // and exploration goes on
+        // then back where it was first seen (the robot at r), a little aside, facing it
         let last = views[2];
+        e.goal_accepted((last.x, last.y));
+        let at = Pose2::new(last.x, last.y, last.yaw);
+        let back = sent(&e.tick(4.0, with_markers(input(&g, at, Some(((last.x, last.y), NavStatus::Succeeded)), 4.0), &hints)))
+            .expect("seen-from view");
+        assert_eq!(back.kind, GoalKind::Approach);
+        let d = (back.x - r.x).hypot(back.y - r.y);
+        assert!(d <= 0.35 + 1e-9, "{back:?} {d}");
+        let to_marker = (HINT.y - back.y).atan2(HINT.x - back.x);
+        assert!((back.yaw - to_marker).sin().abs() < 1e-6 && (back.yaw - to_marker).cos() > 0.0, "faces the marker");
+        assert_eq!(e.stats().sent_approach, 4);
+        // all done and still not confirmed: kept for APPROACH_DWELL (the camera at the last view), then given up
+        // and exploration goes on
+        let last = back;
         e.goal_accepted((last.x, last.y));
         let held = e.tick(5.0, with_markers(input(&g, r, Some(((last.x, last.y), NavStatus::Succeeded)), 5.0), &hints));
         assert_eq!(e.stats().approach_given_up, 0, "not on arrival at the last view");

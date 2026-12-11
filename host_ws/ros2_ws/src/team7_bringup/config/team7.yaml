@@ -335,6 +335,8 @@ aruco_detector:
                               # labels 8-50 px, so it would hide a real target. marker_mapper wall views stop the labels
     debug_every: 1            # debug view every frame: as JPEG it is ~60 KB (raw 1.1 MB only reached 3 Hz)
     debug_jpeg_quality: 90
+    debug_scale: 2            # debug view at half size (528 px): detector 116 -> 64 % of a core, viewer 118 -> 60 %,
+                              # 3.0 -> 1.3 MB/s (bag of 12-11 213520 replayed); detection stays at 1056 px
     depth_topic: ''           # depth aligned to the RGB camera (16UC1 mm / 32FC1 m, frame = camera_info's), e.g.
                               # /oakd/stereo/image_raw with depth aligned on the robot: each marker's range read on its face
                               # goes to marker_mapper. Empty = off (raw depth adds wifi load). Not yet checked on the robot

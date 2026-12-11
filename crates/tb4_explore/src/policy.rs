@@ -93,6 +93,11 @@ pub struct ExplorerParams {
     /// a detour view needs at least this many unseen wall cells (tiny pieces pulled the robot about); floor views are
     /// never detours, they wait for the frontiers to finish
     pub view_detour_min_cells: usize,
+    /// during mapping, an unseen wall with this many cells beats the next frontier when it is nearer: lidar maps a
+    /// room's far half from across it, no frontier ever leads there and its walls wait for the end of mapping (real
+    /// run 12-11 182039: the east half never visited in 394 s, the robot went to 0.6-1 m frontiers 7-8 m away).
+    /// 0 = off
+    pub view_over_frontier_cells: usize,
     /// perimeter-first wall views (from mapping_algo_sj's wall survey): a wall view costs this many m per m of arc it
     /// lies behind the robot in one sweep direction round the room, so the views are taken in order round the walls
     /// instead of nearest first. The direction is set by the first wall view picked. 0 = off (nearest first)
@@ -198,6 +203,7 @@ impl Default for ExplorerParams {
             }),
             view_detour: 0.0,
             view_detour_min_cells: 0,
+            view_over_frontier_cells: 0,
             perimeter_weight: 0.0,
             trail_skip_size: 0.0,
             trail_defer: false,
@@ -1357,9 +1363,31 @@ impl ExplorerPolicy {
             let mapping = next.is_some();
             // the heading the robot turns to anyway for the next frontier goal
             let toward = next.map(|f| ((f.goal.1 - robot.y).atan2(f.goal.0 - robot.x), p.look_turn_max_extra));
-            let detour = views
+            let near = |v: &&View| !v.floor && v.distance <= p.view_detour && v.cells >= p.view_detour_min_cells;
+            // a big unseen wall nearer by path than the next frontier; the straight line first, it is never longer
+            let big_walls: Vec<&View> = views
                 .iter()
-                .find(|v| mapping && !v.floor && v.distance <= p.view_detour && v.cells >= p.view_detour_min_cells);
+                .filter(|v| {
+                    !v.floor
+                        && p.view_over_frontier_cells > 0
+                        && v.cells >= p.view_over_frontier_cells
+                        && next.is_some_and(|f| v.distance < f.distance)
+                })
+                .collect();
+            let big = (!big_walls.is_empty())
+                .then(|| input.map.map(|m| CoarsePaths::new(m, p.explore.free_threshold, TOUR_CELLS)))
+                .flatten()
+                .and_then(|pp| {
+                    let field = pp.from(pp.cell((robot.x, robot.y))?);
+                    let limit = next.map_or(0.0, |f| f.distance);
+                    big_walls
+                        .iter()
+                        .map(|v| (*v, pp.cell((v.x, v.y)).map_or(f64::INFINITY, |c| field[c])))
+                        .filter(|(_, d)| *d < limit)
+                        .min_by(|a, b| a.1.total_cmp(&b.1))
+                        .map(|(v, _)| v)
+                });
+            let detour = if mapping { views.iter().find(|v| near(v)).or(big) } else { None };
             let turns_here = self.look_spots.iter().filter(|s| dist(**s, (robot.x, robot.y)) <= LOOK_SPOT).count();
             let look = (mapping && p.look_turn_min > 0 && turns_here < LOOK_TURNS)
                 .then(|| p.coverage.as_ref().zip(input.map))
@@ -2812,6 +2840,7 @@ impl ExplorerParams {
             coverage: p.bool("camera_coverage", true).then(|| CoverageParams::from_params(p)),
             view_detour: p.f64("view_detour", 0.0),
             view_detour_min_cells: p.i64("view_detour_min_cells", 0) as usize,
+            view_over_frontier_cells: p.i64("view_over_frontier_cells", 0) as usize,
             perimeter_weight: p.f64("perimeter_weight", 0.0),
             trail_skip_size: p.f64("trail_skip_size", 0.0),
             trail_defer: p.bool("trail_defer", false),

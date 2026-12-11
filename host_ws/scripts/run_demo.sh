@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # usage: run_demo.sh [--stock] [--replay BAG_DIR [--start-offset SEC]] [--no-prepare] [--no-record]
-#                        [--name value | --name=value | name:=value ...]
+#                        [--name value ...]
 #   The core run script. `make run` and `make stock` (root Makefile) call this.
 #   default: live robot, team7 navigation (Lazy Theta* + MPPI) with team7 SLAM.
 #            Before launching: records the run, checks the robot topics, undocks if docked and
@@ -15,13 +15,13 @@
 #   --graph: also open rqt_graph on the run's ROS domain (save the node graph from its window)
 #   --viz: open team7_viz (read-only map viewer) instead of RViz, on the run's ROS domain, stopped with
 #            the run. Built from the main workspace (colcon build --packages-select team7_viz), also for
-#            --stock. Add rviz:=true to get both.
+#            --stock. Add --rviz true to get both.
 #   --no-prepare: live only; skip undock and odometry reset (stationary diagnostics).
-#   --no-record / record:=: live only. A replay never records (a bag of a bag only fills the disk).
-# extra --name value (or --name=value, or ROS's name:=value) go to team7.launch.py as name:=value, dashes as
+#   --no-record: live only. A replay never records (a bag of a bag only fills the disk).
+# extra --name value go to team7.launch.py as its launch argument name, dashes as
 #   underscores: --expected-targets 15, --nav lazy_nav2, --explorer none, --output-dir DIR
-#   overlay:=PATH loads an experiment parameter file after team7.yaml on every team7 node (values win),
-#   e.g. overlay:=host_ws/ros2_ws/src/team7_bringup/config/experiments/sched_gain_idle.yaml
+#   --overlay PATH loads an experiment parameter file after team7.yaml on every team7 node (values win),
+#   e.g. --overlay host_ws/ros2_ws/src/team7_bringup/config/experiments/sched_gain_idle.yaml
 #   Defaults stay in team7.yaml; an experiment is tested with the overlay, then committed as a default if it wins.
 # ROS domain: live and --stock use the robot's, TB4_DOMAIN (default 7, the team live domain; the TB4 factory setting is 0), whatever the
 #   shell's ROS_DOMAIN_ID is. A replay always uses TEAM7_REPLAY_DOMAIN (default 79), away from the robot.

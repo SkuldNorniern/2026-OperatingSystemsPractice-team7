@@ -803,11 +803,35 @@ impl Tracker {
     /// the views an id is judged on: its dominant group (see TrackParams::cluster_radius), or all of them
     fn judged(&self, id: i64) -> Option<std::borrow::Cow<'_, [Estimate]>> {
         let v = self.estimates.get(&id)?;
-        Some(if self.params.cluster_radius > 0.0 {
-            std::borrow::Cow::Owned(dominant(v, self.params.cluster_radius))
-        } else {
-            std::borrow::Cow::Borrowed(v.as_slice())
-        })
+        // pnp views from before the size was learned still sit at the 0.1 m size: put them at the learned one. A
+        // 21 cm print (817, real run 12-11 195308, size 2.06 learned) left 104 such views at half the range, moving
+        // along with the camera, and the id never confirmed
+        let rescaled: Option<Vec<Estimate>> = self.scale(id).filter(|k| (k - 1.0).abs() > 0.05).map(|k| {
+            let p = &self.params;
+            v.iter()
+                .map(|e| {
+                    if e.source != Source::PnpRange {
+                        return *e;
+                    }
+                    let cam = (e.x - e.dir.0 * e.range, e.y - e.dir.1 * e.range);
+                    let r = e.pnp * k;
+                    Estimate {
+                        x: cam.0 + e.dir.0 * r,
+                        y: cam.1 + e.dir.1 * r,
+                        source: Source::ScaledPnp,
+                        sigma_along: r * p.pnp_sigma,
+                        sigma_across: (r * p.bearing_sigma).max(0.005),
+                        range: r,
+                        ..*e
+                    }
+                })
+                .collect()
+        });
+        let v: std::borrow::Cow<'_, [Estimate]> = match rescaled {
+            Some(r) => std::borrow::Cow::Owned(r),
+            None => std::borrow::Cow::Borrowed(v.as_slice()),
+        };
+        Some(if self.params.cluster_radius > 0.0 { std::borrow::Cow::Owned(dominant(&v, self.params.cluster_radius)) } else { v })
     }
 
     pub fn target(&self, id: i64) -> Option<Target> {

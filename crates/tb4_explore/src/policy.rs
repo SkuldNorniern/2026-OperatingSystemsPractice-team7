@@ -2853,11 +2853,20 @@ pub struct CameraScale {
     pub range: f64,
     pub width: f64,
     pub standoff_ratio: f64,
+    /// m, the scaled range never goes past this: 900 px scaled it to 3.74 m and the wedge marked walls seen that no
+    /// clean frame came from (real runs 12-11: normal markers read cleanly to 2.5 m every run, past it only head-on).
+    /// 0 = no cap
+    pub max_range: f64,
 }
 
 impl CameraScale {
     pub fn from_params(p: &impl tb4_core::ParamGet) -> Self {
-        Self { range: p.f64("camera_range", 2.5), width: p.f64("camera_range_width", 250.0), standoff_ratio: p.f64("view_standoff_ratio", 0.0) }
+        Self {
+            range: p.f64("camera_range", 2.5),
+            width: p.f64("camera_range_width", 250.0),
+            standoff_ratio: p.f64("view_standoff_ratio", 0.0),
+            max_range: p.f64("camera_range_max", 0.0),
+        }
     }
 }
 
@@ -2866,6 +2875,7 @@ impl ExplorerPolicy {
     /// image half fov (near-wall rule); returns both
     pub fn set_camera(&mut self, s: &CameraScale, width: f64, fx: f64) -> (f64, f64) {
         let r = s.range * width / s.width;
+        let r = if s.max_range > 0.0 { r.min(s.max_range) } else { r };
         self.set_camera_range(r, s.standoff_ratio);
         let half = if fx > 0.0 { (width / 2.0 / fx).atan() } else { 0.0 };
         self.set_image_half_fov(half);

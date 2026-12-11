@@ -21,6 +21,7 @@ tb4_control = { path = "../../../../crates/tb4_control" }
 tb4_slam = { path = "../../../../crates/tb4_slam" }
 tb4_aruco = { path = "../../../../crates/tb4_aruco" }
 zune-jpeg = "0.5.15"                # decode compressed camera images
+jpeg-encoder = { version = "0.7", default-features = false, features = ["std"] }  # the debug view as JPEG
 
 [profile.colcon]
 inherits = "release"

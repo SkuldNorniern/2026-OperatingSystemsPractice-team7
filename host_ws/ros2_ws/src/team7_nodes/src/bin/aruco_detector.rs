@@ -172,6 +172,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let det_pub = node.create_publisher::<ArucoDetection>(topic::ARUCO_DETECTIONS, QosProfile::default())?;
     let dbg_pub = node.create_publisher::<Image>("/team7/aruco/debug", QosProfile::sensor_data())?;
+    // the same view as JPEG (~50 KB): a raw 600 px frame is 1.1 MB, past Fast DDS's 512 KB shared memory segment, and
+    // went out in UDP fragments best effort; with 30 Hz in, 2.7 Hz of it reached a viewer
+    let dbg_jpeg_pub =
+        node.create_publisher::<CompressedImage>("/team7/aruco/debug/compressed", QosProfile::sensor_data())?;
     let log_in = log.clone();
     let handle = move |s: &mut State, header: &r2r::std_msgs::msg::Header| {
         let Some(cam) = s.cam else {
@@ -229,11 +233,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // every frame with a marker gets its box on screen: the detections are counted on every frame, so a
         // debug image only every debug_every frames showed the count rising with no box
         let colour = std::mem::take(&mut s.colour);
-        if debug_every > 0
-            && (s.frames % debug_every == 0 || !s.markers.is_empty())
-            && dbg_pub.get_inter_process_subscription_count().map_or(true, |n| n > 0)
-        {
-            let _ = dbg_pub.publish(&debug_image_color(colour.decode(), &s.img, &s.markers, &cam, marker_size, header));
+        let wanted = |n: r2r::Result<usize>| n.map_or(true, |n| n > 0);
+        let (raw, jpeg) = (
+            wanted(dbg_pub.get_inter_process_subscription_count()),
+            wanted(dbg_jpeg_pub.get_inter_process_subscription_count()),
+        );
+        if debug_every > 0 && (s.frames % debug_every == 0 || !s.markers.is_empty()) && (raw || jpeg) {
+            let img = debug_image_color(colour.decode(), &s.img, &s.markers, &cam, marker_size, header);
+            if jpeg && let Some(c) = jpeg_of(&img) {
+                let _ = dbg_jpeg_pub.publish(&c);
+            }
+            if raw {
+                let _ = dbg_pub.publish(&img);
+            }
         }
     };
 
@@ -300,6 +312,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// jpeg straight to luma, no colour conversion needed for detection
+/// an rgb8 debug image as a CompressedImage, quality 80
+fn jpeg_of(img: &Image) -> Option<CompressedImage> {
+    let (w, h) = (u16::try_from(img.width).ok()?, u16::try_from(img.height).ok()?);
+    let mut data = Vec::with_capacity(img.data.len() / 10);
+    jpeg_encoder::Encoder::new(&mut data, 80).encode(&img.data, w, h, jpeg_encoder::ColorType::Rgb).ok()?;
+    Some(CompressedImage { header: img.header.clone(), format: "rgb8; jpeg compressed bgr8".into(), data })
+}
+
 fn decode_jpeg_gray(data: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
     let opts = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::Luma);
     let mut dec = JpegDecoder::new_with_options(std::io::Cursor::new(data), opts);

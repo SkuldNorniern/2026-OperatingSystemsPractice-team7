@@ -20,7 +20,8 @@ marker_mapper:
     max_abs_bearing_z: 0.8
     min_views: 5
     min_wall_views: 3         # views whose ray hits a lidar surface; targets are on faces that reach the floor
-    min_wall_fraction: 0.25   # and this share of all views (chair label in 184838: 3 of 39)
+    min_wall_fraction: 0.15   # and this share of all views (chair label in 184838: 3 of 39, 0.08). 0.25 -> 0.15: 42 of real run
+                              # 12-11 211947 had 5 wall views of 24, needed 6, the rest camera-only; at 0.15 it confirms on the wall
     min_triangulation_spread: 0.2   # rad; views must spread this far before confirming, and their bearings'
     strong_wall_views: 8      # lidar first: 8+ wall views in the group and the bearing checks (angle, rays disagree) no
                               # longer veto. Real 12-11 195308: 817 (a 21 cm print on a box) had 36 wall views within 1 cm,

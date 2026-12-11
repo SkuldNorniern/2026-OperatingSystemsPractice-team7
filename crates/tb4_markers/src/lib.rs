@@ -444,6 +444,8 @@ pub struct Target {
 /// RViz marker namespaces on /team7/targets
 pub const NS_CONFIRMED: &str = "target_confirmed";
 pub const NS_TENTATIVE: &str = "target_tentative";
+/// a confirmed target the robot has been within marker_mapper's visit_radius of
+pub const NS_VISITED: &str = "target_visited";
 
 impl Target {
     pub fn ns(&self) -> &'static str {
@@ -455,12 +457,19 @@ impl Target {
 /// message, so the latest one replaces the set: an id whose confirmation was withdrawn (LOST)
 /// drops out and the count stays equal to the rows in targets.csv
 #[derive(Debug, Default)]
-pub struct Found(BTreeSet<i32>);
+pub struct Found(BTreeSet<i32>, BTreeSet<i32>);
 
 impl Found {
     /// (namespace, id) of every marker in one /team7/targets message
     pub fn update<'a>(&mut self, markers: impl IntoIterator<Item = (&'a str, i32)>) {
-        self.0 = markers.into_iter().filter(|m| m.0 == NS_CONFIRMED).map(|m| m.1).collect();
+        let m: Vec<(&str, i32)> = markers.into_iter().collect();
+        self.0 = m.iter().filter(|m| m.0 == NS_CONFIRMED).map(|m| m.1).collect();
+        self.1 = m.iter().filter(|m| m.0 == NS_VISITED).map(|m| m.1).collect();
+    }
+
+    /// confirmed ids the robot has also been close to (marker_mapper's visit_radius)
+    pub fn visited(&self) -> usize {
+        self.0.intersection(&self.1).count()
     }
 
     pub fn ids(&self) -> &BTreeSet<i32> {

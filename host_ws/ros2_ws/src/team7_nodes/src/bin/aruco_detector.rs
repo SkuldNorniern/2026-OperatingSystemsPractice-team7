@@ -80,7 +80,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(format!("unknown marker_dict {dict_name}, one of {}", Dictionary::names().join(" ")).into());
     };
     let marker_size = p.f64("marker_size", 0.10);
-    let debug_every = p.i64("debug_every", 3).max(0) as u64;
+    let debug_every = p.i64("debug_every", 1).max(0) as u64;
+    // JPEG quality of the compressed debug view: 90 is ~60 KB a 600 px frame, still far under the 1.1 MB raw one
+    let jpeg_quality = p.i64("debug_jpeg_quality", 90).clamp(1, 100) as u8;
     // depth aligned to this camera (OAK-D: stereo aligned to RGB, sensor_msgs/Image 16UC1 mm): the range to each
     // marker read on its face goes to marker_mapper in orientation.y. Empty = off (raw depth is heavy on wifi)
     let depth_topic = p.string("depth_topic", "");
@@ -240,7 +242,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         if debug_every > 0 && (s.frames % debug_every == 0 || !s.markers.is_empty()) && (raw || jpeg) {
             let img = debug_image_color(colour.decode(), &s.img, &s.markers, &cam, marker_size, header);
-            if jpeg && let Some(c) = jpeg_of(&img) {
+            if jpeg && let Some(c) = jpeg_of(&img, jpeg_quality) {
                 let _ = dbg_jpeg_pub.publish(&c);
             }
             if raw {
@@ -312,11 +314,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// jpeg straight to luma, no colour conversion needed for detection
-/// an rgb8 debug image as a CompressedImage, quality 80
-fn jpeg_of(img: &Image) -> Option<CompressedImage> {
+/// an rgb8 debug image as a CompressedImage at `quality` (1-100)
+fn jpeg_of(img: &Image, quality: u8) -> Option<CompressedImage> {
     let (w, h) = (u16::try_from(img.width).ok()?, u16::try_from(img.height).ok()?);
     let mut data = Vec::with_capacity(img.data.len() / 10);
-    jpeg_encoder::Encoder::new(&mut data, 80).encode(&img.data, w, h, jpeg_encoder::ColorType::Rgb).ok()?;
+    jpeg_encoder::Encoder::new(&mut data, quality).encode(&img.data, w, h, jpeg_encoder::ColorType::Rgb).ok()?;
     Some(CompressedImage { header: img.header.clone(), format: "rgb8; jpeg compressed bgr8".into(), data })
 }
 

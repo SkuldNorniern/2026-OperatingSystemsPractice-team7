@@ -269,7 +269,7 @@ enum Hit {
 }
 
 /// every cell within `r` m of (x, y) mapped and free; false for r <= 0
-fn free_round(g: &Grid, x: f64, y: f64, r: f64) -> bool {
+pub fn free_round(g: &Grid, x: f64, y: f64, r: f64) -> bool {
     if r <= 0.0 {
         return false;
     }

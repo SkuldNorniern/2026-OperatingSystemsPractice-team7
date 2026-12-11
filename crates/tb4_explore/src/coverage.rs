@@ -545,19 +545,63 @@ impl Coverage {
         // a pillar's own box: a T one came out 45 deg off, its front looks then counted for a side (051022)
         let theta = axis.unwrap_or_else(|| (0..18).map(|k| k as f64 * FRAC_PI_2 / 18.0).min_by(|a, b| area(*a).total_cmp(&area(*b))).unwrap_or(0.0));
         let masks: Vec<u16> = cells.iter().map(|&c| self.looks.get(&self.key_of(g, c)).copied().unwrap_or(0)).collect();
-        // a pillar's sides: only its outer half, the rest is the wall it stands on
-        let (o_min, o_max) = pts.iter().map(|q| uv(*q, theta).0).fold((f64::MAX, f64::MIN), |a, o| (a.0.min(o), a.1.max(o)));
+        // faces to look at: a box's 4 sides; a pillar's front, then each run of cells facing left or right. A T one
+        // had two on its west, the cap's tip and the stem under it, and a look at the tip did for both (051022)
+        let mut faces: Vec<(f64, Vec<usize>)> = Vec::new();
         for k in 0..4 {
-            if axis.is_some() && k == 2 {
+            let dir = theta + k as f64 * FRAC_PI_2;
+            if axis.is_none() || k == 0 {
+                faces.push((dir, (0..pts.len()).collect()));
                 continue;
             }
-            let dir = theta + k as f64 * FRAC_PI_2;
-            let side: Vec<usize> = (0..pts.len())
-                .filter(|&i| axis.is_none() || k == 0 || uv(pts[i], theta).0 >= 0.5 * (o_min + o_max))
+            if k == 2 {
+                continue;
+            }
+            let free = |c: Cell, dx: i64, dy: i64| {
+                g.cell_checked(c.x as i64 + dx, c.y as i64 + dy).is_some_and(|n| (0..p.occupied_threshold).contains(&g.get(n)))
+            };
+            let facing: Vec<usize> = (0..cells.len())
+                .filter(|&i| {
+                    [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dy)| {
+                        let c = (dy as f64).atan2(dx as f64) - dir;
+                        c.cos() > std::f64::consts::FRAC_1_SQRT_2 && free(cells[i], dx, dy)
+                    })
+                })
                 .collect();
-            // only the side's own cells: a look at the front was no look at a side
-            let far = side.iter().map(|&i| uv(pts[i], dir).0).fold(f64::MIN, f64::max);
-            let looked = side.iter().filter(|&&i| uv(pts[i], dir).0 >= far - 0.15).map(|&i| masks[i]).any(|m| {
+            // runs: cells within 2 of each other
+            let mut done = vec![false; facing.len()];
+            for s0 in 0..facing.len() {
+                if done[s0] {
+                    continue;
+                }
+                done[s0] = true;
+                let mut run = vec![facing[s0]];
+                let mut q = 0;
+                while q < run.len() {
+                    let a = cells[run[q]];
+                    for t in 0..facing.len() {
+                        let b = cells[facing[t]];
+                        if !done[t] && (a.x as i64 - b.x as i64).abs() <= 2 && (a.y as i64 - b.y as i64).abs() <= 2 {
+                            done[t] = true;
+                            run.push(facing[t]);
+                        }
+                    }
+                    q += 1;
+                }
+                if run.len() >= 3 {
+                    faces.push((dir, run));
+                }
+            }
+        }
+        for (dir, face) in faces {
+            // only the face's own cells: a look at the front was no look at a side
+            let far = face.iter().map(|&i| uv(pts[i], dir).0).fold(f64::MIN, f64::max);
+            let near: Vec<usize> = if axis.is_some() && face.len() < pts.len() {
+                face.clone()
+            } else {
+                face.iter().copied().filter(|&i| uv(pts[i], dir).0 >= far - 0.15).collect()
+            };
+            let looked = near.iter().map(|&i| masks[i]).any(|m| {
                 (0..16).any(|b| m & (1 << b) != 0 && {
                     // 60 deg: a pillar's side can only be seen at an angle, the wall is in the way
                     let c = (b as f64 + 0.5) * TAU / 16.0 - dir;
@@ -567,16 +611,21 @@ impl Coverage {
             if looked {
                 continue;
             }
-            // the side's middle: furthest out that way, near its axis
-            let Some(target) = side.iter().map(|&i| pts[i]).max_by(|a, b| {
-                let s = |q: &(f64, f64)| {
-                    let (u, v) = uv(*q, dir);
-                    u - v.abs()
-                };
-                s(a).total_cmp(&s(b))
-            }) else {
-                continue;
+            // the face's middle: a run's own middle cell, a whole side's furthest out near its axis
+            let target = if axis.is_some() && face.len() < pts.len() {
+                let n = face.len() as f64;
+                let m = (face.iter().map(|&i| pts[i].0).sum::<f64>() / n, face.iter().map(|&i| pts[i].1).sum::<f64>() / n);
+                face.iter().map(|&i| pts[i]).min_by(|a, b| (a.0 - m.0).hypot(a.1 - m.1).total_cmp(&(b.0 - m.0).hypot(b.1 - m.1)))
+            } else {
+                face.iter().map(|&i| pts[i]).max_by(|a, b| {
+                    let s = |q: &(f64, f64)| {
+                        let (u, v) = uv(*q, dir);
+                        u - v.abs()
+                    };
+                    s(a).total_cmp(&s(b))
+                })
             };
+            let Some(target) = target else { continue };
             let rings = [p.standoff.min(1.5), 1.0, 2.0];
             if let Some(mut v) = viewpoint_facing(g, clearance, target, robot, piece.len(), p, &rings, Some(dir), false, None, 0.0) {
                 v.object = true;

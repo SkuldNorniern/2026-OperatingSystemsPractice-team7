@@ -84,6 +84,7 @@ marker_mapper:
     max_turn_rate: 0.3        # rad/s, detections from frames taken while the camera turned faster are skipped
     slow_on_tentative: true   # /speed_limit while an unconfirmed marker is in view
     slow_percent: 75.0
+    slow_turn_percent: 40.0   # new id seen only mid-turn: 0.7 rad/s -> 0.28, under max_turn_rate (3 in 072831)
     slow_hold: 2.5
     image_time_offset: 0.0    # s, add to image stamp if camera stamps are late/early
     depth_agree: 0.15         # with aruco_detector depth_topic set: a lidar hit counts only within 15 % of the depth range on

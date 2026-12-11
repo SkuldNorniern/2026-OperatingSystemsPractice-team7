@@ -803,8 +803,18 @@ fn is_face(g: &Grid, c: Cell, s: usize, occupied: i8) -> bool {
         at(x, y).is_some_and(|v| v >= occupied) && at(x + dx, y + dy).is_some_and(|v| (0..occupied).contains(&v))
     };
     let (x, y) = (c.x as i64, c.y as i64);
-    exposed(x, y) && (exposed(x - dy, y + dx) || exposed(x + dy, y - dx))
+    if !exposed(x, y) {
+        return false;
+    }
+    // the exposed run along the face, both ways, up to FACE_MIN_CELLS
+    let run = |sx: i64, sy: i64| (1..FACE_MIN_CELLS as i64).take_while(|&k| exposed(x + k * sx, y + k * sy)).count();
+    1 + run(-dy, dx) + run(dy, -dx) >= FACE_MIN_CELLS
 }
+
+/// cells a face must run for to need its own view: a slab's 0.25 m end is 6 at 0.04 m, the riser of a step in a
+/// SLAM wall 2-3. With 2 a wall's risers needed views from along the wall and stayed unseen in walls the camera had
+/// covered, and the tour went back for them (lab sim)
+const FACE_MIN_CELLS: usize = 4;
 
 fn d2(a: (f64, f64), b: (f64, f64)) -> f64 {
     (a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)
@@ -986,7 +996,8 @@ mod tests {
     #[test]
     fn a_pillar_seen_from_two_sides_keeps_its_other_faces_unseen() {
         let p = CoverageParams::default();
-        for side in [3u32, 5, 8] {
+        // 0.2 and 0.32 m; a 3-cell (0.12 m) pillar is under FACE_MIN_CELLS, map noise, and counts as plain wall
+        for side in [5u32, 8] {
             let mut g = room();
             let (x0, y0) = (60u32, 40u32);
             for x in x0..x0 + side {
@@ -1024,6 +1035,32 @@ mod tests {
             let west_seen = (y0..y0 + side).filter(|&y| c.fog_at(&g, Cell { x: x0, y }, p.occupied_threshold) == 0).count();
             assert!(west_seen as u32 >= side - 1, "pillar {side}: west face {west_seen}/{side}");
         }
+    }
+
+    #[test]
+    fn a_step_in_a_wall_is_no_face_but_a_slab_end_is() {
+        let p = CoverageParams::default();
+        let mut g = room();
+        // a south wall with a 2-cell step up at x = 60: wall rows y 10 (x < 60) and y 10..12 (x >= 60)
+        for x in 20..100u32 {
+            g.set(Cell { x, y: 10 }, 100);
+            if x >= 60 {
+                g.set(Cell { x, y: 11 }, 100);
+                g.set(Cell { x, y: 12 }, 100);
+            }
+        }
+        // the riser at x = 60 faces west (face 2) and is 2 cells tall
+        assert!(!is_face(&g, Cell { x: 60, y: 11 }, 2, p.occupied_threshold));
+        // the wall's top runs on: a face
+        assert!(is_face(&g, Cell { x: 40, y: 10 }, 1, p.occupied_threshold));
+        // a 6-cell slab end is
+        let mut g = room();
+        for x in 50..56u32 {
+            for y in 30..50u32 {
+                g.set(Cell { x, y }, 100);
+            }
+        }
+        assert!(is_face(&g, Cell { x: 52, y: 30 }, 3, p.occupied_threshold));
     }
 
     /// 6 x 4 m room, walls 1 cell thick, all known

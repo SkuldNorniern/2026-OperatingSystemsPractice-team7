@@ -1,4 +1,4 @@
-# experiment overlay (launch arg overlay:=PATH): explorer gain and idle fallback, both off in team7.yaml.
+# experiment overlay (--overlay PATH): explorer gain and idle fallback, both off in team7.yaml.
 # Sim (10 seeds, studio): gain marks markers faster but slower on average, idle helps a little; not a default.
 explorer:
   ros__parameters:

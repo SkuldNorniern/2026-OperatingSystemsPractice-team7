@@ -1,4 +1,4 @@
-# collision_monitor for nav:=team7. no local costmap there, so footprint is a fixed circle
+# collision_monitor for --nav team7. no local costmap there, so footprint is a fixed circle
 collision_monitor:
   ros__parameters:
     enable_stamped_cmd_vel: true

@@ -20,17 +20,17 @@ ARGS = [
     ('slam_backend', 'toolbox', 'toolbox (slam_toolbox) | team7 (our SLAM)'),
     ('scan_filter', 'true', 'filter + deskew /scan into /scan_filtered for SLAM'),
     ('viewer', 'true', 'Start our map viewer (team7_viz); the default view'),
-    ('rviz', 'false', 'Start RViz instead of our viewer (rviz:=true)'),
+    ('rviz', 'false', 'Start RViz instead of our viewer (--rviz true)'),
     ('slam', 'true', 'Start SLAM'),
     ('mission', 'true', 'Start the mission node (timer, stop, map save)'),
     ('output_dir', '~/team7_run', 'Where map.pgm/.yaml and targets.csv are written'),
-    ('overlay', '', 'Optional parameter file loaded after team7.yaml for experiments (overlay:=PATH); empty = none'),
-    ('experiment', '', 'Name of a file in config/experiments (experiment:=chain_turn15 loads chain_turn15.yaml), loaded after team7.yaml'),
+    ('overlay', '', 'Optional parameter file loaded after team7.yaml for experiments (--overlay PATH); empty = none'),
+    ('experiment', '', 'Name of a file in config/experiments (--experiment chain_turn15 loads chain_turn15.yaml), loaded after team7.yaml'),
     ('camera_topic', '/oakd/rgb/preview/image_raw', 'Image topic for ArUco detection'),
     ('marker_dict', 'ARUCO_ORIGINAL', 'ArUco dictionary for both detectors, OpenCV name without DICT_ '
                                       '(task sheet: ARUCO_ORIGINAL, our test prints 10 and 11: 6X6_250)'),
     ('marker_size', '0.10', 'ArUco side length in m (only used for the PnP fallback)'),
-    ('target_ids', '', 'Marker ids of the task, comma separated (target_ids:=8,19,29); other ids are dropped. Empty = any id'),
+    ('target_ids', '', 'Marker ids of the task, comma separated (--target-ids 8,19,29); other ids are dropped. Empty = any id'),
     ('time_limit', '590.0', 'Seconds until the mission stops'),
     ('expected_targets', '3', 'Stop once this many marker IDs are confirmed'),
     ('slam_sync', 'false', 'Synchronous SLAM; false processes latest scans without a backlog'),
@@ -98,7 +98,7 @@ def setup(context):
     val = lambda name: context.perform_substitution(arg(name))  # noqa: E731
     on = lambda name: val(name).lower() in ('true', '1', 'yes')  # noqa: E731
     team7_yaml = cfg('team7.yaml')
-    # optional experiment overlay (overlay:=PATH), loaded after team7.yaml so its values win
+    # optional experiment overlay (--overlay PATH), loaded after team7.yaml so its values win
     overlay = [val('overlay')] if val('overlay') else []
     if val('experiment'):
         overlay.append(os.path.join(get_package_share_directory('team7_bringup'), 'config', 'experiments', val('experiment') + '.yaml'))
@@ -221,7 +221,7 @@ def setup(context):
                             arguments=['-d', rviz_config_for(nav, aruco_be)],
                             additional_env=native_env, prefix=native_prefix))
     # our map viewer (team7_viz, aurea): read-only, default view. Build it with prep.sh or
-    # `colcon build --packages-select team7_viz`; viewer:=false to skip it.
+    # `colcon build --packages-select team7_viz`; --viewer false to skip it.
     if on('viewer'):
         # a plain process, not a Node: ROS adds --ros-args to nodes and the viewer has its own options
         # the binary itself (not `ros2 run`): launch then stops it with the rest of the run

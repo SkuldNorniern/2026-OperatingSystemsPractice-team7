@@ -12,11 +12,11 @@ host_ws/tools/record_stop.sh                  # stops and prints bag info
 only one recording at a time. stop sends SIGINT so mcap gets closed, dont kill -9 it.
 camera is most of the size, ~5-6 MB/s raw before zstd.
 
-replay, start nodes first so they get latched /tf_static and /robot_description:
+replay (starts the nodes first so they get latched /tf_static and /robot_description, then plays the bag with its clock):
 
 ```bash
-ros2 launch team7_bringup team7.launch.py use_sim_time:=true
-ros2 bag play ~/bags/<name> --clock
+make run ARGS="--replay ~/bags/<name>"
+make run ARGS="--replay ~/bags/<name> --start-offset 0"   # from the very start of the bag
 ```
 
 raw bags are for SLAM tuning, full bags already have map->odom in /tf so dont run SLAM again on them.

@@ -34,7 +34,8 @@ marker_mapper:
                               # real marker 5 (run 153653) failed at 10.6; decoys 0/1023 stayed unconfirmed (103 is real) on 3 real runs and in the sim
     max_history: 200
     scale_tolerance: 0.4      # learned per marker: ray/pnp range ratio, rejects rays that hit something in front (0.25 -> 0.4, same change)
-    scale_learn_gate: 3.0     # clean wall hits up to 3x the pnp range teach a size once 3 from 0.3 m apart agree (real 12-11 173925: 723 is printed 2x, every hit was outside the 1.5 gate)
+    scale_learn_gate: 0.0     # off: 723 of 12-11 173925 was not printed 2x (pnp/distance 0.98), lidar hit the wall behind it; a back
+                              # wall gives a steady ray/pnp too and this would learn it as a size. Replays of 4 runs: no change
     scale_min_samples: 2      # 3 -> 2: a learned scale is reached sooner (same change)
     min_view_move: 0.05       # m, new view only counts after camera moved or turned
     min_view_turn: 0.05       # rad

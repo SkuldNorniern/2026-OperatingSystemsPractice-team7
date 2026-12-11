@@ -443,7 +443,7 @@ mod tests {
         for clearance in [0.0, 0.05, 0.1836, 0.25, 0.4] {
             let near = near_obstacle(&g, 65, clearance);
             for (i, &n) in near.iter().enumerate() {
-                assert_eq!(n, !(df.dist[i] >= clearance as f32), "cell {i} at {clearance}");
+                assert_eq!(n, df.dist[i] < clearance as f32, "cell {i} at {clearance}");
             }
         }
     }

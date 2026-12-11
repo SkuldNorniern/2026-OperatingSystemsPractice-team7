@@ -717,6 +717,7 @@ impl<'a> Clearance<'a> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn viewpoint(
     g: &Grid,
     clearance: &Clearance,
@@ -805,6 +806,28 @@ fn viewpoint_facing(
 /// look_turn: score of an unseen wall hit on one ray, and the floor sample step (m)
 const LOOK_WALL: usize = 6;
 const LOOK_FLOOR_STEP: f64 = 0.2;
+
+impl CoverageParams {
+    /// the explorer node's camera coverage (team7.yaml `explorer`, camera_* and view_* keys, same defaults)
+    pub fn from_params(p: &impl tb4_core::ParamGet) -> Self {
+        CoverageParams {
+            half_fov: p.f64("camera_half_fov", 0.52),
+            range: p.f64("camera_range", 2.5),
+            standoff: p.f64("view_standoff", 1.6),
+            view_min_standoff: p.f64("view_min_standoff", 0.6),
+            max_cluster_cells: p.i64("view_max_cells", 32) as usize,
+            max_incidence: p.f64("camera_max_incidence", 1.05),
+            // near-wall rule: a marker must fit in the image (image half fov from camera_info); 0 = off
+            marker_half_width: p.f64("camera_marker_half_width", 0.0),
+            min_view_depth: p.f64("camera_min_depth", 0.0),
+            exposure: p.f64("camera_exposure", 0.0),
+            max_turn_rate: p.f64("camera_max_turn_rate", 0.0),
+            floor_square: p.f64("floor_view_square", 0.0),
+            floor_min_cells: p.i64("floor_view_min_cells", 300) as usize,
+            ..CoverageParams::default()
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -1291,27 +1314,5 @@ mod tests {
         assert_eq!(cov.unseen_bins(&g, free).len(), 8);
         // and nothing is recorded before any update
         assert_eq!(Coverage::new().bins_seen(&g, Cell { x: 20, y: 20 }), 0);
-    }
-}
-
-impl CoverageParams {
-    /// the explorer node's camera coverage (team7.yaml `explorer`, camera_* and view_* keys, same defaults)
-    pub fn from_params(p: &impl tb4_core::ParamGet) -> Self {
-        CoverageParams {
-            half_fov: p.f64("camera_half_fov", 0.52),
-            range: p.f64("camera_range", 2.5),
-            standoff: p.f64("view_standoff", 1.6),
-            view_min_standoff: p.f64("view_min_standoff", 0.6),
-            max_cluster_cells: p.i64("view_max_cells", 32) as usize,
-            max_incidence: p.f64("camera_max_incidence", 1.05),
-            // near-wall rule: a marker must fit in the image (image half fov from camera_info); 0 = off
-            marker_half_width: p.f64("camera_marker_half_width", 0.0),
-            min_view_depth: p.f64("camera_min_depth", 0.0),
-            exposure: p.f64("camera_exposure", 0.0),
-            max_turn_rate: p.f64("camera_max_turn_rate", 0.0),
-            floor_square: p.f64("floor_view_square", 0.0),
-            floor_min_cells: p.i64("floor_view_min_cells", 300) as usize,
-            ..CoverageParams::default()
-        }
     }
 }

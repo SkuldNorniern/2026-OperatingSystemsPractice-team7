@@ -149,6 +149,10 @@ pub struct CoverageParams {
     pub glance_range: f64,
     /// rad off the wall's normal a glance still counts
     pub glance_incidence: f64,
+    /// rad off the camera axis a pillar or box face still counts: it has to be turned to, a pass by does not. 0 = off
+    pub object_axis: f64,
+    /// rad off the face's normal for that
+    pub object_incidence: f64,
     #[cfg(test)]
     plain_range: bool,
 }
@@ -187,6 +191,8 @@ impl Default for CoverageParams {
             plain_wall_length: 0.0,
             glance_range: 4.0,
             glance_incidence: 1.2,
+            object_axis: 0.0,
+            object_incidence: 0.8,
             #[cfg(test)]
             plain_range: false,
         }
@@ -224,6 +230,8 @@ pub struct Coverage {
     retired: CellSet,
     /// wall cells the camera met within the glance limits (see `CoverageParams::plain_wall_length`)
     glanced: CellSet,
+    /// per wall cell: faces the camera looked straight at (see `CoverageParams::object_axis`)
+    faced: std::collections::HashMap<(i64, i64), u8, CellHash>,
     res: f64,
     /// per seen cell: bit s set when a ray came within max_incidence of face s's normal (east, north, west, south)
     faces: std::collections::HashMap<(i64, i64), u8, CellHash>,
@@ -380,6 +388,12 @@ impl Coverage {
         (0..4).all(|s| mask & (1 << s) != 0 || !is_face(g, c, s, self.occupied))
     }
 
+    /// every open face of `c` was looked at straight (`object_axis`)
+    fn faced_all(&self, g: &Grid, c: Cell) -> bool {
+        let mask = self.faced.get(&self.key_of(g, c)).copied().unwrap_or(0);
+        (0..4).all(|s| mask & (1 << s) != 0 || !is_face(g, c, s, self.occupied))
+    }
+
     /// bit mask of direction bins this cell has been seen from (bit k = bin k, see `bin_of`)
     fn bin_mask(&self, g: &Grid, c: Cell) -> u8 {
         if self.res <= 0.0 {
@@ -483,6 +497,15 @@ impl Coverage {
                     continue;
                 }
                 let k = self.key(hx, hy);
+                let off = (a - pose.2).sin().atan2((a - pose.2).cos()).abs();
+                if p.object_axis > 0.0 && off <= p.object_axis && cos_inc >= p.object_incidence.cos() {
+                    let to_cam = a + std::f64::consts::PI;
+                    let looked = FACES.iter().enumerate().fold(0u8, |m, (s, &(_, _, n))| {
+                        let d = (to_cam - n + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+                        if d.abs() <= p.object_incidence { m | 1 << s } else { m }
+                    });
+                    *self.faced.entry(k).or_insert(0) |= looked;
+                }
                 self.seen.insert(k);
                 *self.bins.entry(k).or_insert(0) |= 1u8 << bin_of(a);
                 // the faces this ray looks at within max_incidence of their normal (the camera is on their side)
@@ -562,7 +585,9 @@ impl Coverage {
         for y in 0..h {
             for x in 0..w {
                 let c = Cell { x: x as u32, y: y as u32 };
-                if !occ(c) || self.is_seen(g, c) || self.retired(g, c) {
+                let object = p.object_axis > 0.0 && plain.as_ref().is_some_and(|pl| !pl[g.index(c)]);
+                let seen = if object { self.faced_all(g, c) } else { self.is_seen(g, c) };
+                if !occ(c) || seen || self.retired(g, c) {
                     continue;
                 }
                 if plain.as_ref().is_some_and(|pl| pl[g.index(c)]) && self.glanced.contains(&self.key_of(g, c)) {
@@ -616,12 +641,14 @@ impl Coverage {
                     }
                 }
             }
-            if members.len() < p.min_cluster_cells {
+            // a box face is short, its corners go to the next face: 3 cells do
+            let min_cells = if plain.as_ref().is_some_and(|pl| !pl[members[0]]) { p.min_cluster_cells.min(3) } else { p.min_cluster_cells };
+            if members.len() < min_cells {
                 continue;
             }
             // bfs order keeps each chunk contiguous along the wall
             for chunk in members.chunks(p.max_cluster_cells.max(1)) {
-                if chunk.len() < p.min_cluster_cells.min(members.len()) {
+                if chunk.len() < min_cells.min(members.len()) {
                     continue;
                 }
                 let pts: Vec<(f64, f64)> =
@@ -1041,6 +1068,8 @@ impl CoverageParams {
             plain_wall_length: p.f64("plain_wall_length", 0.0),
             glance_range: p.f64("glance_range", 4.0),
             glance_incidence: p.f64("glance_incidence", 1.2),
+            object_axis: p.f64("object_axis", 0.0),
+            object_incidence: p.f64("object_incidence", 0.8),
             // near-wall rule: a marker must fit in the image (image half fov from camera_info); 0 = off
             marker_half_width: p.f64("camera_marker_half_width", 0.0),
             min_view_depth: p.f64("camera_min_depth", 0.0),
@@ -1544,6 +1573,26 @@ mod tests {
         // the same without the rule: the west walls want views too
         let strict = CoverageParams { plain_wall_length: 0.0, ..p };
         assert!(cov.views(&g, (1.6, 2.0), &strict).iter().any(|v| v.target.0 < 3.0));
+    }
+
+    #[test]
+    fn a_box_face_counts_only_once_turned_to() {
+        let mut g = room();
+        for y in 38..44 {
+            for x in 78..84 {
+                g.set(Cell { x, y }, 100);
+            }
+        }
+        let p = CoverageParams { range: 1.5, plain_wall_length: 2.0, object_axis: 0.15, ..Default::default() };
+        let west = |v: &View| v.object && v.target.0 < 4.0 && (v.target.1 - 2.05).abs() < 0.3;
+        let mut cov = Coverage::new();
+        // box west face at the cone's edge, as when driving past
+        cov.update(&g, (3.0, 2.05, 0.4), &p);
+        assert!(cov.is_seen(&g, g.world_to_cell(3.9, 2.0).unwrap()));
+        assert!(cov.views(&g, (3.0, 2.05), &p).iter().any(west), "{:?}", cov.views(&g, (3.0, 2.05), &p));
+        // turned to it
+        cov.update(&g, (3.0, 2.05, 0.0), &p);
+        assert!(!cov.views(&g, (3.0, 2.05), &p).iter().any(west), "{:?}", cov.views(&g, (3.0, 2.05), &p));
     }
 
     #[test]

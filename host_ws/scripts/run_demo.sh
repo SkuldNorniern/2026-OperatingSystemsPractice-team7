@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# usage: run_demo.sh [--stock] [--replay BAG_DIR [--start-offset SEC]] [--no-prepare] [--no-record]
+# usage: run_demo.sh [--stock] [--replay BAG_DIR [--start-offset SEC] [--rate X]] [--no-prepare] [--no-record]
 #                        [--name value ...]
 #   The core run script. `make run` and `make stock` (root Makefile) call this.
 #   default: live robot, team7 navigation (Lazy Theta* + MPPI) with team7 SLAM.
@@ -10,6 +10,7 @@
 #            Same live preparation as the default.
 #   --replay BAG_DIR: play a recorded run instead of the robot (bag clock, TF relayed). No preparation,
 #            never records a bag; map/targets go to the replay log folder, not ~/team7_run.
+#   --rate X: with --replay, play the bag X times as fast. The detector drops frames it can't keep up with
 #   --start-offset SEC: with --replay, start the bag SEC seconds in. Default: just after the odometry
 #            reset that the live run recorded during its preparation (0 = from the very start).
 #   --graph: also open rqt_graph on the run's ROS domain (save the node graph from its window)
@@ -32,6 +33,7 @@ REPO="$(cd "$HERE/../.." && pwd)"
 WS="$HERE/../ros2_ws"
 BAG=""
 OFFSET=""
+RATE=""
 STOCK=false
 PREPARE=true
 GRAPH=false
@@ -47,6 +49,7 @@ while [ $# -gt 0 ]; do
     --stock) STOCK=true ;;
     --replay) BAG="${2:?--replay needs a bag directory}"; shift ;;
     --start-offset) OFFSET="${2:?--start-offset needs seconds}"; shift ;;
+    --rate) RATE="${2:?--rate needs a factor}"; shift ;;
     --no-prepare) PREPARE=false ;;
     --experiment) EXPERIMENT="${2:?--experiment needs a name, e.g. lookahead_turn15}"; shift ;;
     --graph) GRAPH=true ;;
@@ -368,7 +371,7 @@ PY
   # only what the robot itself publishes. An exclude list let newer outputs of the recorded run through
   # (2026-12-04: its /team7/path, mppi trajectory, camera fog and marker_approach overlapped the replay's
   # own in the viewer, and the old marker_approach reached the new explorer).
-  ros2 bag play "$BAG" --clock ${OFFSET:+--start-offset "$OFFSET"} \
+  ros2 bag play "$BAG" --clock ${OFFSET:+--start-offset "$OFFSET"} ${RATE:+--rate "$RATE"} \
     --topics /scan /odom /imu /tf /tf_static /oakd/rgb/image_raw/compressed /oakd/rgb/camera_info \
       /hazard_detection /ir_intensity /wheel_status /battery_state /dock_status \
       --remap /tf:=/old_tf /tf_static:=/old_tf_static > "$TMP/bag.log" 2>&1 &

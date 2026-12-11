@@ -5,7 +5,7 @@
       <transport_descriptor>
         <transport_id>team7_wired_udp</transport_id>
         <type>UDPv4</type>
-        <!-- 4 MB (the laptop's net.core.rmem_max): the 208 kB default holds two 96 kB camera frames -->
+        <!-- 4 MB, 208 kB default fits two camera frames -->
         <sendBufferSize>4194304</sendBufferSize>
         <receiveBufferSize>4194304</receiveBufferSize>
         <interfaceWhiteList>

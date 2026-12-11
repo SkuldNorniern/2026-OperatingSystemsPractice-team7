@@ -212,7 +212,15 @@ pub struct Coverage {
     /// unseen wall cells a reached view was aimed at that still do not count: no view targets them again
     retired: CellSet,
     res: f64,
+    /// per seen cell: bit s set when a ray came within max_incidence of face s's normal (east, north, west, south)
+    faces: std::collections::HashMap<(i64, i64), u8, CellHash>,
+    /// map value from which a cell is a wall (CoverageParams::occupied_threshold of the last update)
+    occupied: i8,
 }
+
+/// the four faces of a cell: step to the neighbour, outward normal angle
+const FACES: [(i64, i64, f64); 4] =
+    [(1, 0, 0.0), (0, 1, std::f64::consts::FRAC_PI_2), (-1, 0, std::f64::consts::PI), (0, -1, -std::f64::consts::FRAC_PI_2)];
 
 /// A marker centred where a ray `off` rad from the camera axis meets the wall `range` m away fits in the
 /// image: its depth along the axis is at least `min_view_depth`, and the marker's half width still fits
@@ -297,7 +305,15 @@ impl Coverage {
             return false;
         }
         let (x, y) = g.cell_to_world(c);
-        self.seen.contains(&self.key(x, y))
+        let k = self.key(x, y);
+        self.seen.contains(&k) && self.sides_seen(g, c, k)
+    }
+
+    /// every face of wall cell `c` was seen from its own side. A pillar's corner or a thin pillar's cell has two or
+    /// more faces: seen from the west only, the north face of a 0.15 m pillar counted as seen
+    fn sides_seen(&self, g: &Grid, c: Cell, k: (i64, i64)) -> bool {
+        let mask = self.faces.get(&k).copied().unwrap_or(0);
+        (0..4).all(|s| mask & (1 << s) != 0 || !is_face(g, c, s, self.occupied))
     }
 
     /// bit mask of direction bins this cell has been seen from (bit k = bin k, see `bin_of`)
@@ -340,6 +356,7 @@ impl Coverage {
     /// `update` for a camera turning at `turn_rate` rad/s: the motion blur shortens how deep walls are read
     pub fn update_turning(&mut self, g: &Grid, pose: (f64, f64, f64), turn_rate: f64, p: &CoverageParams) {
         let blur_depth = Self::blur_depth(turn_rate, p);
+        self.occupied = p.occupied_threshold;
         if self.res <= 0.0 || (self.res - g.meta.resolution).abs() > 1e-9 {
             self.res = g.meta.resolution;
         }
@@ -356,8 +373,8 @@ impl Coverage {
             let plain = false;
             let grazing = !plain
                 && hit.as_ref().is_some_and(|h| {
-                    wall_direction(g, (h.x + a.cos() * 1e-3, h.y + a.sin() * 1e-3), p.occupied_threshold)
-                        .is_some_and(|(wx, wy)| (a.cos() * wy - a.sin() * wx).abs() < p.max_incidence.cos())
+                    incidence_cos(g, (h.x + a.cos() * 1e-3, h.y + a.sin() * 1e-3), a, p.occupied_threshold)
+                        .is_some_and(|c| c < p.max_incidence.cos())
                 });
             if grazing {
                 continue;
@@ -378,9 +395,7 @@ impl Coverage {
                 // away; `range` is how far a marker can be read head-on, so compare that.
                 // no wall direction yet (a few cells of a box face in an early map): do not assume
                 // head-on, a grazing pass would write the face off before the camera can read it
-                let Some(cos_inc) = wall_direction(g, (hx, hy), p.occupied_threshold)
-                    .map(|(wx, wy)| (a.cos() * wy - a.sin() * wx).abs())
-                else {
+                let Some(cos_inc) = incidence_cos(g, (hx, hy), a, p.occupied_threshold) else {
                     continue;
                 };
                 #[cfg(test)]
@@ -394,6 +409,13 @@ impl Coverage {
                 let k = self.key(hx, hy);
                 self.seen.insert(k);
                 *self.bins.entry(k).or_insert(0) |= 1u8 << bin_of(a);
+                // the faces this ray looks at within max_incidence of their normal (the camera is on their side)
+                let to_cam = a + std::f64::consts::PI;
+                let looked = FACES.iter().enumerate().fold(0u8, |m, (s, &(_, _, n))| {
+                    let off = (to_cam - n + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+                    if off.abs() <= p.max_incidence { m | 1 << s } else { m }
+                });
+                *self.faces.entry(k).or_insert(0) |= looked;
             }
         }
     }
@@ -423,7 +445,7 @@ impl Coverage {
         }
         let (px, py) = g.cell_to_world(c);
         let k = self.key(px, py);
-        let seen = if v >= occupied_threshold { self.seen.contains(&k) } else { self.floor.contains(&k) };
+        let seen = if v >= occupied_threshold { self.seen.contains(&k) && self.sides_seen(g, c, k) } else { self.floor.contains(&k) };
         if seen { 0 } else { 100 }
     }
 
@@ -717,7 +739,32 @@ fn patrol_rings(p: &CoverageParams) -> Vec<f64> {
 
 /// unit direction along the wall at `pt`: principal axis of the occupied cells within 2 cells.
 /// None if too few cells to tell (a single post).
+/// cos of the angle between a ray heading `a` and the normal of the wall it hits at `pt`. Along a wall the 5x5 fit of
+/// `wall_direction` is clearly long and gives the surface; round a pillar or a corner it is round and its axis
+/// arbitrary (a 0.15 m pillar's west face read as edge-on from the west), so the cell's faces give it there
+fn incidence_cos(g: &Grid, pt: (f64, f64), a: f64, occupied: i8) -> Option<f64> {
+    let (wx, wy, elongated) = wall_axis(g, pt, occupied)?;
+    if elongated {
+        return Some((a.cos() * wy - a.sin() * wx).abs());
+    }
+    let c = g.world_to_cell(pt.0, pt.1)?;
+    (0..4)
+        .filter(|&s| is_face(g, c, s, occupied))
+        .map(|s| {
+            let n = FACES[s].2;
+            -(a.cos() * n.cos() + a.sin() * n.sin())
+        })
+        .filter(|&v| v > 0.0)
+        .max_by(|x, y| x.total_cmp(y))
+        .or(Some((a.cos() * wy - a.sin() * wx).abs()))
+}
+
 fn wall_direction(g: &Grid, pt: (f64, f64), occupied: i8) -> Option<(f64, f64)> {
+    wall_axis(g, pt, occupied).map(|(x, y, _)| (x, y))
+}
+
+/// major axis of the occupied cells in the 5x5 window round `pt`, and whether it is clearly longer than wide
+fn wall_axis(g: &Grid, pt: (f64, f64), occupied: i8) -> Option<(f64, f64, bool)> {
     let c = g.world_to_cell(pt.0, pt.1)?;
     let mut pts = Vec::with_capacity(25);
     for dy in -2..=2i64 {
@@ -740,9 +787,23 @@ fn wall_direction(g: &Grid, pt: (f64, f64), occupied: i8) -> Option<(f64, f64)> 
         syy += (y - my) * (y - my);
         sxy += (x - mx) * (y - my);
     }
-    // major axis angle of the 2x2 covariance
+    // major axis angle of the 2x2 covariance, and its eigenvalues: a wall's band is long, a block round
     let th = 0.5 * (2.0 * sxy).atan2(sxx - syy);
-    Some((th.cos(), th.sin()))
+    let (mean, diff) = ((sxx + syy) / 2.0, (((sxx - syy) / 2.0).powi(2) + sxy * sxy).sqrt());
+    let (major, minor) = (mean + diff, mean - diff);
+    Some((th.cos(), th.sin(), minor < 0.5 * major))
+}
+
+/// face `s` of FACES of cell `c` is a surface: the cell is a wall, free space lies past that face, and a neighbour
+/// along the face shows the same face. One cell alone is a step of a diagonal wall in the grid, not a surface
+fn is_face(g: &Grid, c: Cell, s: usize, occupied: i8) -> bool {
+    let at = |x: i64, y: i64| g.cell_checked(x, y).map(|n| g.get(n));
+    let (dx, dy, _) = FACES[s];
+    let exposed = |x: i64, y: i64| {
+        at(x, y).is_some_and(|v| v >= occupied) && at(x + dx, y + dy).is_some_and(|v| (0..occupied).contains(&v))
+    };
+    let (x, y) = (c.x as i64, c.y as i64);
+    exposed(x, y) && (exposed(x - dy, y + dx) || exposed(x + dy, y - dx))
 }
 
 fn d2(a: (f64, f64), b: (f64, f64)) -> f64 {
@@ -920,6 +981,49 @@ mod tests {
             }
         }
         assert!(!CellBits::default().contains(&(0, 0)));
+    }
+
+    #[test]
+    fn a_pillar_seen_from_two_sides_keeps_its_other_faces_unseen() {
+        let p = CoverageParams::default();
+        for side in [3u32, 5, 8] {
+            let mut g = room();
+            let (x0, y0) = (60u32, 40u32);
+            for x in x0..x0 + side {
+                for y in y0..y0 + side {
+                    g.set(Cell { x, y }, 100);
+                }
+            }
+            let (cx, cy) = g.cell_to_world(Cell { x: x0 + side / 2, y: y0 + side / 2 });
+            let mut c = Coverage::new();
+            // from the west and from the south only, 1.2 m off, a few headings each
+            for k in -2..=2 {
+                let d = k as f64 * 0.15;
+                c.update(&g, (cx - 1.2, cy + d * 0.5, d), &p);
+                c.update(&g, (cx + d * 0.5, cy - 1.2, std::f64::consts::FRAC_PI_2 + d), &p);
+            }
+            let free = |x: u32, y: u32| g.get(Cell { x, y }) == 0;
+            let (mut east, mut north, mut east_seen, mut north_seen) = (0, 0, 0, 0);
+            for x in x0..x0 + side {
+                for y in y0..y0 + side {
+                    let cell = Cell { x, y };
+                    let seen = c.fog_at(&g, cell, p.occupied_threshold) == 0;
+                    if free(x + 1, y) {
+                        east += 1;
+                        east_seen += seen as usize;
+                    }
+                    if free(x, y + 1) {
+                        north += 1;
+                        north_seen += seen as usize;
+                    }
+                }
+            }
+            assert!(east > 0 && north > 0);
+            assert_eq!((east_seen, north_seen), (0, 0), "pillar {side} cells: east {east_seen}/{east}, north {north_seen}/{north}");
+            // and the faces it looked at count
+            let west_seen = (y0..y0 + side).filter(|&y| c.fog_at(&g, Cell { x: x0, y }, p.occupied_threshold) == 0).count();
+            assert!(west_seen as u32 >= side - 1, "pillar {side}: west face {west_seen}/{side}");
+        }
     }
 
     /// 6 x 4 m room, walls 1 cell thick, all known
@@ -1244,6 +1348,9 @@ mod tests {
         // once the face is mapped, the same view counts
         for k in -6..=6 {
             g.set(g.world_to_cell(4.0, 2.0 + 0.05 * k as f64).unwrap(), 100);
+            // behind the face: not seen by the lidar yet
+            let c = g.world_to_cell(4.0, 2.0 + 0.05 * k as f64).unwrap();
+            g.set(Cell { x: c.x + 1, y: c.y }, -1);
         }
         cov.update(&g, (3.0, 2.0, 0.0), &CoverageParams { range: 4.0, ..Default::default() });
         assert!(cov.is_seen(&g, a));

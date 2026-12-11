@@ -103,6 +103,11 @@ pub struct ExplorerParams {
     /// m, and such a big wall at most this far off (straight line): at 7.9 m it took the robot back across the
     /// arena away from the frontier it was working on (real run 12-11 191412, 127 s); 0 = no cap
     pub view_over_frontier_max: f64,
+    /// m round a view's wall: the unseen wall cells of all wall views within it make its section (0 = off)
+    pub view_region_radius: f64,
+    /// a view in a section of this many unseen wall cells is big (beats a farther frontier) and near (detour)
+    /// even when its own piece is small: a corner of 7-14 cell pieces never qualified (real 12-11 213520, 723)
+    pub view_region_cells: usize,
     /// look-round turns within LOOK_SPOT of one spot (was 2: two at nearly every stop, ~7 a minute in run 191412)
     pub look_turns_per_spot: usize,
     /// 120 deg turns on the spot before the first goal: the camera sees all round once, the first plan knows it
@@ -223,6 +228,8 @@ impl Default for ExplorerParams {
             view_detour_min_cells: 0,
             view_over_frontier_cells: 0,
             view_over_frontier_max: 0.0,
+            view_region_radius: 0.0,
+            view_region_cells: 0,
             look_turns_per_spot: LOOK_TURNS,
             start_turns: 0,
             perimeter_weight: 0.0,
@@ -1400,17 +1407,36 @@ impl ExplorerPolicy {
             let mapping = next.is_some();
             // the heading the robot turns to anyway for the next frontier goal
             let toward = next.map(|f| ((f.goal.1 - robot.y).atan2(f.goal.0 - robot.x), p.look_turn_max_extra));
-            let near = |v: &&View| !v.floor && v.distance <= p.view_detour && v.cells >= p.view_detour_min_cells;
+            // unseen wall cells of the section round each wall view (its own piece included)
+            let region: Vec<usize> = if mapping && p.view_region_radius > 0.0 && p.view_region_cells > 0 {
+                views
+                    .iter()
+                    .map(|v| {
+                        views
+                            .iter()
+                            .filter(|w| !w.floor && dist(w.target, v.target) <= p.view_region_radius)
+                            .map(|w| w.cells)
+                            .sum()
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let in_section = |i: usize| region.get(i).is_some_and(|&c| c >= p.view_region_cells);
+            let near = |i: usize, v: &View| {
+                !v.floor && v.distance <= p.view_detour && (v.cells >= p.view_detour_min_cells || in_section(i))
+            };
             // a big unseen wall nearer by path than the next frontier; the straight line first, it is never longer
             let big_walls: Vec<&View> = views
                 .iter()
-                .filter(|v| {
+                .enumerate()
+                .filter(|&(i, v)| {
                     !v.floor
-                        && p.view_over_frontier_cells > 0
-                        && v.cells >= p.view_over_frontier_cells
+                        && ((p.view_over_frontier_cells > 0 && v.cells >= p.view_over_frontier_cells) || in_section(i))
                         && (p.view_over_frontier_max <= 0.0 || v.distance <= p.view_over_frontier_max)
                         && next.is_some_and(|f| v.distance < f.distance)
                 })
+                .map(|(_, v)| v)
                 .collect();
             let big = (!big_walls.is_empty())
                 .then(|| input.map.map(|m| CoarsePaths::new(m, p.explore.free_threshold, TOUR_CELLS)))
@@ -1425,7 +1451,11 @@ impl ExplorerPolicy {
                         .min_by(|a, b| a.1.total_cmp(&b.1))
                         .map(|(v, _)| v)
                 });
-            let detour = if mapping { views.iter().find(|v| near(v)).or(big) } else { None };
+            let detour = if mapping {
+                views.iter().enumerate().find(|&(i, v)| near(i, v)).map(|(_, v)| v).or(big)
+            } else {
+                None
+            };
             let turns_here = self.look_spots.iter().filter(|s| dist(**s, (robot.x, robot.y)) <= LOOK_SPOT).count();
             let look = (mapping && p.look_turn_min > 0 && turns_here < p.look_turns_per_spot)
                 .then(|| p.coverage.as_ref().zip(input.map))
@@ -2909,6 +2939,8 @@ impl ExplorerParams {
             view_detour_min_cells: p.i64("view_detour_min_cells", 0) as usize,
             view_over_frontier_cells: p.i64("view_over_frontier_cells", 0) as usize,
             view_over_frontier_max: p.f64("view_over_frontier_max", 0.0),
+            view_region_radius: p.f64("view_region_radius", 0.0),
+            view_region_cells: p.i64("view_region_cells", 0) as usize,
             look_turns_per_spot: p.i64("look_turns_per_spot", LOOK_TURNS as i64).max(0) as usize,
             start_turns: p.i64("start_turns", 0).max(0) as u32,
             perimeter_weight: p.f64("perimeter_weight", 0.0),

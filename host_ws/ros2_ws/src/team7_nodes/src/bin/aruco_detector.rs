@@ -26,12 +26,31 @@ struct State {
     skipped: u64,
     total_ms: f64,
     warned: bool,
-    rgb: Option<(usize, usize, Vec<u8>)>,
+    /// the frame's colour source, decoded only when a debug image is sent
+    colour: Colour,
     /// optical frame of the camera_info, which an aligned depth image must share
     cam_frame: String,
     /// latest depth images (stamp ns, image), newest last
     depth: VecDeque<(i64, DepthImage)>,
     depth_used: u64,
+}
+
+#[derive(Default)]
+enum Colour {
+    #[default]
+    None,
+    Jpeg(Vec<u8>),
+    Raw { w: usize, h: usize, step: usize, bgr: bool, data: Vec<u8> },
+}
+
+impl Colour {
+    fn decode(self) -> Option<(usize, usize, Vec<u8>)> {
+        match self {
+            Colour::None => None,
+            Colour::Jpeg(data) => decode_jpeg_rgb(&data),
+            Colour::Raw { w, h, step, bgr, data } => rgb_from_raw(w, h, step, &data, bgr),
+        }
+    }
 }
 
 fn stamp_ns(h: &r2r::std_msgs::msg::Header) -> i64 {
@@ -97,7 +116,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     team7_nodes::spawn_param_services(&mut node, &spawner)?;
     let state = Rc::new(RefCell::new(State {
         cam: None,
-        rgb: None,
+        colour: Colour::None,
         img: GrayImage::new(1, 1),
         det: Detector::new(dp),
         dict,
@@ -209,8 +228,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         // every frame with a marker gets its box on screen: the detections are counted on every frame, so a
         // debug image only every debug_every frames showed the count rising with no box
-        if debug_every > 0 && (s.frames % debug_every == 0 || !s.markers.is_empty()) {
-            let _ = dbg_pub.publish(&debug_image_color(s.rgb.take(), &s.img, &s.markers, &cam, marker_size, header));
+        let colour = std::mem::take(&mut s.colour);
+        if debug_every > 0
+            && (s.frames % debug_every == 0 || !s.markers.is_empty())
+            && dbg_pub.get_inter_process_subscription_count().map_or(true, |n| n > 0)
+        {
+            let _ = dbg_pub.publish(&debug_image_color(colour.decode(), &s.img, &s.markers, &cam, marker_size, header));
         }
     };
 
@@ -222,13 +245,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let images = node.subscribe::<CompressedImage>(&format!("{image_topic}/compressed"), QosProfile::sensor_data())?;
         let mut bad = false;
         spawner.spawn_local(images.ready_chunks(16).for_each(move |mut batch| {
-            let Some(m) = batch.pop() else { return futures::future::ready(()) };
+            let Some(mut m) = batch.pop() else { return futures::future::ready(()) };
             let mut guard = st.borrow_mut();
             let s = &mut *guard;
             s.skipped += batch.len() as u64;
             match decode_jpeg_gray(&m.data) {
                 Some((w, h, gray)) if s.img.set_mono8(w, h, w, &gray) => {
-                    s.rgb = decode_jpeg_rgb(&m.data);
+                    s.colour = Colour::Jpeg(std::mem::take(&mut m.data));
                     handle(s, &m.header)
                 }
                 _ if !bad => {
@@ -243,7 +266,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let images = node.subscribe::<Image>(&image_topic, QosProfile::sensor_data())?;
         let mut bad = false;
         spawner.spawn_local(images.ready_chunks(16).for_each(move |mut batch| {
-            let Some(m) = batch.pop() else { return futures::future::ready(()) };
+            let Some(mut m) = batch.pop() else { return futures::future::ready(()) };
             let mut guard = st.borrow_mut();
             let s = &mut *guard;
             s.skipped += batch.len() as u64;
@@ -251,16 +274,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // colour kept for the debug view, so the box is green on this transport too
             let ok = match m.encoding.as_str() {
                 "mono8" => {
-                    s.rgb = None;
+                    s.colour = Colour::None;
                     s.img.set_mono8(w, h, step, &m.data)
                 }
-                "bgr8" => {
-                    s.rgb = rgb_from_raw(w, h, step, &m.data, true);
-                    s.img.set_color(w, h, step, &m.data, true)
-                }
-                "rgb8" => {
-                    s.rgb = rgb_from_raw(w, h, step, &m.data, false);
-                    s.img.set_color(w, h, step, &m.data, false)
+                enc @ ("bgr8" | "rgb8") => {
+                    let bgr = enc == "bgr8";
+                    let ok = s.img.set_color(w, h, step, &m.data, bgr);
+                    s.colour = Colour::Raw { w, h, step, bgr, data: std::mem::take(&mut m.data) };
+                    ok
                 }
                 _ => false,
             };

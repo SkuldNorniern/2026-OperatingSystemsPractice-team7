@@ -810,8 +810,7 @@ impl Tracker {
         let cam_ok = p.pnp_only_spread > 0.0 && !self.strict_blocked(id)
             && tri.is_some_and(|t| t.spread >= p.pnp_only_spread);
         // confirmed: refine the position from the views whose bearing points at the fused spot
-        let shown = if p.tri_position && tri.is_some() {
-            let t = tri.unwrap();
+        let shown = if let Some(t) = tri.filter(|_| p.tri_position) {
             Fused { x: t.x, y: t.y, sigma: f.sigma, consistency: f.consistency }
         } else if p.ray_agree_m > 0.0 && self.sticky.contains(&id) {
             let agree: Vec<Estimate> = v.iter().filter(|e| perp_dist(e, (f.x, f.y)) <= p.ray_agree_m).copied().collect();
@@ -1354,6 +1353,21 @@ pub fn follow_ratio(v: &[Estimate]) -> Option<f64> {
     let cams: Vec<f64> = views.iter().map(|e| along(e.x - e.range * e.dir.0, e.y - e.range * e.dir.1)).collect();
     let travel = std(&cams);
     (travel >= FOLLOW_MIN_TRAVEL / 2.0).then(|| std(&pts) / travel)
+}
+
+impl LocateParams {
+    /// the marker_mapper node's locate parameters (team7.yaml `marker_mapper`, same keys and defaults)
+    pub fn from_params(p: &impl tb4_core::ParamGet) -> Self {
+        LocateParams {
+    max_range: p.f64("max_range", 4.0),
+    occupied_threshold: p.i64("occupied_threshold", 65) as i8,
+    range_ratio_gate: p.f64("range_ratio_gate", 3.0),
+    allow_pnp_fallback: p.bool("allow_pnp_fallback", true),
+    max_abs_bearing_z: p.f64("max_abs_bearing_z", 0.8),
+    wall_fit_radius: p.f64("wall_fit_radius", 0.2),
+    min_range: p.f64("min_range", 0.3),
+}
+    }
 }
 
 #[cfg(test)]
@@ -2346,20 +2360,5 @@ explorer:
         }
         assert_eq!(t.target(3).unwrap().views, 4);
         assert!((t.target(3).unwrap().x - 7.5).abs() < 1e-9);
-    }
-}
-
-impl LocateParams {
-    /// the marker_mapper node's locate parameters (team7.yaml `marker_mapper`, same keys and defaults)
-    pub fn from_params(p: &impl tb4_core::ParamGet) -> Self {
-        LocateParams {
-    max_range: p.f64("max_range", 4.0),
-    occupied_threshold: p.i64("occupied_threshold", 65) as i8,
-    range_ratio_gate: p.f64("range_ratio_gate", 3.0),
-    allow_pnp_fallback: p.bool("allow_pnp_fallback", true),
-    max_abs_bearing_z: p.f64("max_abs_bearing_z", 0.8),
-    wall_fit_radius: p.f64("wall_fit_radius", 0.2),
-    min_range: p.f64("min_range", 0.3),
-}
     }
 }

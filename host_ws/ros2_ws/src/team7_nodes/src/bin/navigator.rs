@@ -596,18 +596,18 @@ fn tick(
     update_cspace(cfg, s);
     // built even without a goal, so the local MPPI layer is up from the start
     if cfg.mode == Mode::Mppi && s.last_obstacles.elapsed() >= cfg.obstacle_period {
-        update_obstacles(cfg, s, tf, io, &now);
+        update_obstacles(cfg, s, io, &now);
+    }
+    let pose = tf.lookup(&cfg.map_frame, &cfg.base_frame, Stamp::LATEST).map(|t| Pose2::from_isometry(&t));
+    // the local MPPI layer round the robot, once a tick, with or without a goal
+    if let (Some(df), Ok(r)) = (s.obstacles.as_ref(), pose.as_ref()) {
+        let _ = io.local.publish(&local_cost_msg(&cfg.map_frame, df, r.x, r.y, &now));
     }
 
     if s.done && s.goal.is_some() {
         finish(log, s, false, "dropped: mission done");
     }
     let Some(g) = s.goal.as_ref() else {
-        // no goal: still show the local MPPI layer around the robot
-        if let (Some(df), Ok(t)) = (s.obstacles.as_ref(), tf.lookup(&cfg.map_frame, &cfg.base_frame, Stamp::LATEST)) {
-            let r = Pose2::from_isometry(&t);
-            let _ = io.local.publish(&local_cost_msg(&cfg.map_frame, df, r.x, r.y, &now));
-        }
         stop(s, io, cfg, &now);
         return;
     };
@@ -623,8 +623,8 @@ fn tick(
         stop(s, io, cfg, &now);
         return;
     }
-    let robot = match tf.lookup(&cfg.map_frame, &cfg.base_frame, Stamp::LATEST) {
-        Ok(t) => Pose2::from_isometry(&t),
+    let robot = match pose {
+        Ok(r) => r,
         Err(e) => {
             log_warn!(log, "no robot pose: {e}");
             stop(s, io, cfg, &now);
@@ -707,8 +707,8 @@ fn update_cspace(cfg: &Cfg, s: &mut State) {
     }
 }
 
-/// MPPI obstacle field around the scan, global costmap about once a second, local layer
-fn update_obstacles(cfg: &Cfg, s: &mut State, tf: &TfBuffer, io: &Rc<Io>, now: &r2r::builtin_interfaces::msg::Time) {
+/// MPPI obstacle field around the scan, and the global costmap about once a second
+fn update_obstacles(cfg: &Cfg, s: &mut State, io: &Rc<Io>, now: &r2r::builtin_interfaces::msg::Time) {
     s.last_obstacles = Instant::now();
     let global_due = s.last_global.elapsed() >= Duration::from_secs(1);
     let mut global_sent = false;
@@ -749,11 +749,6 @@ fn update_obstacles(cfg: &Cfg, s: &mut State, tf: &TfBuffer, io: &Rc<Io>, now: &
             let _ = io.marks.publish(&r2r::visualization_msgs::msg::MarkerArray { markers: vec![mk] });
         }
         s.obstacles = Some(df);
-        // publish here, not in the MPPI branch: that branch needs a valid path
-        if let (Some(df), Ok(t)) = (s.obstacles.as_ref(), tf.lookup(&cfg.map_frame, &cfg.base_frame, Stamp::LATEST)) {
-            let r = Pose2::from_isometry(&t);
-            let _ = io.local.publish(&local_cost_msg(&cfg.map_frame, df, r.x, r.y, now));
-        }
     }
     if global_sent {
         s.last_global = Instant::now();
@@ -880,9 +875,6 @@ fn control(log: &str, cfg: &Cfg, s: &mut State, io: &Rc<Io>, now: &r2r::builtin_
             s.obstacles = obstacles;
             let traj: Vec<(f64, f64)> = s.mppi.optimal_trajectory().iter().map(|p| (p.x, p.y)).collect();
             let _ = io.traj.publish(&path_msg(&cfg.map_frame, &traj, now));
-            if let Some(df) = s.obstacles.as_ref() {
-                let _ = io.local.publish(&local_cost_msg(&cfg.map_frame, df, robot.x, robot.y, now));
-            }
             if cmd.goal_reached {
                 finish(log, s, true, "reached");
                 stop(s, io, cfg, now);

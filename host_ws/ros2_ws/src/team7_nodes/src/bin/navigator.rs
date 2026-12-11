@@ -70,6 +70,8 @@ struct Goal {
     yaw: Option<f64>,
     started: Instant,
     cancel: bool,
+    /// how long this goal may take: goal_timeout + timeout_per_m * its distance, set on the first tick with a pose
+    limit: Option<Duration>,
 }
 
 struct Cfg {
@@ -79,6 +81,9 @@ struct Cfg {
     replan_period: Duration,
     obstacle_period: Duration,
     goal_timeout: Duration,
+    /// s more per m from the robot to the goal when it starts: 60 s did not cover an 11 m trip (real run 12-11
+    /// 213520: the visit to 42 timed out and was given up); 0 = goal_timeout for every goal
+    timeout_per_m: f64,
     cs: CSpaceParams,
     pp: PlannerParams,
     smooth_iterations: usize,
@@ -295,6 +300,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         replan_period: Duration::from_secs_f64(p.f64("replan_period", 2.0)),
         obstacle_period: Duration::from_secs_f64(p.f64("obstacle_period", 0.2)),
         goal_timeout: Duration::from_secs_f64(p.f64("goal_timeout", 90.0)),
+        timeout_per_m: p.f64("timeout_per_m", 0.0).max(0.0),
         cs: CSpaceParams::from_params(&p),
         pp: PlannerParams::from_params(&p),
         smooth_iterations: p.i64("smooth_iterations", 2) as usize,
@@ -528,7 +534,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // time (the explorer marks them "xy_only"); camera views keep their heading
             let yaw = (handle.goal.behavior_tree != XY_ONLY)
                 .then(|| (2.0 * (q.w * q.z + q.x * q.y)).atan2(1.0 - 2.0 * (q.y * q.y + q.z * q.z)));
-            let g = Goal { x: gp.position.x, y: gp.position.y, yaw, handle: handle.clone(), started: Instant::now(), cancel: false };
+            let g = Goal { x: gp.position.x, y: gp.position.y, yaw, handle: handle.clone(), started: Instant::now(), cancel: false, limit: None };
             log_info!(&log2, "goal ({:.2}, {:.2})", g.x, g.y);
             {
                 let mut s = st.borrow_mut();
@@ -627,7 +633,13 @@ fn tick(
         stop(s, io, cfg, &now);
         return;
     }
-    if started.elapsed() > cfg.goal_timeout {
+    let limit = match (s.goal.as_mut(), pose.as_ref()) {
+        (Some(g), Ok(r)) => *g.limit.get_or_insert_with(|| {
+            cfg.goal_timeout + Duration::from_secs_f64(cfg.timeout_per_m * (gx - r.x).hypot(gy - r.y))
+        }),
+        _ => cfg.goal_timeout,
+    };
+    if started.elapsed() > limit {
         s.abort_msg = "timeout".into();
         finish(log, s, false, "aborted: timeout (timeout)");
         stop(s, io, cfg, &now);

@@ -390,7 +390,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let _ = f.flush();
         }
         let visit_radius = s.visit_radius;
-        let _ = pub_targets.publish(&markers(&s.map_frame, &targets, |id| s.tracker.pending(id), |id| {
+        // barcode-like ids (0, 1023, ...) only once confirmed: as candidates they filled the view with noise
+        let shown: Vec<Target> = targets.iter().filter(|t| t.confirmed || !s.barcode_ids.contains(&t.id)).cloned().collect();
+        let _ = pub_targets.publish(&markers(&s.map_frame, &shown, |id| s.tracker.pending(id), |id| {
             visit_radius <= 0.0 || s.closest.get(&id).is_some_and(|d| *d <= visit_radius)
         }));
         if views_added {

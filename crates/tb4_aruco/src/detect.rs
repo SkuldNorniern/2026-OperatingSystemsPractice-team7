@@ -695,8 +695,8 @@ fn threshold_rows(data: &[u8], ii: &[u32], w: usize, h: usize, r: usize, c: i32,
             let lhs = (row[x] as u32 + cpos) * area;
             row_out[x] = (lhs < sum + cneg * area) as u8;
         }
-        for x in w - r..w {
-            row_out[x] = edge(x);
+        for (x, o) in row_out.iter_mut().enumerate().take(w).skip(w - r) {
+            *o = edge(x);
         }
     }
 }

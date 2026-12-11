@@ -60,6 +60,22 @@ reachable from the laptop. `tunnel` forwards it over SSH instead.
   Then run `restart-bringup`.
 - **Create3 web UI down:** the Create3 is off or still booting.
 
+## Conflicting /cmd_vel publishers
+
+The stock TurtleBot 4 bringup starts `teleop_twist_joy_node`, which publishes `/cmd_vel` next to
+`velocity_guard`. On a robot driven without a joystick, remove it from the Pi's bringup (robot parked):
+
+```bash
+bash host_ws/scripts/disable_joystick.sh
+```
+
+This copies `configure_joystick.py` to the Pi, backs up
+`/opt/ros/jazzy/share/turtlebot4_bringup/launch/joy_teleop.launch.py` as `*.team7-original`, takes the
+joystick node out of it and restarts `turtlebot4.service`. `TB4_USER` / `TB4_HOST` select the Pi
+(default `ubuntu@192.168.185.3`). On the Pi, `sudo python3 ~/configure_joystick.py check` shows the state,
+`remap` keeps the joystick on `/cmd_vel_joystick` instead, and `restore` puts the original back (then
+restart `turtlebot4.service`).
+
 ## Known gaps
 
 - Create3 LED meanings are not in this script. Check the iRobot Create 3

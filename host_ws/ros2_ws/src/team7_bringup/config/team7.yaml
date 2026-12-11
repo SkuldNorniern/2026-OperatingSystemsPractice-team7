@@ -153,8 +153,7 @@ explorer:
     view_standoff_ratio: 0.75 # standoff = 0.75 x the camera range once camera_info is in (250 px: 0.6 m, 500 px: 1.2 m)
     view_max_cells: 40        # wall piece per view (cells): 1.6 m at 0.04 m cells (was 32 at 0.05)
     view_min_cells: 15        # a view closer than view_min_distance needs this many wall cells (0.6 m)
-    plain_wall_length: 2.0    # m: a wall piece this long is plain wall, a glance does for it; pillars and boxes get views face
-                              # by face (real 12-12 011215: 36 views crawling the room walls, the east half never entered)
+    plain_wall_length: 2.0    # m: plain wall from this long, a glance does. pillars and boxes face by face (011215: east half missed)
     glance_range: 4.0         # m, glance reach (20 cm markers: 920 read from 6 m)
     glance_incidence: 1.2     # rad off the wall normal a glance still counts
     floor_view_square: 1.5    # m, floor squares the camera never swept get a camera view (markers on low boxes are not in the
@@ -198,7 +197,7 @@ explorer:
     tour_gain_radius: 0.0     # m, off: the planned route below beat it (sim lab + lab_plus 6 seeds: 51 vs 48 found)
     tour_with_floor: true     # one route over box faces and unseen floor (12-12 024254: the south-west half waited)
     tour_replan: 30.0         # s, follow the route in order, plan again after this
-    tour_frontier_size: 1.5   # m: a frontier this wide still goes before the wall tour (unmapped part left all run, sim lab_plus)
+    tour_frontier_size: 1.5   # m: frontier this wide still before the wall tour (sim lab_plus: unmapped part left all run)
     retry_delay: 1.0          # s, wait after a failed goal (live 2026-11-25: 5 s stops after every NoPath abort; the abort ban zone
                               # keeps the next goal away from the bad area, so no need to wait for the map)
     # approach on sight: a marker marker_mapper holds but has not confirmed (/team7/marker_approach) is looked at

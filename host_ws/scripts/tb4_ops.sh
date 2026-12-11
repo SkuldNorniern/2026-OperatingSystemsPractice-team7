@@ -25,6 +25,7 @@
 #                                   the laptop got about 8 of the camera's 30 frames a second, 0.85 s old (12/09).
 #                                   If the Pi falls behind, a full queue of 10 holds frames about 0.3 s old; 2 keeps
 #                                   the newest (not measured on the robot yet). camera-preview restore puts both back.
+#    tb4_ops.sh camera-mjpeg [SIZE [QUALITY]|check|off]   camera-side JPEG of the SIZE square centre, /oakd/rgb/image_raw/compressed
 #    tb4_ops.sh create3-off         ask the Create3 to power off (/robot_power). Needs a button press to boot again.
 #
 #  Environment (all optional):
@@ -227,6 +228,46 @@ EOS
   esac
 }
 
+# the camera's own MJPEG of the square centre of the 1080P frame (same view as the square preview), published as
+# /oakd/rgb/image_raw/compressed as it comes from the camera: no JPEG work on the Pi. The 900 preview, JPEG'd on the
+# Pi, missed 1 frame in 12 and was 115 ms old (run 12-11 191412). off = publish the video stream no more
+cmd_camera_mjpeg() {
+  case "${1:-check}" in
+    check)
+      rssh "grep -nE 'i_publish_topic|i_publish_compressed|i_low_bandwidth|i_width|i_height|i_set_isp_scale' $OAKD"
+      ;;
+    off)
+      sudo_script <<EOS
+set -e
+sed -i -E 's/^(\s*i_publish_topic:\s*).*/\1false/' $OAKD
+grep -nE 'i_publish_topic' $OAKD
+EOS
+      cmd_restart_bringup
+      ;;
+    ''|*[!0-9]*) die "camera-mjpeg: SIZE [QUALITY] (e.g. 1056 80), check or off" ;;
+    *)
+      local size="$1" q="${2:-80}"
+      [ "$size" -le 1080 ] || die "camera-mjpeg: SIZE at most 1080 (the 1080P frame's height)"
+      # else the camera's encoder stops: 'Width must be multiple of 32 ... for MJPEG'. 1056 is the nearest to 1080
+      [ $((size % 32)) -eq 0 ] || die "camera-mjpeg: SIZE must be a multiple of 32 (e.g. 1056, 896)"
+      sudo_script <<EOS
+set -e
+F=$OAKD
+[ -f "\$F.orig" ] || cp "\$F" "\$F.orig"
+# rgb keys: set when there, else add under i_preview_size
+for kv in i_width:$size i_height:$size i_set_isp_scale:false i_low_bandwidth:true i_low_bandwidth_quality:$q i_publish_topic:true i_publish_compressed:true; do
+  k=\${kv%%:*}; v=\${kv#*:}
+  if grep -qE "^\s*\$k:" "\$F"; then sed -i -E "s/^(\s*\$k:\s*).*/\1\$v/" "\$F"
+  else sed -i -E "s/^(\s*)(i_preview_size:.*)$/\1\2\n\1\$k: \$v/" "\$F"; fi
+done
+grep -nE 'i_publish_topic|i_publish_compressed|i_low_bandwidth|i_width|i_height|i_set_isp_scale' "\$F"
+EOS
+      cmd_restart_bringup
+      echo "the camera starts about 30 s after the bringup; check: ros2 topic hz /oakd/rgb/image_raw/compressed"
+      ;;
+  esac
+}
+
 cmd_camera_queue() {
   case "${1:-check}" in
     check)
@@ -302,6 +343,7 @@ case "${1:-}" in
   tunnel-stop)      cmd_tunnel_stop ;;
   sensors)          shift; cmd_sensors "$@" ;;
   camera-preview)   shift; cmd_camera_preview "$@" ;;
+  camera-mjpeg)     shift; cmd_camera_mjpeg "$@" ;;
   camera-queue)     shift; cmd_camera_queue "$@" ;;
   create3-off)      cmd_create3_off ;;
   set-domain)       cmd_set_domain ;;

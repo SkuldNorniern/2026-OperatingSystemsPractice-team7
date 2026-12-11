@@ -154,6 +154,13 @@ pub struct CoverageParams {
     pub object_axis: f64,
     /// wall cells a box needs to get side views; fewer is lidar noise (people, chair legs)
     pub object_min_cells: usize,
+    /// m: a part of a plain wall sticking out this far from the wall line round it is a pillar, and gets side views
+    /// like a box (its face against the wall gets none). 0 = off
+    pub bump_depth: f64,
+    /// m: the wall line is fitted over the wall within this radius
+    pub bump_window: f64,
+    /// wall cells a pillar needs
+    pub bump_min_cells: usize,
     #[cfg(test)]
     plain_range: bool,
 }
@@ -194,6 +201,9 @@ impl Default for CoverageParams {
             glance_incidence: 1.2,
             object_axis: 0.0,
             object_min_cells: 12,
+            bump_depth: 0.0,
+            bump_window: 1.0,
+            bump_min_cells: 15,
             #[cfg(test)]
             plain_range: false,
         }
@@ -238,6 +248,118 @@ pub struct Coverage {
     faces: std::collections::HashMap<(i64, i64), u8, CellHash>,
     /// map value from which a cell is a wall (CoverageParams::occupied_threshold of the last update)
     occupied: i8,
+}
+
+/// Pillars on plain walls: wall cells facing the room that stand `bump_depth` or more out of the wall line round
+/// them, in touching groups of `bump_min_cells`. The wall line over `bump_window`: its direction from the cells, its
+/// place at the 30th percentile of their offsets toward the room, so the bump itself does not pull it out
+pub(crate) fn bumps(g: &Grid, plain: &[bool], p: &CoverageParams) -> Vec<Vec<usize>> {
+    if p.bump_depth <= 0.0 {
+        return Vec::new();
+    }
+    let (w, h) = (g.meta.width as usize, g.meta.height as usize);
+    let free = |x: i64, y: i64| g.cell_checked(x, y).is_some_and(|c| (0..p.occupied_threshold).contains(&g.get(c)));
+    // plain wall cells with free space next to them, and the way to it
+    let mut edge: Vec<Option<(f64, f64)>> = vec![None; w * h];
+    for i in 0..w * h {
+        if !plain[i] {
+            continue;
+        }
+        let (x, y) = ((i % w) as i64, (i / w) as i64);
+        // a speckle in front of a fuzzy wall is no wall: 2+ wall cells round it
+        let occ = |x: i64, y: i64| g.cell_checked(x, y).is_some_and(|c| g.get(c) >= p.occupied_threshold);
+        if (-1..=1).flat_map(|dy| (-1..=1).map(move |dx| (dx, dy))).filter(|&(dx, dy)| (dx, dy) != (0, 0) && occ(x + dx, y + dy)).count() < 2 {
+            continue;
+        }
+        let (mut fx, mut fy, mut any) = (0.0, 0.0, false);
+        for (dx, dy) in [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)] {
+            if free(x + dx, y + dy) {
+                fx += dx as f64;
+                fy += dy as f64;
+                any = true;
+            }
+        }
+        if any {
+            edge[i] = Some((fx, fy));
+        }
+    }
+    let r = (p.bump_window / g.meta.resolution).ceil() as i64;
+    let mut depth = vec![0.0f64; w * h];
+    for i in 0..w * h {
+        let Some(own) = edge[i] else { continue };
+        let (x, y) = ((i % w) as i64, (i / w) as i64);
+        let mut pts = Vec::new();
+        let (mut nx, mut ny) = own;
+        for dy in -r..=r {
+            for dx in -r..=r {
+                if dx * dx + dy * dy > r * r || x + dx < 0 || y + dy < 0 || x + dx >= w as i64 || y + dy >= h as i64 {
+                    continue;
+                }
+                let j = (y + dy) as usize * w + (x + dx) as usize;
+                if let Some(n) = edge[j] {
+                    pts.push((dx as f64, dy as f64));
+                    nx += n.0;
+                    ny += n.1;
+                }
+            }
+        }
+        if pts.len() < r as usize {
+            continue;
+        }
+        let k = pts.len() as f64;
+        let (mx, my) = (pts.iter().map(|q| q.0).sum::<f64>() / k, pts.iter().map(|q| q.1).sum::<f64>() / k);
+        let (mut sxx, mut syy, mut sxy) = (0.0, 0.0, 0.0);
+        for q in &pts {
+            sxx += (q.0 - mx).powi(2);
+            syy += (q.1 - my).powi(2);
+            sxy += (q.0 - mx) * (q.1 - my);
+        }
+        let t = 0.5 * (2.0 * sxy).atan2(sxx - syy);
+        // normal toward the room
+        let (mut ux, mut uy) = (-t.sin(), t.cos());
+        if ux * nx + uy * ny < 0.0 {
+            (ux, uy) = (-ux, -uy);
+        }
+        let mut offs: Vec<f64> = pts.iter().map(|q| q.0 * ux + q.1 * uy).collect();
+        offs.sort_by(|a, b| a.total_cmp(b));
+        let base = offs[(offs.len() as f64 * 0.3) as usize];
+        // this cell sits at offset 0
+        depth[i] = -base * g.meta.resolution;
+    }
+    // from the cells out bump_depth down its sides to a third of that, near the wall
+    let out_cell: Vec<bool> = depth.iter().map(|&d| d >= p.bump_depth / 3.0).collect();
+    let mut done = vec![false; w * h];
+    let mut groups = Vec::new();
+    let mut q = VecDeque::new();
+    for s in 0..w * h {
+        if depth[s] < p.bump_depth || done[s] {
+            continue;
+        }
+        done[s] = true;
+        q.push_back(s);
+        let mut members = Vec::new();
+        while let Some(i) = q.pop_front() {
+            members.push(i);
+            let (x, y) = ((i % w) as i64, (i / w) as i64);
+            for dy in -2i64..=2 {
+                for dx in -2i64..=2 {
+                    let (a, b) = (x + dx, y + dy);
+                    if a < 0 || b < 0 || a >= w as i64 || b >= h as i64 {
+                        continue;
+                    }
+                    let j = b as usize * w + a as usize;
+                    if out_cell[j] && !done[j] {
+                        done[j] = true;
+                        q.push_back(j);
+                    }
+                }
+            }
+        }
+        if members.len() >= p.bump_min_cells.max(1) {
+            groups.push(members);
+        }
+    }
+    groups
 }
 
 /// the four faces of a cell: step to the neighbour, outward normal angle
@@ -376,7 +498,7 @@ impl Coverage {
     /// a box or pillar: its 4 sides along its own axes, a view for each side the camera axis never met from that side.
     /// A side with no clear spot (against a wall) gets none
     fn side_views(&self, g: &Grid, clearance: &Clearance, piece: &[usize], robot: (f64, f64), p: &CoverageParams, out: &mut Vec<View>) {
-        use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
+        use std::f64::consts::{FRAC_PI_2, TAU};
         let w = g.meta.width as usize;
         let cells: Vec<Cell> = piece.iter().map(|&i| Cell { x: (i % w) as u32, y: (i / w) as u32 }).collect();
         let pts: Vec<(f64, f64)> = cells.iter().map(|&c| g.cell_to_world(c)).collect();
@@ -401,8 +523,9 @@ impl Coverage {
             let dir = theta + k as f64 * FRAC_PI_2;
             let looked = masks.iter().any(|m| {
                 (0..16).any(|b| m & (1 << b) != 0 && {
+                    // 60 deg: a pillar's side can only be seen at an angle, the wall is in the way
                     let c = (b as f64 + 0.5) * TAU / 16.0 - dir;
-                    c.sin().atan2(c.cos()).abs() <= FRAC_PI_4
+                    c.sin().atan2(c.cos()).abs() <= std::f64::consts::FRAC_PI_3
                 })
             });
             if looked {
@@ -725,6 +848,11 @@ impl Coverage {
         if by_side {
             for piece in &pieces {
                 self.side_views(g, &clearance, piece, robot, p, &mut out);
+            }
+            if let Some(pl) = plain.as_ref() {
+                for bump in bumps(g, pl, p) {
+                    self.side_views(g, &clearance, &bump, robot, p, &mut out);
+                }
             }
         }
         out.sort_by(|a, b| (a.distance - 0.2 * a.cells as f64 * g.meta.resolution)
@@ -1133,6 +1261,10 @@ impl CoverageParams {
             glance_incidence: p.f64("glance_incidence", 1.2),
             object_axis: p.f64("object_axis", 0.0),
             object_min_cells: p.i64("object_min_cells", 12) as usize,
+            bump_depth: p.f64("bump_depth", 0.0),
+            bump_window: p.f64("bump_window", 1.0),
+            bump_min_cells: p.i64("bump_min_cells", 15) as usize,
+
             // near-wall rule: a marker must fit in the image (image half fov from camera_info); 0 = off
             marker_half_width: p.f64("camera_marker_half_width", 0.0),
             min_view_depth: p.f64("camera_min_depth", 0.0),
@@ -1656,6 +1788,35 @@ mod tests {
         // turned to it
         cov.update(&g, (3.0, 2.05, 0.0), &p);
         assert!(!cov.views(&g, (3.0, 2.05), &p).iter().any(west), "{:?}", cov.views(&g, (3.0, 2.05), &p));
+    }
+
+    #[test]
+    fn a_pillar_on_the_wall_gets_its_three_open_sides() {
+        // 0.35 m pillar sticking 0.35 m out of the south wall
+        let mut g = room();
+        for y in 1..8 {
+            for x in 58..65 {
+                g.set(Cell { x, y }, 100);
+            }
+        }
+        let p = CoverageParams { range: 1.5, plain_wall_length: 2.0, object_axis: 0.15, bump_depth: 0.15, ..Default::default() };
+        let mut cov = Coverage::new();
+        cov.update(&g, (3.0, 3.0, std::f64::consts::FRAC_PI_2), &p);
+        let at_pillar: Vec<View> =
+            cov.views(&g, (3.0, 3.0), &p).into_iter().filter(|v| v.object && (v.target.0 - 3.05).abs() < 0.4 && v.target.1 < 0.5).collect();
+        // the front, and each side (at an angle: square to it is too near the wall)
+        assert_eq!(at_pillar.len(), 3, "{at_pillar:?}");
+        assert!(at_pillar.iter().any(|v| v.target.1 > 0.33 && (v.yaw + std::f64::consts::FRAC_PI_2).abs() < 0.1), "{at_pillar:?}");
+        assert!(at_pillar.iter().any(|v| v.target.0 < 2.95 && v.x < v.target.0), "{at_pillar:?}");
+        assert!(at_pillar.iter().any(|v| v.target.0 > 3.2 && v.x > v.target.0), "{at_pillar:?}");
+        // standing at each: the pillar is done
+        for v in &at_pillar {
+            cov.update(&g, (v.x, v.y, v.yaw), &p);
+        }
+        assert!(!cov.views(&g, (3.0, 3.0), &p).iter().any(|v| v.object), "{:?}", cov.views(&g, (3.0, 3.0), &p));
+        // off: none
+        let off = CoverageParams { bump_depth: 0.0, ..p };
+        assert!(!cov.views(&g, (3.0, 3.0), &off).iter().any(|v| v.object));
     }
 
     #[test]

@@ -4,7 +4,7 @@ use tb4_core::Pose2;
 
 use crate::world::World;
 
-pub const NAMES: [&str; 4] = ["studio", "studio_glass", "small", "lab"];
+pub const NAMES: [&str; 5] = ["studio", "studio_glass", "small", "lab", "lab_plus"];
 
 pub fn by_name(name: &str) -> Option<World> {
     match name {
@@ -12,6 +12,7 @@ pub fn by_name(name: &str) -> Option<World> {
         "studio_glass" => Some(studio_glass()),
         "small" => Some(small()),
         "lab" => Some(lab()),
+        "lab_plus" => Some(lab_plus()),
         _ => None,
     }
 }
@@ -114,6 +115,46 @@ pub fn lab() -> World {
     w.decoy(1023, (9.0, 2.25), 0.45, (0.0, -1.0), 0.05);
     w.decoy(0, (14.5, 8.5), 0.45, (0.0, 1.0), 0.04);
     w.decoy(703, (5.0, 7.0), 0.6, (0.0, -1.0), 0.06);
+    w
+}
+
+/// `lab` plus the places a wall-following sweep misses, among its desks: a marker on every face of two free-standing
+/// pillars (0.4 m square in the west aisle, 0.8 x 0.25 m slab east of the desks), both side faces of the south wall
+/// pillars, the other side of the north pillar already holding 723, one 0.3 m from each room corner, one on a box
+/// in a tight chair cluster, one on the wall at the back of a 0.7 m gap behind a cabinet
+pub fn lab_plus() -> World {
+    let mut w = lab();
+    w.name = "lab_plus".into();
+    // square pillar in the open west part: all four faces
+    w.rect(2.6, 7.6, 3.0, 8.0);
+    w.marker(101, (2.8, 7.6), 0.3, (0.0, -1.0), 0.10);
+    w.marker(102, (3.0, 7.8), 0.3, (1.0, 0.0), 0.10);
+    w.marker(103, (2.8, 8.0), 0.3, (0.0, 1.0), 0.10);
+    w.marker(104, (2.6, 7.8), 0.3, (-1.0, 0.0), 0.10);
+    // thin slab east of the desks, long side north-south: both broad faces and both narrow ends
+    w.rect(17.0, 2.0, 17.25, 2.8);
+    w.marker(105, (17.0, 2.4), 0.3, (-1.0, 0.0), 0.10);
+    w.marker(106, (17.25, 2.4), 0.3, (1.0, 0.0), 0.10);
+    w.marker(107, (17.125, 2.8), 0.3, (0.0, 1.0), 0.10);
+    w.marker(108, (17.125, 2.0), 0.3, (0.0, -1.0), 0.10);
+    // both side faces of a south wall pillar, the west face of the north one with 723 on its east
+    w.marker(109, (12.0, 0.2), 0.3, (-1.0, 0.0), 0.10);
+    w.marker(110, (12.4, 0.2), 0.3, (1.0, 0.0), 0.10);
+    w.marker(115, (9.5, 10.2), 0.3, (-1.0, 0.0), 0.10);
+    // room corners, 0.3 m along one wall from each
+    w.marker(111, (0.3, 0.0), 0.3, (0.0, 1.0), 0.10);
+    w.marker(112, (19.0, 0.3), 0.3, (-1.0, 0.0), 0.10);
+    w.marker(113, (18.7, 10.5), 0.3, (0.0, -1.0), 0.10);
+    w.marker(114, (0.0, 10.2), 0.3, (1.0, 0.0), 0.10);
+    // box in a chair cluster between the east desks (0.9 m off) and the east wall (0.5 m), its south face open
+    w.rect(17.3, 6.6, 17.7, 7.0);
+    for (x, y) in [(16.7, 6.6), (17.3, 7.4), (18.1, 6.6), (16.7, 7.4), (18.1, 7.4)] {
+        w.legs(x, y, 0.42, 0.42, 0.015);
+    }
+    w.marker(121, (17.5, 6.6), 0.15, (0.0, -1.0), 0.10);
+    // cabinet 0.7 m off the north wall in the north-east, marker on the wall behind it
+    w.rect(16.0, 9.4, 17.6, 9.8);
+    w.marker(123, (16.8, 10.5), 0.3, (0.0, -1.0), 0.10);
     w
 }
 

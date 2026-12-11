@@ -407,6 +407,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         && t.views >= s.approach_min_views
                         && !s.approach_ignore.contains(&t.id)
                         && !s.barcode_ids.contains(&t.id)
+                        // no approach to open floor: an unknown size put 42 3.5x too near (12-11 224112, 213520)
+                        && !s.grid.as_ref().is_some_and(|g| {
+                            tb4_markers::free_round(g, t.x, t.y, s.tracker.params.free_space_clear)
+                        })
                 })
                 .filter_map(|t| {
                     let yaw = s.tracker.facing(t.id, s.grid.as_ref(), s.locate.occupied_threshold)?;

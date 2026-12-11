@@ -79,7 +79,7 @@ DDS to Ethernet and shared memory so Wi-Fi can remain available for internet.
 On another host, configure the same wired address or adjust the XML whitelist.
 Run only one demo at a time; the wrapper holds a process lock to prevent duplicate
 SLAM, navigation, or command publishers. For manual RViz goals, launch with
-`explorer:=none` so autonomous frontier goals do not compete with manual goals.
+`--explorer none` so autonomous frontier goals do not compete with manual goals.
 
 clock sync is needed or TF lookups at image stamps fail. use `Reference/tb4_timesync/`, laptop serves NTP to pi and default subnet already matches the cable.
 `chronyc tracking` on both, offset should be under ~10 ms.
@@ -90,16 +90,16 @@ put robot on start pose then:
 
 ```bash
 host_ws/scripts/run_demo.sh                          # our explorer
-host_ws/scripts/run_demo.sh explorer:=explore_lite   # baseline
-host_ws/scripts/run_demo.sh explorer:=none           # mapping + detection only, drive with teleop
+host_ws/scripts/run_demo.sh --explorer explore_lite  # baseline
+host_ws/scripts/run_demo.sh --explorer none          # mapping + detection only, drive with teleop
 ```
 
 switch stock parts and ours:
 
 ```bash
-run_demo.sh nav:=nav2 slam_backend:=toolbox aruco:=opencv     # all stock (default)
-run_demo.sh nav:=lazy_nav2                                    # our Lazy Theta*, Nav2 RPP follows it
-run_demo.sh nav:=team7 slam_backend:=team7 aruco:=team7       # all ours, Nav2 not started
+run_demo.sh --nav nav2 --slam-backend toolbox --aruco opencv   # all stock
+run_demo.sh --nav lazy_nav2                                    # our Lazy Theta*, Nav2 RPP follows it
+run_demo.sh --nav team7 --slam-backend team7 --aruco team7      # all ours, Nav2 not started (default)
 ```
 
 | arg | values | |
@@ -110,11 +110,11 @@ run_demo.sh nav:=team7 slam_backend:=team7 aruco:=team7       # all ours, Nav2 n
 | `scan_filter` | `true` | /scan -> /scan_filtered (range, median, outlier, deskew) for SLAM |
 
 aruco_opencv needs reliable camera_info, our detector takes both reliable and best effort.
-our detector reads `<camera_topic>/compressed` (jpeg) by default like aruco_opencv. launch arg `marker_dict` sets the dictionary of both detectors, default `ARUCO_ORIGINAL` as in task sheet. our test prints (ids 10, 11) are 6X6_250, so practice runs with them need `marker_dict:=6X6_250`. printable sheet: `make markers` (writes `markers/aruco_original_sheet.pdf`, print at 100 %, check the scale bar). all OpenCV predefined dictionaries work, names as in OpenCV without `DICT_`. bit correction is capped per dictionary so big ones like 4X4_1000 dont match random squares.
+our detector reads `<camera_topic>/compressed` (jpeg) by default like aruco_opencv. launch arg `marker_dict` sets the dictionary of both detectors, default `ARUCO_ORIGINAL` as in task sheet. our test prints (ids 10, 11) are 6X6_250, so practice runs with them need `--marker-dict 6X6_250`. printable sheet: `make markers` (writes `markers/aruco_original_sheet.pdf`, print at 100 %, check the scale bar). all OpenCV predefined dictionaries work, names as in OpenCV without `DICT_`. bit correction is capped per dictionary so big ones like 4X4_1000 dont match random squares.
 depth: `aruco_detector` `depth_topic` (team7.yaml, empty = off) takes a depth image aligned to the RGB camera (16UC1 mm or 32FC1 m, same frame as camera_info, any resolution with the same field of view) and reads each marker's range on its face (inner 80 % of the quad, median, dropped under 50 % valid or over 5 cm spread). marker_mapper (`depth_agree`) then keeps a lidar hit only if it agrees with that range (glass, low boxes), learns the marker's size from it, and places views at the depth range where no lidar surface is. not yet checked on the robot: find the aligned topic first (`ros2 topic list | grep -i depth`, frame must be `oakd_rgb_camera_optical_frame`).
 marker_mapper writes every detection to `observations.csv` in output dir. `cargo run --release -p tb4_markers --example replay -- <run dir> map` reruns tracker on it offline.
 
-in nav:=team7 our MPPI still goes through nav2 velocity_smoother, collision_monitor and velocity_guard (cmd_vel_nav -> cmd_vel_filtered -> cmd_vel), same as nav2 controller. navigator vx_max/wz_max match guard (0.18 m/s, 0.5 rad/s).
+with `--nav team7` our MPPI still goes through nav2 velocity_smoother, collision_monitor and velocity_guard (cmd_vel_nav -> cmd_vel_filtered -> cmd_vel), same as nav2 controller. navigator vx_max/wz_max match guard (0.18 m/s, 0.5 rad/s).
 collision_monitor uses config/collision_monitor_team7.yaml there because there is no local costmap footprint.
 all our nodes have ros2 param services and follow use_sim_time.
 
@@ -145,10 +145,10 @@ For a stationary check that records without undocking, resetting odometry, or
 sending exploration goals:
 
 ```bash
-bash host_ws/scripts/run_demo.sh --no-prepare explorer:=none mission:=false
+bash host_ws/scripts/run_demo.sh --no-prepare --explorer none --mission false
 ```
 
-Use `output_dir:=/path/to/run` for a specific directory, or `record:=false` to
+Use `--output-dir /path/to/run` for a specific directory, or `--no-record` to
 disable recording. Direct `ros2 launch team7_bringup team7.launch.py` also
 records by default, but the wrapper additionally captures setup and console logs.
 
@@ -207,7 +207,7 @@ our parts show up too: Lazy Theta* path (cyan), MPPI predicted trajectory (magen
 | `marker_size` | `0.10` | only for PnP fallback |
 | `time_limit` | `590.0` | seconds |
 | `expected_targets` | `3` | |
-| `target_ids` | `''` | task marker ids, `target_ids:=8,19,29` (run_demo `--target-ids 8,19,29`): other ids never become views. empty = any |
+| `target_ids` | `''` | task marker ids, run_demo `--target-ids 8,19,29`: other ids never become views. empty = any |
 | `use_sim_time` | `false` | `true` for gazebo |
 | `record` | `true` | record an MCAP rosbag |
 | `slam_sync` | `false` | process latest scans asynchronously |

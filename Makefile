@@ -1,32 +1,39 @@
 # Common tasks. Options go through ARGS as --name value flags, e.g.
-#   make demo ARGS="--target-ids 8,19,29 --no-record"
+#   make build
+#   make run ARGS="--target-ids 8,19,29"
+#   make run ARGS="--replay ~/team7_runs/<run>/rosbag_0"
 #   make sim ARGS="--world studio_glass --seed 2 --set perimeter_weight=1"
 #   make eval ARGS="--targets ~/team7_run/targets.csv --truth truth.csv --tol 0.25"
 ARGS ?=
 
-.PHONY: help build test ws demo sim eval markers clean
+.PHONY: help build crates test run stock sim eval markers clean
 
 help:
-	@echo "make build    Rust crates, release"
+	@echo "make build    ROS workspace with the team7 nodes (host_ws/scripts/prep.sh; ARGS=\"--deps\" installs dependencies first)"
+	@echo "make run      team7 run on the robot, or a replay with ARGS=\"--replay BAG_DIR\" (host_ws/scripts/run_demo.sh)"
+	@echo "make stock    the same run on the stock stack (Nav2, slam_toolbox)"
+	@echo "make crates   Rust crates only, release"
 	@echo "make test     Rust crate tests"
-	@echo "make ws       ROS workspace (host_ws/scripts/prep.sh; ARGS=\"--deps\" also installs dependencies)"
-	@echo "make demo     live run on the robot (host_ws/scripts/run_demo.sh ARGS)"
 	@echo "make sim      one closed-loop run in tb4_sim (ARGS: --world --seed --seconds --set name=value)"
 	@echo "make eval     score targets.csv against measured positions (ARGS: --targets --truth [--tol])"
 	@echo "make markers  printable marker sheet, markers/aruco_original_sheet.pdf"
 	@echo "make clean    cargo clean"
+	@echo "run options (ARGS): --target-ids, --explorer, --nav, --no-record, --no-prepare, ... see run_demo.sh --help"
 
 build:
+	bash host_ws/scripts/prep.sh $(ARGS)
+
+run:
+	bash host_ws/scripts/run_demo.sh $(ARGS)
+
+stock:
+	bash host_ws/scripts/run_demo.sh --stock $(ARGS)
+
+crates:
 	cargo build --release
 
 test:
 	cargo test
-
-ws:
-	bash host_ws/scripts/prep.sh $(ARGS)
-
-demo:
-	bash host_ws/scripts/run_demo.sh $(ARGS)
 
 sim:
 	cargo run --release -p tb4_sim --example run -- $(ARGS)

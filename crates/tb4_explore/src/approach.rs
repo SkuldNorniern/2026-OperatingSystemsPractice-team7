@@ -34,6 +34,10 @@ pub struct ApproachParams {
     pub match_radius: f64,
     /// viewpoint clearance from obstacles and unknown (m)
     pub min_clearance: f64,
+    /// m: clearance a slot falls back to when no spot has `min_clearance`, about the robot's radius + 5 cm. In a 1 m
+    /// alcove 0.3 m left one spot, straight in front: 25 views 5 deg apart, the tracker needs 11 (lab sim, id 16
+    /// never confirmed); 0 = no fallback
+    pub tight_clearance: f64,
     pub occupied_threshold: i8,
 }
 
@@ -48,6 +52,7 @@ impl Default for ApproachParams {
             blacklist_duration: 300.0,
             match_radius: 0.5,
             min_clearance: 0.3,
+            tight_clearance: 0.23,
             occupied_threshold: 65,
         }
     }
@@ -169,10 +174,18 @@ pub(crate) fn viewpoints(a: &Approach, g: &Grid, clearance: &DistanceField, p: &
         if *k != 0.0 {
             dirs.extend(TIGHT_SIDE.iter().map(|o| a.facing + k * o));
         }
-        'slot: for (dir, r) in dirs.iter().flat_map(|d| rings.iter().filter(|r| **r <= p.max_standoff).map(move |r| (*d, *r))) {
+        // the usual clearance first, then the tight one: a spot the robot just fits beats no side view
+        let clearances = [p.min_clearance, p.tight_clearance];
+        let mut tries = Vec::new();
+        for &cl in clearances.iter().filter(|&&cl| cl > 0.0 && cl <= p.min_clearance) {
+            for &d in &dirs {
+                tries.extend(rings.iter().filter(|r| **r <= p.max_standoff).map(|&r| (d, r, cl)));
+            }
+        }
+        'slot: for (dir, r, min_clear) in tries {
             let (x, y) = (a.pos.0 + r * dir.cos(), a.pos.1 + r * dir.sin());
             let Some(c) = g.world_to_cell(x, y) else { continue };
-            if !(0..p.occupied_threshold).contains(&g.get(c)) || (clearance.get(c) as f64) < p.min_clearance {
+            if !(0..p.occupied_threshold).contains(&g.get(c)) || (clearance.get(c) as f64) < min_clear {
                 continue;
             }
             // line of sight: nothing until just short of the marker (it may sit on a wall)
@@ -213,6 +226,41 @@ mod tests {
             }
         }
         g
+    }
+
+    #[test]
+    fn a_narrow_alcove_end_gets_side_views_at_the_tight_clearance() {
+        // 0.8 m wide, 3 m deep, at the SLAM map's 0.04 m: no spot is 0.3 m from both walls and off the centre line
+        let meta = GridMeta { width: 90, height: 60, resolution: 0.04, origin_x: 0.0, origin_y: 0.0 };
+        let mut g = Grid::filled(meta, 100);
+        for x in 0..75 {
+            for y in 20..40 {
+                g.set(Cell { x, y }, 0);
+            }
+        }
+        let clearance = DistanceField::from_grid(&g, 65, true);
+        let a = Approach {
+            serial: 0,
+            pos: (2.99, 1.2),
+            facing: std::f64::consts::PI,
+            id: Some(16),
+            present: true,
+            started: None,
+            tried: [false; 3],
+            failures: 0,
+            ignore_until: 0.0,
+        };
+        let strict = ApproachParams { tight_clearance: 0.0, ..ApproachParams::default() };
+        assert!(viewpoints(&a, &g, &clearance, &strict).len() < 3, "side views need the fallback");
+        let vps = viewpoints(&a, &g, &clearance, &ApproachParams::default());
+        assert_eq!(vps.len(), 3, "{vps:?}");
+        // the two side views at least the tracker's 0.2 rad apart
+        let bearing = |v: &Viewpoint| (v.y - a.pos.1).atan2(v.x - a.pos.0);
+        let (b1, b2) = (bearing(&vps[1]), bearing(&vps[2]));
+        assert!((b1 - b2).sin().atan2((b1 - b2).cos()).abs() >= 0.2, "{b1} {b2}");
+        for v in &vps {
+            assert!(clearance.get(g.world_to_cell(v.x, v.y).unwrap()) as f64 >= 0.23 - 1e-6);
+        }
     }
 
     #[test]

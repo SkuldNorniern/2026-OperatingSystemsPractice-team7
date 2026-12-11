@@ -2821,6 +2821,7 @@ impl ExplorerParams {
                     timeout: p.f64("approach_timeout", d.timeout),
                     max_failures: p.i64("approach_max_failures", d.max_failures as i64).max(1) as u32,
                     blacklist_duration: p.f64("approach_blacklist_duration", d.blacklist_duration),
+                    tight_clearance: p.f64("approach_tight_clearance", d.tight_clearance),
                     ..d
                 }
             }),

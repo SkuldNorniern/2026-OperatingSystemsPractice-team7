@@ -45,6 +45,8 @@ pub struct ExplorerParams {
     pub approach_budget: f64,
     /// s, a goal running longer than this is cancelled and blacklisted
     pub goal_timeout: f64,
+    /// s more per m of straight distance to the goal when it was sent (the navigator does the same); 0 = off
+    pub timeout_per_m: f64,
     /// s an approach viewpoint (1-2 m away) may take before it is given up as failed, under goal_timeout; 0 = off.
     /// Live 20261210_212807: single approach views took 44 s and 60 s, the robot held near the start for 3 min
     pub approach_view_timeout: f64,
@@ -171,6 +173,7 @@ impl Default for ExplorerParams {
     fn default() -> Self {
         Self {
             goal_timeout: 60.0,
+            timeout_per_m: 0.0,
             approach_view_timeout: 0.0,
             progress_timeout: 15.0,
             progress_epsilon: 0.1,
@@ -1224,12 +1227,14 @@ impl ExplorerPolicy {
             // ban there blacklisted where the robot stood; replay of 185031: five 60 s waits on turns)
             let turn = a.kind == GoalKind::Turn;
             if !a.cancelling && a.accepted {
+                // a far goal gets more time, as in the navigator (timeout_per_m)
+                let far = p.timeout_per_m * a.start_dist;
                 let limit = if turn {
                     TURN_TIMEOUT
                 } else if a.kind == GoalKind::Approach && p.approach_view_timeout > 0.0 {
-                    p.approach_view_timeout.min(p.goal_timeout)
+                    p.approach_view_timeout.min(p.goal_timeout) + far
                 } else {
-                    p.goal_timeout
+                    p.goal_timeout + far
                 };
                 if now - a.started > limit {
                     abandon = Some((a.goal, CancelReason::Timeout, !turn));
@@ -2857,6 +2862,7 @@ impl ExplorerParams {
         use crate::{ApproachParams, CoverageParams, ExploreParams};
         ExplorerParams {
             goal_timeout: p.f64("goal_timeout", 60.0),
+            timeout_per_m: p.f64("timeout_per_m", 0.0),
             approach_view_timeout: p.f64("approach_view_timeout", 0.0),
             progress_timeout: p.f64("progress_timeout", 15.0),
             closing_timeout: p.f64("closing_timeout", 30.0),

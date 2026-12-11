@@ -216,6 +216,7 @@ explorer:
     approach_timeout: 180.0   # s from the first approach goal: three viewpoints x goal_timeout 60 s (was 90, so one slow view used it all)
     approach_max_failures: 3  # failed viewpoints before giving up: all three approach views get tried (was 2)
     approach_seen_max: 3.0    # m: "back where it was seen" only from this near (12-12 024254: 7 m drives for 920 and 16)
+    approach_once: true       # one straight-on look per marker, then never again (041244: 920 approached 6 times)
     approach_blacklist_duration: 300.0  # s a given-up marker is ignored, so a decoy cannot trap the robot
 
 velocity_guard:

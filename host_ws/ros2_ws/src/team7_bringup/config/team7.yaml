@@ -98,6 +98,7 @@ explorer:
     base_frame: base_link
     period: 0.25              # s per explorer tick (ticks also on every goal result); decide takes <= 30 ms
     goal_timeout: 75.0       # s per goal; above the navigator's 60 s so the navigator's limit applies
+    timeout_per_m: 5.0       # s more per m to the goal (as the navigator): an 11 m visit trip timed out at 60 s (real 12-11 213520)
     approach_budget: 180.0   # s of approach trips for the whole run (3 min of marker search, per the task); 0 = no limit
     progress_timeout: 15.0    # s without 0.1 m of movement: give the goal up (field runs lost 30 s per stuck goal)
     closing_timeout: 30.0     # s without getting 0.25 m closer to the goal: give it up (live 2026-11-25: 3 goals behind a
@@ -291,6 +292,8 @@ navigator:
                               # from the heading and 1 m of it is still free. Real 12-11 183056: chair legs on the route, the new
                               # way round the other side, full-rate spins from 0.3 m/s (4x). Sim: never triggers, no change
     goal_timeout: 60.0       # s per goal: a view or frontier that takes longer is cancelled (the explorer progress check cancels stuck goals at 15 s)
+    timeout_per_m: 5.0       # s more per m from the robot to the goal at its start: 11 m gets 115 s (real 12-11 213520: the visit to
+                             # 42, 11 m away, timed out at 60 s and was given up)
     smooth_iterations: 2
     use_scan_obstacles: true
     mppi_samples: 1000

@@ -27,10 +27,8 @@
 #                                   the newest (not measured on the robot yet). camera-preview restore puts both back.
 #    tb4_ops.sh camera-mjpeg [SIZE [QUALITY]|check|off]   camera-side JPEG of the SIZE square centre, /oakd/rgb/image_raw/compressed
 #    tb4_ops.sh net-buffers [check|set|restore]
-#                                   Pi socket buffers (/etc/sysctl.d/60-team7-net.conf): 4 MB max, 1 MB default, so Fast
-#                                   DDS on the Pi sends 30 x 96 kB camera frames a second without a full 208 kB buffer
-#                                   (run 12-11 213520: odom, scan and camera stalled together 0.3-0.6 s a dozen times).
-#                                   Applied now for new sockets; the bringup picks it up at its next start or boot.
+#                                   Pi socket buffers 4 MB max, 1 MB default (/etc/sysctl.d/60-team7-net.conf).
+#                                   bringup uses it after its next start or boot
 #    tb4_ops.sh create3-off         ask the Create3 to power off (/robot_power). Needs a button press to boot again.
 #
 #  Environment (all optional):

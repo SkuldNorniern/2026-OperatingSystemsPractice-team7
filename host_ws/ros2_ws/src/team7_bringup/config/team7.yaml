@@ -158,6 +158,7 @@ explorer:
     glance_incidence: 1.2     # rad off the wall normal a glance still counts
     object_axis: 0.15         # rad: a box or pillar face counts only within 9 deg of the camera axis, so it gets turned to
                               # (sim 6 seeds: 52 vs 47 found)
+    object_min_cells: 40      # boxes in 041244 were 113-145 cells; 12-27 were table legs, chairs and people
     floor_view_square: 1.5    # m, floor squares the camera never swept get a camera view (markers on low boxes are not in the
                               # lidar map; live 20261209_174713 never looked into the desk area mid-room). 0 = off
     floor_view_min_cells: 400 # unswept free cells a square needs (0.64 m2 at 0.04 m cells)

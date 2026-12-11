@@ -12,6 +12,7 @@
 #   Environment:
 #     TB4_CUR     the Pi's current address, for `robot` (from `find`). Required for robot mode.
 #     TB4_USER    default ubuntu
+#     TB4_PW      robot password, default turtlebot4 (vendor default)
 #     IFACE       laptop wired port, default: first ethernet device NetworkManager knows
 #     TB4_ETH     the Pi's ethernet port, default eth0
 #     SUBNET      subnet for find, default 192.168.185.0/24
@@ -25,6 +26,13 @@ TB4_IP=192.168.185.3
 LAPTOP_IP=192.168.185.10
 TB4_USER="${TB4_USER:-ubuntu}"
 TB4_ETH="${TB4_ETH:-eth0}"
+export TB4_PW="${TB4_PW:-turtlebot4}"
+# ssh/scp read the robot password from an askpass helper, removed on exit
+askpass=$(mktemp)
+trap 'rm -f "$askpass"' EXIT
+printf '#!/bin/sh\nprintf "%%s\\n" "$TB4_PW"\n' > "$askpass"
+chmod 700 "$askpass"
+export SSH_ASKPASS="$askpass" SSH_ASKPASS_REQUIRE=force
 SUBNET="${SUBNET:-192.168.185.0/24}"
 CON_NAME=team7-tb4
 MODE="${1:-}"; shift || true
@@ -123,7 +131,7 @@ do_robot() {
   read -r ans; [ "$ans" = yes ] || { rm -f "$tmp"; die "aborted"; }
   scp -o StrictHostKeyChecking=accept-new "$tmp" "$TB4_USER@$TB4_CUR:/tmp/team7-netpatch.sh"
   rm -f "$tmp"
-  ssh -t -o StrictHostKeyChecking=accept-new "$TB4_USER@$TB4_CUR" "sudo bash /tmp/team7-netpatch.sh; rm -f /tmp/team7-netpatch.sh" || true
+  printf '%s\n' "$TB4_PW" | ssh -o StrictHostKeyChecking=accept-new "$TB4_USER@$TB4_CUR" "sudo -S -p '' bash /tmp/team7-netpatch.sh; rm -f /tmp/team7-netpatch.sh" || true
   echo "[*] next: check from the laptop with: patch.sh verify   (the Pi may take 30 s to come back)"
 }
 

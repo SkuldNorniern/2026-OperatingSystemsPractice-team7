@@ -272,6 +272,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return futures::future::ready(());
             }
         };
+        // how close the camera has come to each confirmed marker; the first time inside visit_radius is logged.
+        // Before the turn filter: a visit needs no sharp frame, and 4 in 071551 was stood at 0.8 m while turning
+        let origin = cam * Point3::origin();
+        if s.visit_radius > 0.0 {
+            for t in s.tracker.targets().iter().filter(|t| t.confirmed) {
+                let d = (t.x - origin.x).hypot(t.y - origin.y);
+                let was = s.closest.get(&t.id).copied().unwrap_or(f64::INFINITY);
+                if d < was {
+                    s.closest.insert(t.id, d);
+                    if was > s.visit_radius && d <= s.visit_radius {
+                        log_info!(&log2, "visited marker {} at {:.2} m", t.id, d);
+                    }
+                }
+            }
+        }
         // camera heading 0.15 s earlier: a fast turn smears the bearing by the image delay
         let fwd_yaw = |t: &tb4_core::nalgebra::Isometry3<f64>| {
             let f = t.rotation * tb4_core::nalgebra::Vector3::z();
@@ -287,7 +302,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return futures::future::ready(());
             }
         }
-        let origin = cam * Point3::origin();
         let before: Vec<i64> = s.tracker.confirmed().iter().map(|t| t.id).collect();
         let mut views_added = false;
         for m in &det.markers {
@@ -348,19 +362,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         let targets = s.tracker.targets();
-        // how close the camera has come to each confirmed marker; the first time inside visit_radius is logged
-        if s.visit_radius > 0.0 {
-            for t in targets.iter().filter(|t| t.confirmed) {
-                let d = (t.x - origin.x).hypot(t.y - origin.y);
-                let was = s.closest.get(&t.id).copied().unwrap_or(f64::INFINITY);
-                if d < was {
-                    s.closest.insert(t.id, d);
-                    if was > s.visit_radius && d <= s.visit_radius {
-                        log_info!(&log2, "visited marker {} at {:.2} m", t.id, d);
-                    }
-                }
-            }
-        }
         let seen_unconfirmed = det.markers.iter().any(|m| {
             targets.iter().any(|t| t.id == m.marker_id as i64 && !t.confirmed)
         });

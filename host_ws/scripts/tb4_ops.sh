@@ -194,7 +194,7 @@ OAKD=/opt/ros/jazzy/share/turtlebot4_bringup/config/oakd_pro.yaml
 cmd_camera_preview() {
   case "${1:-check}" in
     check)
-      rssh "grep -nE 'i_preview_size|i_width|i_height' $OAKD" || echo "oakd_pro.yaml: no i_preview_size line"
+      rssh "grep -nE 'i_preview_size|i_width|i_height|i_set_isp_scale' $OAKD" || echo "oakd_pro.yaml: no i_preview_size line"
       ;;
     restore)
       sudo_script <<EOS
@@ -212,11 +212,14 @@ set -e
 F=$OAKD
 [ -f "\$F.orig" ] || cp "\$F" "\$F.orig"
 sed -i -E 's/^(\s*i_preview_size:\s*)[0-9]+/\1$size/' "\$F"
-# the square preview is cut from the i_width x i_height frame: over 720 it needs the full 1080P frame, else it is upscaled
+# the square preview is cut from the i_width x i_height frame: over 720 it needs the full 1080P frame, and the
+# driver's isp scale (2/3 by default, 1080P -> 720) off, else the camera dies: 'video' bigger than (1280, 720)
 if [ $size -gt 720 ]; then
   sed -i -E 's/^(\s*i_width:\s*)[0-9]+/\11920/; s/^(\s*i_height:\s*)[0-9]+/\11080/' "\$F"
+  grep -q 'i_set_isp_scale' "\$F" || sed -i -E 's/^(\s*)(i_preview_size:.*)$/\1\2\n\1i_set_isp_scale: false/' "\$F"
+  sed -i -E 's/^(\s*i_set_isp_scale:\s*).*/\1false/' "\$F"
 fi
-grep -nE 'i_preview_size|i_width|i_height' "\$F"
+grep -nE 'i_preview_size|i_width|i_height|i_set_isp_scale' "\$F"
 EOS
       cmd_restart_bringup
       echo "the camera starts about 30 s after the bringup; check: ros2 topic hz /oakd/rgb/preview/image_raw/compressed"

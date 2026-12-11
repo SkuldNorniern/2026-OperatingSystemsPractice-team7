@@ -236,6 +236,20 @@ fn cost_multiplier(d: f64, p: &CSpaceParams) -> f32 {
     (1.0 + p.cost_weight * s) as f32
 }
 
+impl CSpaceParams {
+    /// the navigator node's planning space (team7.yaml `navigator`, same keys and defaults)
+    pub fn from_params(p: &impl tb4_core::ParamGet) -> Self {
+        CSpaceParams {
+            robot_radius: p.f64("robot_radius", 0.18),
+            safety_margin: p.f64("safety_margin", 0.05),
+            occupied_threshold: p.i64("occupied_threshold", 65) as i8,
+            unknown_is_obstacle: p.bool("unknown_is_obstacle", false),
+            cost_scaling_dist: p.f64("cost_scaling_dist", 0.5),
+            cost_weight: p.f64("cost_weight", 2.0),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,19 +374,5 @@ mod tests {
         assert!(a > b && b > 1.0);
         assert_eq!(cost_multiplier(0.6, &p), 1.0);
         assert_eq!(cost_multiplier(f64::INFINITY, &p), 1.0);
-    }
-}
-
-impl CSpaceParams {
-    /// the navigator node's planning space (team7.yaml `navigator`, same keys and defaults)
-    pub fn from_params(p: &impl tb4_core::ParamGet) -> Self {
-        CSpaceParams {
-            robot_radius: p.f64("robot_radius", 0.18),
-            safety_margin: p.f64("safety_margin", 0.05),
-            occupied_threshold: p.i64("occupied_threshold", 65) as i8,
-            unknown_is_obstacle: p.bool("unknown_is_obstacle", false),
-            cost_scaling_dist: p.f64("cost_scaling_dist", 0.5),
-            cost_weight: p.f64("cost_weight", 2.0),
-        }
     }
 }

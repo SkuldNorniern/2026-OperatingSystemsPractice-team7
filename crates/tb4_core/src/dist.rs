@@ -298,7 +298,7 @@ mod tests {
     fn threaded_transform_matches_brute_force() {
         // big enough for the threaded path, odd sizes so the line chunks do not divide evenly
         let mut g = grid(251, 203);
-        assert!(251 * 203 >= PARALLEL_CELLS);
+        const { assert!(251 * 203 >= PARALLEL_CELLS) };
         for i in 0..17u32 {
             g.set(Cell { x: (i * 37) % 251, y: (i * 53 + 11) % 203 }, 100);
         }

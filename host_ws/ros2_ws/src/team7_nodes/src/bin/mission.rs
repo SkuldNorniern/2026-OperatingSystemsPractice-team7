@@ -23,6 +23,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let p = Params(&node);
     let expected = p.i64("expected_targets", 3) as usize;
     let time_limit = Duration::from_secs_f64(p.f64("time_limit", 590.0));
+    // done only when every expected target is also visited (the robot came within 1 m: marker_mapper's visit_radius)
+    let require_visit = p.bool("require_visit", false);
     let autosave_period = Duration::from_secs_f64(p.f64("autosave_period", 60.0));
     let out_dir = team7_nodes::expand_home(&p.string("output_dir", "~/team7_run"));
     let map_name = p.string("map_name", "map");
@@ -58,6 +60,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = pub_state.publish(&r2r::std_msgs::msg::String { data: "RUNNING".into() });
         log_info!(&log, "mission started: {expected} targets, {:.0} s limit, output {}", time_limit.as_secs_f64(), out_dir.display());
         let mut last_count = 0;
+        let mut last_visited = 0;
         loop {
             if timer.tick().await.is_err() {
                 return;
@@ -73,8 +76,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             {
                 saver = None;
             }
-            if n >= expected || elapsed >= time_limit {
-                let why = if n >= expected { "all targets found" } else { "time limit" };
+            let visited = found.borrow().visited();
+            if visited != last_visited {
+                log_info!(&log, "{visited}/{expected} targets visited at {:.1} s", elapsed.as_secs_f64());
+                last_visited = visited;
+            }
+            let all = n >= expected && (!require_visit || visited >= expected);
+            if all || elapsed >= time_limit {
+                let why = if all { "all targets found" } else { "time limit" };
                 log_info!(&log, "DONE ({why}) after {:.1} s with {n}/{expected} targets", elapsed.as_secs_f64());
                 let _ = pub_state.publish(&r2r::std_msgs::msg::String { data: "DONE".into() });
                 let _ = pub_resume.publish(&r2r::std_msgs::msg::Bool { data: false });

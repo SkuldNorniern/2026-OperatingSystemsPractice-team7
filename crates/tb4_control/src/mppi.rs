@@ -482,9 +482,9 @@ impl Mppi {
         if p.direct_turn_gain > 0.0
             && let Some(e) = turn_err
         {
-            // the turn toward a new path steps too: a continuous turn blurred the camera the whole way round (field
-            // read rate 63-85 % still, 2-23 % above 0.3 rad/s), the holds give it sharp frames each 0.6 rad
-            if (align || self.rotating) && let Some(cmd) = self.turn_step_hold(state, e) {
+            // only the final heading steps: stepping the turn toward a new path too stood the robot beside chair legs
+            // in the collision monitor's circle, 16 stops and 170 s still in 8 runs, no marker more (lab_plus sim)
+            if align && let Some(cmd) = self.turn_step_hold(state, e) {
                 return cmd;
             }
             return self.direct_turn(state, e);

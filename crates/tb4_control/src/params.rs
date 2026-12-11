@@ -117,7 +117,7 @@ impl Default for MppiParams {
             rotate_min_clearance: 0.0,
             direct_turn_gain: 1.5,
             direct_turn_min: 0.3,
-            turn_step: 0.6,
+            turn_step: 0.0,
             turn_hold: 0.5,
             smoothing: true,
             v_deadband: 0.005,
@@ -287,7 +287,7 @@ impl MppiParams {
             // rad/s per rad: turns in place are commanded the short way, not sampled; 0 = sampled (old behaviour)
             direct_turn_gain: p.f64("direct_turn_gain", 1.5),
             direct_turn_min: p.f64("direct_turn_min", 0.3),
-            turn_step: p.f64("turn_step", 0.6),
+            turn_step: p.f64("turn_step", 0.0),
             turn_hold: p.f64("turn_hold", 0.5),
             ..MppiParams::default()
         }

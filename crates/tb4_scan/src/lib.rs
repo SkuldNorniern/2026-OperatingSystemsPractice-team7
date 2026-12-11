@@ -225,9 +225,9 @@ mod tests {
         let (f, st) = filter(&s, &old);
         assert!((f.ranges[180] - room(2.0).ranges[180]).abs() < 0.01, "{}", f.ranges[180]);
         let mut s2 = room(2.0);
-        for i in 0..360 {
+        for (i, r) in s2.ranges.iter_mut().enumerate().take(360) {
             if i != 200 {
-                s2.ranges[i] = f32::INFINITY;
+                *r = f32::INFINITY;
             }
         }
         let (f2, st2) = filter(&s2, &ScanParams { median_window: 1, ..old.clone() });
@@ -250,9 +250,9 @@ mod tests {
         assert_eq!(st.isolated, 0);
         // a lone return in open space (no neighbours at all) within range is kept too
         let mut s2 = room(2.0);
-        for i in 0..360 {
+        for (i, r) in s2.ranges.iter_mut().enumerate().take(360) {
             if i != 200 {
-                s2.ranges[i] = f32::INFINITY;
+                *r = f32::INFINITY;
             }
         }
         let (f2, _) = filter(&s2, &p);
@@ -273,9 +273,9 @@ mod tests {
         assert!(st.isolated >= 1);
         // lone return beyond spike_max_range: treated as noise as before
         let mut s3 = room(6.0);
-        for i in 0..360 {
+        for (i, r) in s3.ranges.iter_mut().enumerate().take(360) {
             if i != 50 {
-                s3.ranges[i] = f32::INFINITY;
+                *r = f32::INFINITY;
             }
         }
         s3.ranges[50] = 4.0;
@@ -290,11 +290,11 @@ mod tests {
         let truth = room(2.0);
         let n = truth.ranges.len();
         let mut skewed = truth.clone();
-        for i in 0..n {
+        for (i, r) in skewed.ranges.iter_mut().enumerate() {
             let t = i as f64 * truth.time_increment;
             let world_ang = truth.angle_min + i as f64 * truth.angle_increment + w * t;
             let h = 2.0;
-            skewed.ranges[i] = (h / world_ang.cos().abs().max(world_ang.sin().abs())) as f32;
+            *r = (h / world_ang.cos().abs().max(world_ang.sin().abs())) as f32;
         }
         let fixed = deskew(&skewed, 0.0, w, false);
         let err = |s: &Scan| -> f32 {

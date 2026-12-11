@@ -130,6 +130,8 @@ pub struct ExplorerParams {
     /// start, SLAM has no pose yet, and the turn cost 5 s for nothing (real run 12-11 205026: turned at 4.1 s,
     /// pose came at 5 s, frontiers right after); 0 = turn at once
     pub spin_grace: f64,
+    /// s from the first decision after which unseen walls come before frontiers (see tour_time); 0 = off
+    pub coverage_after: f64,
     /// a frontier goal this close whose frontier has started to disappear is replaced by the next
     /// one, so the robot does not stop at it. With the frontier still open the goal is finished:
     /// switching then made two goals swap for 8 min in the sim studio.
@@ -227,6 +229,7 @@ impl Default for ExplorerParams {
             look_turn_max_extra: std::f64::consts::TAU,
             look_around_turns: 3,
             spin_grace: 0.0,
+            coverage_after: 0.0,
             preempt_distance: 0.5,
             switch_cooldown: 20.0,
             switch_max_turn: std::f64::consts::PI,
@@ -1383,7 +1386,12 @@ impl ExplorerPolicy {
             // detours and look-round turns are for the mapping phase, while frontiers remain: after it, checked before
             // the tour, they crawled the walls ~1 m per stop with one or two turns between (lab sim, 600 px camera:
             // 160-415 s along the south wall), and the tour hardly chose
-            let next = pick();
+            // coverage first: after coverage_after s the lidar has the room, and the camera still has to see its walls.
+            // Small frontiers in the clutter kept the robot in one half until 235 s and the tour never started (real run
+            // 12-11 211947: the west half never driven, 723 there missed). Frontiers wait until no unseen wall is left
+            let t_start = *self.first_decide.get_or_insert(now);
+            let tour_time = p.coverage_after > 0.0 && now - t_start >= p.coverage_after && views.iter().any(|v| !v.floor);
+            let next = if tour_time { None } else { pick() };
             let mapping = next.is_some();
             // the heading the robot turns to anyway for the next frontier goal
             let toward = next.map(|f| ((f.goal.1 - robot.y).atan2(f.goal.0 - robot.x), p.look_turn_max_extra));
@@ -1443,7 +1451,7 @@ impl ExplorerPolicy {
                     v.x, v.y, v.cells, v.distance
                 )));
                 ((v.x, v.y), v.yaw, Some(v.target), GoalKind::View)
-            } else if let Some(f) = pick() {
+            } else if let Some(f) = (!tour_time).then(pick).flatten() {
                 let yaw = (f.centroid.1 - f.goal.1).atan2(f.centroid.0 - f.goal.0);
                 out.push(Action::Info(format!(
                     "new goal ({:.2}, {:.2}) yaw={yaw:.2}, frontier {:.1} m, free-space path {:.1} m, score {:.2}",
@@ -2904,6 +2912,7 @@ impl ExplorerParams {
             look_turn_max_extra: p.f64("look_turn_max_extra", std::f64::consts::TAU),
             look_around_turns: p.i64("look_around_turns", 3).max(0) as u32,
             spin_grace: p.f64("spin_grace", 0.0),
+            coverage_after: p.f64("coverage_after", 0.0),
             preempt_distance: p.f64("preempt_distance", 0.5),
             switch_cooldown: p.f64("switch_cooldown", 20.0),
             // rad: a mid-drive switch only takes a goal this close to the heading; PI = off

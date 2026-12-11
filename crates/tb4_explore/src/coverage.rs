@@ -253,7 +253,8 @@ pub struct Coverage {
 /// Pillars on plain walls: wall cells facing the room that stand `bump_depth` or more out of the wall line round
 /// them, in touching groups of `bump_min_cells`. The wall line over `bump_window`: its direction from the cells, its
 /// place at the 30th percentile of their offsets toward the room, so the bump itself does not pull it out
-pub(crate) fn bumps(g: &Grid, plain: &[bool], p: &CoverageParams) -> Vec<Vec<usize>> {
+/// each with the wall's normal toward the room, as an angle
+pub(crate) fn bumps(g: &Grid, plain: &[bool], p: &CoverageParams) -> Vec<(Vec<usize>, f64)> {
     if p.bump_depth <= 0.0 {
         return Vec::new();
     }
@@ -285,6 +286,7 @@ pub(crate) fn bumps(g: &Grid, plain: &[bool], p: &CoverageParams) -> Vec<Vec<usi
     }
     let r = (p.bump_window / g.meta.resolution).ceil() as i64;
     let mut depth = vec![0.0f64; w * h];
+    let mut normal = vec![(0.0f64, 0.0f64); w * h];
     for i in 0..w * h {
         let Some(own) = edge[i] else { continue };
         let (x, y) = ((i % w) as i64, (i / w) as i64);
@@ -325,6 +327,7 @@ pub(crate) fn bumps(g: &Grid, plain: &[bool], p: &CoverageParams) -> Vec<Vec<usi
         let base = offs[(offs.len() as f64 * 0.3) as usize];
         // this cell sits at offset 0
         depth[i] = -base * g.meta.resolution;
+        normal[i] = (ux, uy);
     }
     // groups of the cells out bump_depth, then their sides down toward the wall (a third of that) within 0.4 m:
     // grown freely, a fuzzy wall carried a pillar's group a metre and more along it (051022)
@@ -376,7 +379,8 @@ pub(crate) fn bumps(g: &Grid, plain: &[bool], p: &CoverageParams) -> Vec<Vec<usi
             }
         }
         if members.len() >= p.bump_min_cells.max(1) {
-            groups.push(members);
+            let (nx, ny) = members.iter().fold((0.0, 0.0), |a, &i| (a.0 + normal[i].0, a.1 + normal[i].1));
+            groups.push((members, ny.atan2(nx)));
         }
     }
     groups
@@ -517,7 +521,8 @@ impl Coverage {
 
     /// a box or pillar: its 4 sides along its own axes, a view for each side the camera axis never met from that side.
     /// A side with no clear spot (against a wall) gets none
-    fn side_views(&self, g: &Grid, clearance: &Clearance, piece: &[usize], robot: (f64, f64), p: &CoverageParams, out: &mut Vec<View>) {
+    /// `axis`: a pillar's wall normal; a box gets the turn of its smallest bounding box
+    fn side_views(&self, g: &Grid, clearance: &Clearance, piece: &[usize], axis: Option<f64>, robot: (f64, f64), p: &CoverageParams, out: &mut Vec<View>) {
         use std::f64::consts::{FRAC_PI_2, TAU};
         let w = g.meta.width as usize;
         let cells: Vec<Cell> = piece.iter().map(|&i| Cell { x: (i % w) as u32, y: (i / w) as u32 }).collect();
@@ -537,11 +542,22 @@ impl Coverage {
             }
             (u1 - u0) * (v1 - v0)
         };
-        let theta = (0..18).map(|k| k as f64 * FRAC_PI_2 / 18.0).min_by(|a, b| area(*a).total_cmp(&area(*b))).unwrap_or(0.0);
+        // a pillar's own box: a T one came out 45 deg off, its front looks then counted for a side (051022)
+        let theta = axis.unwrap_or_else(|| (0..18).map(|k| k as f64 * FRAC_PI_2 / 18.0).min_by(|a, b| area(*a).total_cmp(&area(*b))).unwrap_or(0.0));
         let masks: Vec<u16> = cells.iter().map(|&c| self.looks.get(&self.key_of(g, c)).copied().unwrap_or(0)).collect();
+        // a pillar's sides: only its outer half, the rest is the wall it stands on
+        let (o_min, o_max) = pts.iter().map(|q| uv(*q, theta).0).fold((f64::MAX, f64::MIN), |a, o| (a.0.min(o), a.1.max(o)));
         for k in 0..4 {
+            if axis.is_some() && k == 2 {
+                continue;
+            }
             let dir = theta + k as f64 * FRAC_PI_2;
-            let looked = masks.iter().any(|m| {
+            let side: Vec<usize> = (0..pts.len())
+                .filter(|&i| axis.is_none() || k == 0 || uv(pts[i], theta).0 >= 0.5 * (o_min + o_max))
+                .collect();
+            // only the side's own cells: a look at the front was no look at a side
+            let far = side.iter().map(|&i| uv(pts[i], dir).0).fold(f64::MIN, f64::max);
+            let looked = side.iter().filter(|&&i| uv(pts[i], dir).0 >= far - 0.15).map(|&i| masks[i]).any(|m| {
                 (0..16).any(|b| m & (1 << b) != 0 && {
                     // 60 deg: a pillar's side can only be seen at an angle, the wall is in the way
                     let c = (b as f64 + 0.5) * TAU / 16.0 - dir;
@@ -552,7 +568,7 @@ impl Coverage {
                 continue;
             }
             // the side's middle: furthest out that way, near its axis
-            let Some(&target) = pts.iter().max_by(|a, b| {
+            let Some(target) = side.iter().map(|&i| pts[i]).max_by(|a, b| {
                 let s = |q: &(f64, f64)| {
                     let (u, v) = uv(*q, dir);
                     u - v.abs()
@@ -867,11 +883,11 @@ impl Coverage {
         }
         if by_side {
             for piece in &pieces {
-                self.side_views(g, &clearance, piece, robot, p, &mut out);
+                self.side_views(g, &clearance, piece, None, robot, p, &mut out);
             }
             if let Some(pl) = plain.as_ref() {
-                for bump in bumps(g, pl, p) {
-                    self.side_views(g, &clearance, &bump, robot, p, &mut out);
+                for (bump, normal) in bumps(g, pl, p) {
+                    self.side_views(g, &clearance, &bump, Some(normal), robot, p, &mut out);
                 }
             }
         }

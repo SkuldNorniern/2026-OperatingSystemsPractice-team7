@@ -326,13 +326,16 @@ pub(crate) fn bumps(g: &Grid, plain: &[bool], p: &CoverageParams) -> Vec<Vec<usi
         // this cell sits at offset 0
         depth[i] = -base * g.meta.resolution;
     }
-    // from the cells out bump_depth down its sides to a third of that, near the wall
-    let out_cell: Vec<bool> = depth.iter().map(|&d| d >= p.bump_depth / 3.0).collect();
+    // groups of the cells out bump_depth, then their sides down toward the wall (a third of that) within 0.4 m:
+    // grown freely, a fuzzy wall carried a pillar's group a metre and more along it (051022)
+    let strong = |i: usize| depth[i] >= p.bump_depth;
+    let weak = |i: usize| depth[i] >= p.bump_depth / 3.0;
+    let reach = (0.4 / g.meta.resolution).ceil() as i64;
     let mut done = vec![false; w * h];
     let mut groups = Vec::new();
     let mut q = VecDeque::new();
     for s in 0..w * h {
-        if depth[s] < p.bump_depth || done[s] {
+        if !strong(s) || done[s] {
             continue;
         }
         done[s] = true;
@@ -348,9 +351,26 @@ pub(crate) fn bumps(g: &Grid, plain: &[bool], p: &CoverageParams) -> Vec<Vec<usi
                         continue;
                     }
                     let j = b as usize * w + a as usize;
-                    if out_cell[j] && !done[j] {
+                    if strong(j) && !done[j] {
                         done[j] = true;
                         q.push_back(j);
+                    }
+                }
+            }
+        }
+        let core = members.len();
+        for k in 0..core {
+            let (x, y) = ((members[k] % w) as i64, (members[k] / w) as i64);
+            for dy in -reach..=reach {
+                for dx in -reach..=reach {
+                    let (a, b) = (x + dx, y + dy);
+                    if dx * dx + dy * dy > reach * reach || a < 0 || b < 0 || a >= w as i64 || b >= h as i64 {
+                        continue;
+                    }
+                    let j = b as usize * w + a as usize;
+                    if weak(j) && !strong(j) && !done[j] {
+                        done[j] = true;
+                        members.push(j);
                     }
                 }
             }

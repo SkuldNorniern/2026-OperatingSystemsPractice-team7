@@ -107,7 +107,8 @@ fn reversal(p: &MppiParams) -> (f64, usize, RobotState) {
 
 #[test]
 fn a_turn_in_progress_reverses_to_take_the_short_way() {
-    let p = MppiParams { samples: 200, threads: 2, ..MppiParams::default() };
+    // one smooth turn: the reversal, not the steps
+    let p = MppiParams { samples: 200, threads: 2, turn_step: 0.0, ..MppiParams::default() };
     let (total, ticks, s) = reversal(&p);
     assert!(total > 0.0, "turned the long way (right): {:.0} deg", total.to_degrees());
     assert!(total.to_degrees() < 120.0, "turned {:.0} deg for a 100 deg error", total.to_degrees());

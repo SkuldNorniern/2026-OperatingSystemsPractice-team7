@@ -357,26 +357,33 @@ impl Mppi {
         if p.turn_step <= 0.0 {
             return None;
         }
-        let still = || Command { v: 0.0, w: 0.0, goal_reached: false, best_cost: 0.0, collision_free: true };
+        // to a stop within aw_max: the hold counts once the base stands (a 0 command from 1.9 rad/s broke the limit)
+        let dw = p.aw_max * p.dt;
+        let w = self.last_w - self.last_w.clamp(-dw, dw);
+        let still = Command { v: 0.0, w, goal_reached: false, best_cost: 0.0, collision_free: true };
         if self.hold_left > 0 {
-            self.hold_left -= 1;
-            self.last_w = 0.0;
+            if w == 0.0 {
+                self.hold_left -= 1;
+            }
+            self.last_w = w;
             self.u.fill(Control::ZERO);
             self.traj.clear();
-            return Some(still());
+            return Some(still);
         }
         if err.abs() <= 0.5 * p.turn_step {
             self.step_from = None;
             return None;
         }
         let from = *self.step_from.get_or_insert(state.pose.yaw);
-        if wrap_angle(state.pose.yaw - from).abs() >= p.turn_step {
+        // brake early enough to stand still at the step: w^2 / (2 aw_max) more is turned while slowing
+        let braking = self.last_w * self.last_w / (2.0 * p.aw_max);
+        if wrap_angle(state.pose.yaw - from).abs() + braking >= p.turn_step {
             self.step_from = None;
             self.hold_left = (p.turn_hold / p.dt).ceil() as u32;
-            self.last_w = 0.0;
+            self.last_w = w;
             self.u.fill(Control::ZERO);
             self.traj.clear();
-            return Some(still());
+            return Some(still);
         }
         None
     }
@@ -475,7 +482,9 @@ impl Mppi {
         if p.direct_turn_gain > 0.0
             && let Some(e) = turn_err
         {
-            if align && let Some(cmd) = self.turn_step_hold(state, e) {
+            // the turn toward a new path steps too: a continuous turn blurred the camera the whole way round (field
+            // read rate 63-85 % still, 2-23 % above 0.3 rad/s), the holds give it sharp frames each 0.6 rad
+            if (align || self.rotating) && let Some(cmd) = self.turn_step_hold(state, e) {
                 return cmd;
             }
             return self.direct_turn(state, e);

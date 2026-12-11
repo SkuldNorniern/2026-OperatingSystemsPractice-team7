@@ -345,6 +345,7 @@ aruco_detector:
                               # reads as id 0 after one fix (seat underside in 184838); printed id 0 read exactly 624/624
     max_stripe_flips: -1      # barcode filter (rejects ids 0, 341, 682, 1023) OFF: a real id 0 is 16-80 px, chair
                               # labels 8-50 px, so it would hide a real target. marker_mapper wall views stop the labels
+    stripe_min_side_px: 30.0  # px: ids 0, 341, 682, 1023 smaller than this are dropped (041244: false 1023s on logo letters, 16-20 px)
     debug_every: 1            # debug view every frame: as JPEG it is ~60 KB (raw 1.1 MB only reached 3 Hz)
     debug_jpeg_quality: 90
     debug_scale: 2            # 528 px debug view: detector 116 -> 64 %, viewer 118 -> 60 % cpu

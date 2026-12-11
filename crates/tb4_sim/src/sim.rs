@@ -140,7 +140,7 @@ impl SimConfig {
 }
 
 /// names `SimConfig::set` accepts
-pub const SET_NAMES: [&str; 66] = [
+pub const SET_NAMES: [&str; 67] = [
     "closing_timeout",
     "min_triangulation_spread",
     "min_free_fraction",
@@ -148,7 +148,7 @@ pub const SET_NAMES: [&str; 66] = [
     "max_consistency", "scale_tolerance", "scale_min_samples", "min_cluster_share", "strict_min_views", "min_view_quality", "min_confidence", "banned_cost_factor", "bump_ttl",
     "goal_timeout", "progress_timeout", "retry_delay", "blacklist_duration", "blacklist_max_duration", "turn_weight", "distance_weight",
     "size_weight", "min_goal_distance", "goal_standoff", "blacklist_radius", "camera_range", "view_standoff",
-    "view_detour", "preempt_distance", "switch_cooldown", "min_unknown_area", "revisit_radius", "revisit_penalty", "approach_budget", "gain_weight", "gain_radius", "idle_fallback", "min_frontier_cells", "plan_with_scan", "look_around_turns", "camera_coverage", "vx_max", "wz_max",
+    "view_detour", "preempt_distance", "switch_cooldown", "min_unknown_area", "revisit_radius", "revisit_penalty", "approach_budget", "approach_tight_clearance", "gain_weight", "gain_radius", "idle_fallback", "min_frontier_cells", "plan_with_scan", "look_around_turns", "camera_coverage", "vx_max", "wz_max",
     "path_switch_ratio", "slow_on_tentative", "decoys", "vision", "pnp_sigma", "bearing_sigma_deg",
     "approach_markers", "approach_standoff", "approach_spread_deg", "approach_timeout",
     "patrol", "patrol_cooldown", "lookahead",
@@ -220,6 +220,7 @@ impl SimConfig {
             "min_unknown_area" => e.explore.min_unknown_area = x,
             "revisit_radius" => e.explore.revisit_radius = x,
             "approach_budget" => e.approach_budget = x,
+            "approach_tight_clearance" => e.approach.iter_mut().for_each(|a| a.tight_clearance = x),
             "gain_weight" => e.explore.gain_weight = x,
             "gain_radius" => e.explore.gain_radius = x,
             "idle_fallback" => e.idle_fallback = x != 0.0,

@@ -821,11 +821,16 @@ fn take_plan(
                         if out.bare {
                             log_info!(log, "no path with the bump/IR marks: planned on the map without them");
                         }
+                        let was_held = s.held;
                         if let Err(e) = use_plan(s, state, io, cfg, spawner, now, (robot.x, robot.y, robot.yaw), gyaw, out.res, &out.cs) {
                             let cause = tb4_planning::failure_cause(&out.cs, (robot.x, robot.y), e, &cfg.pp);
                             s.abort_msg = cause.to_owned();
                             finish(log, s, false, &format!("aborted: {e} ({cause})"));
                             return false;
+                        }
+                        if s.held && !was_held {
+                            log_info!(log, "route blocked ahead, the new way turns back: driving on the free {:.1} m first",
+                                tb4_planning::path_length(&s.path));
                         }
                     }
                 }

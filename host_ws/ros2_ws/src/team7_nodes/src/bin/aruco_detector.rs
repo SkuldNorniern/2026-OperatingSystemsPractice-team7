@@ -83,8 +83,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let debug_every = p.i64("debug_every", 1).max(0) as u64;
     // JPEG quality of the compressed debug view: 90 is ~60 KB a 600 px frame, still far under the 1.1 MB raw one
     let jpeg_quality = p.i64("debug_jpeg_quality", 90).clamp(1, 100) as u8;
-    // the debug view shrunk this many times a side after the boxes are drawn (detection stays full size): a 1056 px
-    // view at 30 Hz was most of the detector's core and two of the viewer's, decoding and drawing it (12-11 213520)
+    // debug view this many times smaller a side, detection stays full size
     let debug_scale = p.i64("debug_scale", 1).clamp(1, 8) as usize;
     // depth aligned to this camera (OAK-D: stereo aligned to RGB, sensor_msgs/Image 16UC1 mm): the range to each
     // marker read on its face goes to marker_mapper in orientation.y. Empty = off (raw depth is heavy on wifi)
@@ -317,8 +316,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// jpeg straight to luma, no colour conversion needed for detection
-/// an rgb8 image `k` times smaller a side, each pixel the mean of its k x k block (edge rows and columns that do
-/// not fill a block are dropped); k = 1 gives it back as it is
+/// rgb8 image k times smaller a side, mean of each k x k block, odd edge dropped
 fn shrink(img: Image, k: usize) -> Image {
     let (w, h) = (img.width as usize, img.height as usize);
     if k <= 1 || w < k || h < k || img.data.len() < w * h * 3 {
@@ -327,7 +325,7 @@ fn shrink(img: Image, k: usize) -> Image {
     let (sw, sh) = (w / k, h / k);
     let mut out = vec![0u8; sw * sh * 3];
     if k == 2 {
-        // the usual case, two rows at once (the general loop below was a fifth of the detector's time at 1056 px)
+        // fast path, the general loop was 21 % of the detector
         for (oy, o) in out.chunks_exact_mut(sw * 3).enumerate() {
             let r0 = &img.data[2 * oy * w * 3..][..sw * 6];
             let r1 = &img.data[(2 * oy + 1) * w * 3..][..sw * 6];

@@ -38,6 +38,9 @@ pub struct ApproachParams {
     /// alcove 0.3 m left one spot, straight in front: 25 views 5 deg apart, the tracker needs 11 (lab sim, id 16
     /// never confirmed); 0 = no fallback
     pub tight_clearance: f64,
+    /// m: the "back where it was seen" try only when that spot is this near the marker; far away it was a 7 m drive
+    /// to see the same blur again (real 12-12 024254: 920, 16). 0 = always
+    pub seen_max: f64,
     pub occupied_threshold: i8,
 }
 
@@ -53,6 +56,7 @@ impl Default for ApproachParams {
             match_radius: 0.5,
             min_clearance: 0.3,
             tight_clearance: 0.23,
+            seen_max: 0.0,
             occupied_threshold: 65,
         }
     }
@@ -207,7 +211,8 @@ pub(crate) fn viewpoints(a: &Approach, g: &Grid, clearance: &DistanceField, p: &
             break 'slot;
         }
     }
-    if let Some(seen) = a.seen_from.filter(|_| !a.tried[SEEN_SLOT] && a.tried[..SEEN_SLOT].iter().all(|t| *t)) {
+    let near = |s: &(f64, f64)| p.seen_max <= 0.0 || (s.0 - a.pos.0).hypot(s.1 - a.pos.1) <= p.seen_max;
+    if let Some(seen) = a.seen_from.filter(|s| near(s) && !a.tried[SEEN_SLOT] && a.tried[..SEEN_SLOT].iter().all(|t| *t)) {
         // no line-of-sight test against the estimate: the estimate is what may be wrong, the camera saw it from here
         let (dx, dy) = (a.pos.0 - seen.0, a.pos.1 - seen.1);
         let d = dx.hypot(dy).max(1e-6);
@@ -353,6 +358,10 @@ mod tests {
         assert!((v.yaw - want).abs() < 1e-9);
         a.tried[SEEN_SLOT] = true;
         assert!(viewpoints(&a, &g, &clearance, &p).is_empty());
+        // seen 1.4 m away: with seen_max 1.0 that spot is not tried
+        a.tried[SEEN_SLOT] = false;
+        let short = ApproachParams { seen_max: 1.0, ..p.clone() };
+        assert!(viewpoints(&a, &g, &clearance, &short).is_empty());
         // 1 m corridor: no room aside, the spot it was seen from itself
         let g = corridor_end();
         let clearance = DistanceField::from_grid(&g, 65, true);

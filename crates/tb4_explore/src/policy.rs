@@ -797,15 +797,24 @@ impl ExplorerPolicy {
     }
 
     /// outcome of an approach goal for its marker
-    fn approach_result(&mut self, serial: u64, slot: usize, status: NavStatus, cancel_ok: bool, now: f64, out: &mut Vec<Action>) {
+    fn approach_result(&mut self, serial: u64, slot: usize, at: (f64, f64), status: NavStatus, cancel_ok: bool, now: f64, out: &mut Vec<Action>) {
         let max_failures = self.p.approach.as_ref().map_or(0, |a| a.max_failures);
         let once = self.p.approach.as_ref().is_some_and(|a| a.once);
         let Some(a) = self.approach_entry(serial) else { return };
         if status == NavStatus::Succeeded {
             a.tried[slot] = true;
-            if once {
+            // once means once near where it is now: an early estimate 5 m off was "looked at", the marker never
+            // visited (051022: 42, 920)
+            if once && dist(at, a.pos) <= ONCE_NEAR {
                 a.ignore_until = f64::INFINITY;
                 out.push(Action::Info(format!("approach: looked at {} once, done", a.label())));
+            } else if once {
+                a.tried = [false; 4];
+                a.failures += 1;
+                out.push(Action::Info(format!("approach: {} moved {:.1} m since, looking again", a.label(), dist(at, a.pos))));
+                if a.failures >= max_failures {
+                    self.give_up(serial, now, "it kept moving", out);
+                }
             }
         } else if !cancel_ok {
             a.tried[slot] = true;
@@ -976,7 +985,7 @@ impl ExplorerPolicy {
             let was_turn = finished.as_ref().is_some_and(|a| a.kind == GoalKind::Turn);
             let was_approach = finished.as_ref().is_some_and(|a| a.approach.is_some());
             if let Some((key, slot)) = finished.and_then(|a| a.approach) {
-                self.approach_result(key, slot, status, cancel_ok, now, out);
+                self.approach_result(key, slot, goal, status, cancel_ok, now, out);
             }
             // the navigator found the robot sealed in its planning space: every goal fails from there, no goal is
             // to blame (live 192924: 38 of 43 bans came in bursts, a goal every 1.5-2 s while the robot stood still)
@@ -1924,6 +1933,9 @@ fn gain_first(
     };
     (0..views.len()).max_by(|&a, &b| score(&views[a]).total_cmp(&score(&views[b])))
 }
+
+/// m: an approach_once look counts done only when it ended this near the marker's estimate (the 1 m visit rule)
+const ONCE_NEAR: f64 = 1.0;
 
 /// m: a view whose wall target is this close to a planned stop is that stop (targets move a little as the map grows)
 const TOUR_SAME: f64 = 0.3;

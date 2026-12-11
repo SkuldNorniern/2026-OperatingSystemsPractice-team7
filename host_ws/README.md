@@ -32,6 +32,15 @@ rosdep install --from-paths src --ignore-src -y -r
 
 ## build
 
+from the repository root:
+
+```bash
+make build                    # host_ws/scripts/prep.sh: sources ROS, colcon build of the workspace
+make build ARGS="--deps"      # first time: also vcs import + rosdep install
+```
+
+by hand it is:
+
 ```bash
 source /opt/ros/jazzy/setup.bash
 cd host_ws/ros2_ws
@@ -89,10 +98,14 @@ clock sync is needed or TF lookups at image stamps fail. use `Reference/tb4_time
 put robot on start pose then:
 
 ```bash
-host_ws/scripts/run_demo.sh                          # our explorer
-host_ws/scripts/run_demo.sh --explorer explore_lite  # baseline
-host_ws/scripts/run_demo.sh --explorer none          # mapping + detection only, drive with teleop
+make run                                   # our explorer (host_ws/scripts/run_demo.sh)
+make run ARGS="--target-ids 8,19,29"       # only the task's marker ids count
+make run ARGS="--explorer explore_lite"    # baseline
+make run ARGS="--explorer none"            # mapping + detection only, drive with teleop
+make stock                                 # stock stack, run_demo.sh --stock
 ```
+
+`make run ARGS="..."` is `host_ws/scripts/run_demo.sh ...`; every option below works in either form.
 
 switch stock parts and ours:
 

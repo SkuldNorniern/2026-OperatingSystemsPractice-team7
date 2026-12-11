@@ -103,10 +103,9 @@ pub struct ExplorerParams {
     /// m, and such a big wall at most this far off (straight line): at 7.9 m it took the robot back across the
     /// arena away from the frontier it was working on (real run 12-11 191412, 127 s); 0 = no cap
     pub view_over_frontier_max: f64,
-    /// m round a view's wall: the unseen wall cells of all wall views within it make its section (0 = off)
+    /// m, wall views this close make one section (0 = off)
     pub view_region_radius: f64,
-    /// a view in a section of this many unseen wall cells is big (beats a farther frontier) and near (detour)
-    /// even when its own piece is small: a corner of 7-14 cell pieces never qualified (real 12-11 213520, 723)
+    /// a section with this many unseen wall cells counts as big and near even when each piece is small
     pub view_region_cells: usize,
     /// look-round turns within LOOK_SPOT of one spot (was 2: two at nearly every stop, ~7 a minute in run 191412)
     pub look_turns_per_spot: usize,
@@ -1407,7 +1406,7 @@ impl ExplorerPolicy {
             let mapping = next.is_some();
             // the heading the robot turns to anyway for the next frontier goal
             let toward = next.map(|f| ((f.goal.1 - robot.y).atan2(f.goal.0 - robot.x), p.look_turn_max_extra));
-            // unseen wall cells of the section round each wall view (its own piece included)
+            // unseen wall cells round each view
             let region: Vec<usize> = if mapping && p.view_region_radius > 0.0 && p.view_region_cells > 0 {
                 views
                     .iter()

@@ -268,6 +268,20 @@ enum Hit {
     Edge,
 }
 
+/// every cell within `r` m of (x, y) mapped and free; false for r <= 0
+fn free_round(g: &Grid, x: f64, y: f64, r: f64) -> bool {
+    if r <= 0.0 {
+        return false;
+    }
+    let (cx, cy) = g.world_to_cell_signed(x, y);
+    let n = (r / g.meta.resolution).ceil() as i64;
+    (-n..=n).all(|j| {
+        (-n..=n).all(|i| {
+            i * i + j * j > n * n || g.cell_checked(cx + i, cy + j).is_some_and(|c| (0..25).contains(&g.get(c)))
+        })
+    })
+}
+
 #[derive(Debug, Clone)]
 pub struct TrackParams {
     pub min_views: usize,
@@ -288,6 +302,9 @@ pub struct TrackParams {
     /// no longer veto, the map decides; the camera stays supporting. 817 of real run 12-11 195308: 36 wall views
     /// within 1 cm on the box face, all from driving straight at it, failed "rays disagree"; 0 = off
     pub strong_wall_views: usize,
+    /// m: a scaled pnp spot with free floor this far round is no marker, a clean wall hit farther on
+    /// wins, else the view is dropped (42 of 12-11 213520 seen in two sizes). 0 = off
+    pub free_space_clear: f64,
     pub max_triangulation_gap: f64,
     /// ids that also need a learned physical size (ray/pnp scale from clean wall hits) to confirm.
     /// For ARUCO_ORIGINAL: 0, 341, 682, 1023, the codes whose rows are all equal, which barcode
@@ -393,6 +410,7 @@ impl Default for TrackParams {
             min_wall_fraction: 0.25,
             min_triangulation_spread: 0.2,
             strong_wall_views: 0,
+            free_space_clear: 0.0,
             max_triangulation_gap: 0.3,
             pnp_only_spread: 0.0,
             pnp_only_max_consistency: 14.0,
@@ -625,6 +643,13 @@ impl Tracker {
             (Some((r, along, _)), Some(_), None) => Some(at(r, Source::Raycast, along)),
             // no lidar surface at the marker (low box, glass): the depth camera's range, measured, not scaled
             _ if depth.is_some() => depth.map(|d| at(d, Source::Depth, (d * tp.depth_sigma).max(0.01))),
+            // lidar first: no marker floats on open floor. A clean wall hit farther along wins, else the view is dropped
+            (_, _, Some(k)) if grid.is_some_and(|g| free_round(g, o.camera.0 + dx * pnp * k, o.camera.1 + dy * pnp * k, tp.free_space_clear)) => {
+                match hit {
+                    Some((r, along, Hit::Clean)) if r > pnp * k => Some(at(r, Source::Raycast, along)),
+                    _ => None,
+                }
+            }
             (_, _, Some(k)) => (pnp * k <= p.max_range).then(|| at(pnp * k, Source::ScaledPnp, pnp * k * tp.pnp_sigma)),
             // unknown marker size: range barely constrained, bearing still counts
             _ => (p.allow_pnp_fallback && pnp <= p.max_range).then(|| at(pnp, Source::PnpRange, pnp * 0.5)),
@@ -1410,6 +1435,7 @@ impl TrackParams {
             edge_triangulation_gap: f("edge_triangulation_gap", 0.15),
             scale_learn_gate: f("scale_learn_gate", 0.0),
             strong_wall_views: f("strong_wall_views", 0.0) as usize,
+            free_space_clear: f("free_space_clear", 0.0),
             pnp_only_spread: f("pnp_only_spread", 0.0),
             pnp_only_max_consistency: f("pnp_only_max_consistency", 14.0),
             glass_max_resid: f("glass_max_resid", 0.0),
@@ -2248,6 +2274,37 @@ explorer:
         assert!((e.x - 3.0).abs() < 0.05 && (e.y - 0.45).abs() < 0.05, "{e:?}");
         let tg = t.target(9).unwrap();
         assert!((tg.x - 3.0).abs() < 0.06 && (tg.y - 0.45).abs() < 0.06, "{tg:?}");
+    }
+
+    #[test]
+    fn scaled_pnp_on_open_floor_takes_the_wall_or_is_dropped() {
+        let g = wall_map();
+        let p = LocateParams::default();
+        let mut t = Tracker::new(TrackParams { free_space_clear: 0.3, ..TrackParams::default() });
+        // a 10 cm print near the wall teaches scale 1
+        let near = |cy: f64| {
+            let (dx, dy): (f64, f64) = (0.8, 0.45 - cy);
+            let r = dx.hypot(dy);
+            Observation { quality: 1.0, id: 9, camera: (2.2, cy, 0.25), bearing: (dx / r, dy / r, 0.0), pnp_range: r, depth_range: 0.0 }
+        };
+        for cy in [0.0, 0.2, 0.6, 0.9] {
+            t.observe(Some(&g), &near(cy), &p);
+        }
+        assert!((t.scale(9).unwrap() - 1.0).abs() < 0.05);
+        // same id three times bigger from 3 m: scaled pnp says 1 m, open floor, the wall hit wins
+        let far = Observation { quality: 1.0, id: 9, camera: (0.0, -1.0, 0.25), bearing: (1.0, 0.0, 0.0), pnp_range: 1.0, depth_range: 0.0 };
+        let e = t.observe(Some(&g), &far, &p).unwrap();
+        assert_eq!(e.source, Source::Raycast);
+        assert!((e.x - 3.0).abs() < 0.06, "{e:?}");
+        // the wall past max range: no hit, the view is dropped
+        let lost = Observation { camera: (-2.5, -2.0, 0.25), ..far };
+        assert!(t.observe(Some(&g), &lost, &LocateParams { max_range: 4.0, ..p }).is_none());
+        // off: the old scaled pnp spot on the floor
+        let mut old = Tracker::new(TrackParams::default());
+        for cy in [0.0, 0.2, 0.6, 0.9] {
+            old.observe(Some(&g), &near(cy), &p);
+        }
+        assert_eq!(old.observe(Some(&g), &far, &p).unwrap().source, Source::ScaledPnp);
     }
 
     #[test]

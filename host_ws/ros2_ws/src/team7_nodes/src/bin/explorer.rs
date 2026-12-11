@@ -69,7 +69,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let base_frame = Rc::new(p.string("base_frame", "base_link"));
     let map_topic = p.string("coverage_map_topic", "/map");
     let camera_scale = CameraScale::from_params(&p);
-    let info_topic = p.string("camera_info_topic", "/oakd/rgb/preview/camera_info");
+    let info_topic = p.string("camera_info_topic", "/oakd/rgb/camera_info");
     let period = Duration::from_secs_f64(p.f64("period", 1.0));
     let coverage_period = Duration::from_secs_f64(p.f64("coverage_period", 0.2));
     let overlay_period = Duration::from_secs_f64(p.f64("overlay_period", 1.0));

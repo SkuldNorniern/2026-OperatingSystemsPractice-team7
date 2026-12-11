@@ -63,7 +63,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let log = node.logger().to_owned();
     let p = Params(&node);
 
-    let image_topic = p.string("image_topic", "/oakd/rgb/preview/image_raw");
+    let image_topic = p.string("image_topic", "/oakd/rgb/image_raw");
     let info_topic = p.string("camera_info_topic", "");
     let info_topic = if info_topic.is_empty() {
         match image_topic.rsplit_once('/') {

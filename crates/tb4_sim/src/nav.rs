@@ -4,7 +4,7 @@
 
 use tb4_control::{Mppi, MppiParams, RobotState};
 use tb4_core::{DistanceField, Grid, ParamGet, Pose2};
-use tb4_planning::{CSpace, CSpaceParams, Planner, PlannerParams, VirtualObstacles, VirtualParams, remaining_free};
+use tb4_planning::{CSpace, CSpaceParams, Planner, PlannerParams, VirtualObstacles, VirtualParams, RouteChoice, RouteRules, choose_route};
 
 #[derive(Debug, Clone)]
 pub struct NavParams {
@@ -17,6 +17,10 @@ pub struct NavParams {
     pub use_scan_obstacles: bool,
     pub scan_obstacle_range: f64,
     pub path_switch_ratio: f64,
+    /// rad and m: a blocked route is driven on while a new plan would set off further than route_hold_turn from the
+    /// heading and route_hold_min_ahead m are still free (tb4_planning::choose_route); 0 = off
+    pub route_hold_turn: f64,
+    pub route_hold_min_ahead: f64,
     /// cost factor for crossing the explorer's banned areas (CSpace::penalize); <= 1 = off
     pub banned_cost_factor: f32,
     /// s a bumper mark lasts, 0 = the whole run
@@ -41,6 +45,8 @@ impl NavParams {
             use_scan_obstacles: p.bool("use_scan_obstacles", true),
             scan_obstacle_range: p.f64("scan_obstacle_range", 2.5),
             path_switch_ratio: p.f64("path_switch_ratio", 0.8),
+            route_hold_turn: p.f64("route_hold_turn", 0.0),
+            route_hold_min_ahead: p.f64("route_hold_min_ahead", 1.0),
             banned_cost_factor: p.f64("banned_cost_factor", 0.0) as f32,
             bump_ttl: p.f64("bump_ttl", VirtualParams::default().ttl),
             plan_with_scan: false,
@@ -126,6 +132,8 @@ pub struct Navigator {
     path: Vec<(f64, f64)>,
     last_plan: f64,
     replan_now: bool,
+    /// driving the free part of a blocked route: its end is no goal
+    held: bool,
     planner: Planner,
     mppi: Mppi,
     stopped: bool,
@@ -135,6 +143,7 @@ pub struct Navigator {
     pub plans: u64,
     pub plan_failures: u64,
     pub route_kept: u64,
+    pub route_held: u64,
 }
 
 const EPS: f64 = 1e-9;
@@ -158,6 +167,7 @@ impl Navigator {
             path: Vec::new(),
             last_plan: now,
             replan_now: false,
+            held: false,
             planner: Planner::new(),
             stopped: true,
             speed_limit: (true, 0.0),
@@ -165,6 +175,7 @@ impl Navigator {
             plans: 0,
             plan_failures: 0,
             route_kept: 0,
+            route_held: 0,
         }
     }
 
@@ -223,6 +234,7 @@ impl Navigator {
         let old = self.goal.take().map(|g| Finished { goal: (g.x, g.y), status: NavStatus::Aborted, why: "replaced".into() });
         self.goal = Some(Goal { x, y, yaw, started: now, cancel: false });
         self.path.clear();
+        self.held = false;
         old
     }
 
@@ -251,6 +263,7 @@ impl Navigator {
     fn finish(&mut self, ok: bool, why: &str) -> Option<Finished> {
         let g = self.goal.take()?;
         self.path.clear();
+        self.held = false;
         let status = if g.cancel {
             NavStatus::Canceled
         } else if ok {
@@ -351,18 +364,25 @@ impl Navigator {
                     } else {
                         p.points
                     };
-                    // keep the route it is on while that is still free, unless the new one is clearly shorter
-                    let pts = match remaining_free(&cs, &self.path, (robot.x, robot.y)) {
-                        Some(rest) if tb4_planning::path_length(&pts) >= self.p.path_switch_ratio * tb4_planning::path_length(&rest) => {
-                            self.route_kept += 1;
-                            self.path.clone()
-                        }
-                        _ => pts,
+                    // keep the route it is on while that is still free, unless the new one is clearly shorter; a
+                    // blocked one is driven on while the new way turns back and the block is far
+                    let rules = RouteRules {
+                        switch_ratio: self.p.path_switch_ratio,
+                        hold_turn: self.p.route_hold_turn,
+                        hold_min_ahead: self.p.route_hold_min_ahead,
                     };
-                    let changed = pts != self.path;
+                    let (pts, how) = choose_route(&cs, &self.path, &pts, (robot.x, robot.y, robot.yaw), v.abs() > 0.1, &rules);
+                    match how {
+                        RouteChoice::Kept => self.route_kept += 1,
+                        RouteChoice::Held => self.route_held += 1,
+                        RouteChoice::New => {}
+                    }
+                    let held = how == RouteChoice::Held;
+                    let changed = pts != self.path || held != self.held;
+                    self.held = held;
                     self.path = pts;
                     if changed {
-                        self.mppi.set_path(&self.path, gyaw);
+                        self.mppi.set_path(&self.path, if held { None } else { gyaw });
                     }
                 }
                 Err(e) => {
@@ -380,7 +400,10 @@ impl Navigator {
 
         let st = RobotState { pose: robot, v, w };
         let cmd = self.mppi.compute(&st, self.obstacles.as_ref());
-        if cmd.goal_reached {
+        // the end of a held route is not the goal: plan from here
+        if cmd.goal_reached && self.held {
+            self.replan_now = true;
+        } else if cmd.goal_reached {
             out.finished = self.finish(true, "reached");
             self.state = NavState::Idle;
             self.stop(&mut out);
@@ -395,6 +418,7 @@ impl Navigator {
         };
         if !cmd.collision_free {
             self.path.clear(); // force replan next tick
+            self.held = false;
         }
         let (v, w) = apply_speed_limit(self.speed_limit, self.mppi.params().vx_max, cmd.v, cmd.w);
         out.cmd = Some((v, w));

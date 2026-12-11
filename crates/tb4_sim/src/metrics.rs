@@ -139,6 +139,7 @@ pub struct Metrics {
     pub nav_plans: u64,
     pub nav_plan_failures: u64,
     pub nav_route_kept: u64,
+    pub nav_route_held: u64,
     pub nav_results: BTreeMap<String, u64>,
     pub collisions: u64,
     pub bumps: u64,
@@ -299,8 +300,8 @@ impl Metrics {
             e.sent, e.sent_frontier, e.sent_view, e.sent_turn, e.sent_approach, e.succeeded, e.switched, e.canceled, e.aborted,
             e.cancel_timeout, e.cancel_no_progress, e.cancel_wall_seen, e.approach_confirmed, e.cancel_other, e.approach_given_up);
         let results: Vec<String> = self.nav_results.iter().map(|(k, v)| format!("{}: {v}", json_str(k))).collect();
-        let _ = writeln!(w, "  \"navigator\": {{\"plans\": {}, \"plan_failures\": {}, \"route_kept\": {}, \"results\": {{{}}}}},",
-            self.nav_plans, self.nav_plan_failures, self.nav_route_kept, results.join(", "));
+        let _ = writeln!(w, "  \"navigator\": {{\"plans\": {}, \"plan_failures\": {}, \"route_kept\": {}, \"route_held\": {}, \"results\": {{{}}}}},",
+            self.nav_plans, self.nav_plan_failures, self.nav_route_kept, self.nav_route_held, results.join(", "));
         let zones: Vec<String> = self.bumps_by_zone.iter().map(|(k, v)| format!("{}: {v}", json_str(k))).collect();
         let _ = writeln!(w, "  \"collisions\": {},", self.collisions);
         let _ = writeln!(w, "  \"bumps\": {},", self.bumps);

@@ -140,7 +140,7 @@ impl SimConfig {
 }
 
 /// names `SimConfig::set` accepts
-pub const SET_NAMES: [&str; 68] = [
+pub const SET_NAMES: [&str; 69] = [
     "closing_timeout",
     "min_triangulation_spread",
     "min_free_fraction",
@@ -149,7 +149,7 @@ pub const SET_NAMES: [&str; 68] = [
     "goal_timeout", "progress_timeout", "retry_delay", "blacklist_duration", "blacklist_max_duration", "turn_weight", "distance_weight",
     "size_weight", "min_goal_distance", "goal_standoff", "blacklist_radius", "camera_range", "view_standoff",
     "view_detour", "preempt_distance", "switch_cooldown", "min_unknown_area", "revisit_radius", "revisit_penalty", "approach_budget", "approach_tight_clearance", "gain_weight", "gain_radius", "idle_fallback", "min_frontier_cells", "plan_with_scan", "look_around_turns", "camera_coverage", "vx_max", "wz_max",
-    "path_switch_ratio", "slow_on_tentative", "decoys", "vision", "pnp_sigma", "bearing_sigma_deg",
+    "path_switch_ratio", "route_hold_turn", "slow_on_tentative", "decoys", "vision", "pnp_sigma", "bearing_sigma_deg",
     "approach_markers", "approach_standoff", "approach_spread_deg", "approach_timeout",
     "patrol", "patrol_cooldown", "lookahead",
     "look_turn_min", "view_detour_min_cells", "view_over_frontier_cells", "perimeter_weight", "trail_skip_size", "switch_max_extra", "floor_view_square", "follow_ratio", "pnp_agree_m", "base_delay", "look_turn_max_extra", "trail_defer",
@@ -246,6 +246,7 @@ impl SimConfig {
             }
             "base_delay" => self.chain.base_delay = x,
             "path_switch_ratio" => self.nav.path_switch_ratio = x,
+            "route_hold_turn" => self.nav.route_hold_turn = x,
             "plan_with_scan" => self.nav.plan_with_scan = x != 0.0,
             "banned_cost_factor" => self.nav.banned_cost_factor = x as f32,
             "bump_ttl" => self.nav.bump_ttl = x,
@@ -919,6 +920,7 @@ impl Sim {
         m.nav_plans = self.nav.plans;
         m.nav_plan_failures = self.nav.plan_failures;
         m.nav_route_kept = self.nav.route_kept;
+        m.nav_route_held = self.nav.route_held;
         m.collisions = self.robot.collisions;
         m.bumps = self.robot.bumps;
         let s = self.slam.stats();

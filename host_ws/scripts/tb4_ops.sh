@@ -29,8 +29,7 @@
 #
 #  Environment (all optional):
 #    TB4_HOST   default 192.168.185.3          TB4_USER  default ubuntu
-#    TB4_PW     robot password. If unset, you are asked once per command.
-#               The password is never written to disk; it is passed to ssh
+#    TB4_PW     robot password, default turtlebot4 (vendor default). passed to ssh
 #               through a temporary askpass helper that is deleted on exit.
 #
 #  The Create3 web UI lives on the Pi's private USB network (192.168.186.2),
@@ -48,10 +47,7 @@ trap 'rm -rf "$TMP"' EXIT
 die() { echo "error: $*" >&2; exit 1; }
 
 # --- password handling -------------------------------------------------
-PW="${TB4_PW:-}"
-if [ -z "$PW" ] && [ -t 0 ]; then
-  read -r -s -p "robot password for $TB4_USER@$TB4_HOST: " PW; echo
-fi
+PW="${TB4_PW:-turtlebot4}"
 cat > "$TMP/askpass.sh" <<'EOF'
 #!/bin/sh
 printf '%s\n' "$TB4_PW_INTERNAL"

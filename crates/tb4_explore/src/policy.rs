@@ -1387,7 +1387,8 @@ impl ExplorerPolicy {
                 // floor views across the desks after mapping, the alcove marker never visited)
                 let walls: Vec<View> = views.iter().filter(|v| !v.floor).cloned().collect();
                 let round = if walls.is_empty() { views.clone() } else { walls };
-                tour_first(&round, (robot.x, robot.y, robot.yaw), p.turn_weight).map(|i| round[i].clone())
+                let paths = input.map.map(|m| CoarsePaths::new(m, p.explore.free_threshold, TOUR_CELLS));
+                tour_first(&round, (robot.x, robot.y, robot.yaw), p.turn_weight, paths.as_ref()).map(|i| round[i].clone())
             } {
                 out.push(Action::Info(format!(
                     "new goal ({:.2}, {:.2}) camera view of {} unseen {} cells at ({:.2}, {:.2}), {:.1} m away (first of a {}-view tour)",
@@ -1586,13 +1587,99 @@ fn cut_off_region(g: &Grid, goal: (f64, f64), robot: (f64, f64), thr: i8, max_ce
 /// sim: all 40 of 40 tours at the cap, the far half never in the plan), so the whole list, within reason
 const TOUR_MAX: usize = 200;
 
+/// map cells per side of a tour cell: 4 at 0.04 m is 0.16 m, ~8k cells for the lab, a few ms for a 200-stop tour
+const TOUR_CELLS: usize = 4;
+
+/// Path lengths over a coarse copy of the map, for ordering a tour: a straight line from a view on one side of a desk
+/// row to one on the other was 2 m, the drive 10 m, and the tour crossed the room back and forth (lab_plus sim).
+/// A coarse cell is open when none of its map cells is occupied and one is known free.
+struct CoarsePaths {
+    w: usize,
+    h: usize,
+    size: f64,
+    origin: (f64, f64),
+    open: Vec<bool>,
+}
+
+impl CoarsePaths {
+    fn new(m: &Grid, free_threshold: i8, k: usize) -> Self {
+        let (fw, fh) = (m.meta.width as usize, m.meta.height as usize);
+        let (w, h) = (fw.div_ceil(k), fh.div_ceil(k));
+        let (mut blocked, mut free) = (vec![false; w * h], vec![false; w * h]);
+        for y in 0..fh {
+            let row = &m.data[y * fw..(y + 1) * fw];
+            for (x, &v) in row.iter().enumerate() {
+                let c = (y / k) * w + x / k;
+                if v >= free_threshold {
+                    blocked[c] = true;
+                } else if v >= 0 {
+                    free[c] = true;
+                }
+            }
+        }
+        let open = blocked.iter().zip(&free).map(|(&b, &f)| f && !b).collect();
+        let size = m.meta.resolution * k as f64;
+        Self { w, h, size, origin: (m.meta.origin_x, m.meta.origin_y), open }
+    }
+
+    /// the open cell at or next to world point `p` (a view stands near a wall, its own cell may be blocked)
+    fn cell(&self, p: (f64, f64)) -> Option<usize> {
+        let (cx, cy) = (((p.0 - self.origin.0) / self.size).floor() as i64, ((p.1 - self.origin.1) / self.size).floor() as i64);
+        (0..=2i64).find_map(|r| {
+            (-r..=r).flat_map(|dy| (-r..=r).map(move |dx| (dx, dy))).find_map(|(dx, dy)| {
+                let (x, y) = (cx + dx, cy + dy);
+                let ok = x >= 0 && y >= 0 && (x as usize) < self.w && (y as usize) < self.h;
+                let i = ok.then(|| y as usize * self.w + x as usize)?;
+                self.open[i].then_some(i)
+            })
+        })
+    }
+
+    /// path length (m) from `from` to every cell, f64::INFINITY where there is none: Dijkstra with a bucket queue,
+    /// steps of 2 (straight) and 3 (diagonal) half cells
+    fn from(&self, from: usize) -> Vec<f64> {
+        let mut d = vec![u32::MAX; self.w * self.h];
+        let mut buckets: Vec<Vec<usize>> = vec![vec![from]];
+        d[from] = 0;
+        let mut c = 0usize;
+        while c < buckets.len() {
+            while let Some(i) = buckets[c].pop() {
+                if d[i] as usize != c {
+                    continue;
+                }
+                let (x, y) = ((i % self.w) as i64, (i / self.w) as i64);
+                for (dx, dy, step) in [(1, 0, 2), (-1, 0, 2), (0, 1, 2), (0, -1, 2), (1, 1, 3), (1, -1, 3), (-1, 1, 3), (-1, -1, 3)] {
+                    let (nx, ny) = (x + dx, y + dy);
+                    if nx < 0 || ny < 0 || nx as usize >= self.w || ny as usize >= self.h {
+                        continue;
+                    }
+                    let j = ny as usize * self.w + nx as usize;
+                    // a diagonal step only between two open sides: no squeezing through a corner
+                    let corner = dx != 0 && dy != 0 && !(self.open[y as usize * self.w + nx as usize] && self.open[ny as usize * self.w + x as usize]);
+                    let nd = c as u32 + step;
+                    if self.open[j] && !corner && nd < d[j] {
+                        d[j] = nd;
+                        if buckets.len() <= nd as usize {
+                            buckets.resize_with(nd as usize + 1, Vec::new);
+                        }
+                        buckets[nd as usize].push(j);
+                    }
+                }
+            }
+            c += 1;
+        }
+        d.into_iter().map(|v| if v == u32::MAX { f64::INFINITY } else { v as f64 * 0.5 * self.size }).collect()
+    }
+}
+
 /// Index of the first stop of a short open tour through the views, from the robot's pose. Picking the cheapest
 /// next view each time left far patches behind and doubled back for them (lab sim: walls crawled, a pillar face
 /// reached last); a tour plans the whole round. Leg cost: straight distance + `turn_weight` * the turn from the
 /// heading the last stop ended at (its view yaw) to the leg, + the turn at the stop to its view yaw. The order
 /// starts nearest neighbour and improves by 2-opt over a precomputed (direction dependent) leg matrix. `views` comes
-/// sorted by the greedy cost: the first TOUR_MAX are toured.
-fn tour_first(views: &[View], robot: (f64, f64, f64), turn_weight: f64) -> Option<usize> {
+/// sorted by the greedy cost: the first TOUR_MAX are toured. With `paths` a leg's distance is the path round walls
+/// and desks; a stop with no path costs 3x the straight line, so it goes last rather than out of the tour.
+fn tour_first(views: &[View], robot: (f64, f64, f64), turn_weight: f64, paths: Option<&CoarsePaths>) -> Option<usize> {
     let n = views.len().min(TOUR_MAX);
     if n <= 1 {
         return (n == 1).then_some(0);
@@ -1601,12 +1688,31 @@ fn tour_first(views: &[View], robot: (f64, f64, f64), turn_weight: f64) -> Optio
     // pose before each stop: robot for the start (index n), the view pose for a stop
     let pose = |i: usize| if i == n { robot } else { (views[i].x, views[i].y, views[i].yaw) };
     let m = n + 1;
+    // path lengths from each stop (and the robot) to each stop's cell
+    let cells: Option<Vec<Option<usize>>> = paths.map(|pp| (0..m).map(|i| pp.cell((pose(i).0, pose(i).1))).collect());
+    let walked: Option<Vec<Vec<f64>>> = paths.zip(cells.as_ref()).map(|(pp, cells)| {
+        cells
+            .iter()
+            .map(|c| match c {
+                Some(c) => {
+                    let field = pp.from(*c);
+                    cells[..n].iter().map(|t| t.map_or(f64::INFINITY, |t| field[t])).collect()
+                }
+                None => vec![f64::INFINITY; n],
+            })
+            .collect()
+    });
     let mut legs = vec![0.0; m * m];
     for from in 0..m {
         for to in 0..n {
             let (a, b) = (pose(from), pose(to));
-            let d = (b.0 - a.0).hypot(b.1 - a.1);
-            let heading = if d > 1e-6 { (b.1 - a.1).atan2(b.0 - a.0) } else { a.2 };
+            let straight = (b.0 - a.0).hypot(b.1 - a.1);
+            let d = match &walked {
+                Some(wk) if wk[from][to].is_finite() => wk[from][to].max(straight),
+                Some(_) => 3.0 * straight,
+                None => straight,
+            };
+            let heading = if straight > 1e-6 { (b.1 - a.1).atan2(b.0 - a.0) } else { a.2 };
             legs[from * m + to] = d + turn_weight * (turn(a.2, heading) + turn(heading, b.2));
         }
     }
@@ -1762,13 +1868,36 @@ mod tests {
     }
 
     #[test]
+    fn the_view_tour_goes_round_a_wall_not_through_it() {
+        // 10 x 6 m room, a wall from the south up to y = 4.5 at x = 5. Robot at (4, 1) facing east: B at (5.5, 1) is
+        // 1.5 m straight ahead but ~8 m round the wall's end, A at (2, 1) 2 m behind
+        let meta = GridMeta { width: 250, height: 150, resolution: 0.04, origin_x: 0.0, origin_y: 0.0 };
+        let mut g = Grid::filled(meta, 0);
+        for y in 0..113u32 {
+            for x in 124..127u32 {
+                g.set(Cell { x, y }, 100);
+            }
+        }
+        let v = |x: f64, y: f64| View { x, y, yaw: 0.0, target: (x, y + 0.5), cells: 20, distance: 0.0, floor: false };
+        let views = [v(5.5, 1.0), v(2.0, 1.0)];
+        let robot = (4.0, 1.0, 0.0);
+        // straight lines: B first (just ahead, through the wall), then back to A
+        assert_eq!(tour_first(&views, robot, 0.5, None), Some(0));
+        // paths: A on this side first, then round the wall's end to B once
+        let paths = CoarsePaths::new(&g, 50, TOUR_CELLS);
+        assert_eq!(tour_first(&views, robot, 0.5, Some(&paths)), Some(1));
+        let d = paths.from(paths.cell((4.0, 1.0)).unwrap())[paths.cell((5.5, 1.0)).unwrap()];
+        assert!((7.0..9.5).contains(&d), "path round the wall {d}");
+    }
+
+    #[test]
     fn the_view_tour_takes_the_one_behind_before_running_off_ahead() {
         let v = |x: f64| View { x, y: 0.0, yaw: 0.0, target: (x + 0.5, 0.0), cells: 20, distance: x.abs(), floor: false };
         // sorted by the greedy cost: 1 m ahead first, the one 1.2 m behind (a half turn) after the far one
         let views = [v(1.0), v(6.0), v(-1.2)];
-        assert_eq!(tour_first(&views, (0.0, 0.0, 0.0), 0.5), Some(2), "behind first, then the two ahead in one run");
-        assert_eq!(tour_first(&views[..1], (0.0, 0.0, 0.0), 0.5), Some(0));
-        assert_eq!(tour_first(&[], (0.0, 0.0, 0.0), 0.5), None);
+        assert_eq!(tour_first(&views, (0.0, 0.0, 0.0), 0.5, None), Some(2), "behind first, then the two ahead in one run");
+        assert_eq!(tour_first(&views[..1], (0.0, 0.0, 0.0), 0.5, None), Some(0));
+        assert_eq!(tour_first(&[], (0.0, 0.0, 0.0), 0.5, None), None);
     }
 
     /// 4 x 4 m known free square in an 8 x 8 m unknown map, walls on the left and bottom

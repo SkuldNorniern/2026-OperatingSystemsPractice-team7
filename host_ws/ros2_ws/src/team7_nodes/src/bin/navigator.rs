@@ -586,26 +586,87 @@ fn tick(
     spawner: &LocalSpawner,
     now: r2r::builtin_interfaces::msg::Time,
 ) {
-    let mut s = state.borrow_mut();
-
-    if s.timing_logged.elapsed() >= TIMING_LOG_PERIOD {
-        let parts: Vec<String> = STAGES
-            .iter()
-            .zip(s.timing)
-            .filter(|(_, t)| t.n > 0)
-            .map(|(name, t)| format!("{name} {}x mean {:.1} max {:.1} ms", t.n, t.sum_ms / t.n as f64, t.max_ms))
-            .collect();
-        if !parts.is_empty() {
-            log_info!(log, "timing: {}", parts.join(", "));
-        }
-        s.timing = [StageTime::default(); 4];
-        s.timing_logged = Instant::now();
-    }
-
+    let mut guard = state.borrow_mut();
+    let s = &mut *guard;
+    log_timing(log, s);
     // marks age out in every mode, not only MPPI
     let mark_now = s.now;
     s.bumps.expire(mark_now);
     s.ir_marks.expire(mark_now);
+    update_cspace(cfg, s);
+    // built even without a goal, so the local MPPI layer is up from the start
+    if cfg.mode == Mode::Mppi && s.last_obstacles.elapsed() >= cfg.obstacle_period {
+        update_obstacles(cfg, s, tf, io, &now);
+    }
+
+    if s.done && s.goal.is_some() {
+        finish(log, s, false, "dropped: mission done");
+    }
+    let Some(g) = s.goal.as_ref() else {
+        // no goal: still show the local MPPI layer around the robot
+        if let (Some(df), Ok(t)) = (s.obstacles.as_ref(), tf.lookup(&cfg.map_frame, &cfg.base_frame, Stamp::LATEST)) {
+            let r = Pose2::from_isometry(&t);
+            let _ = io.local.publish(&local_cost_msg(&cfg.map_frame, df, r.x, r.y, &now));
+        }
+        stop(s, io, cfg, &now);
+        return;
+    };
+    let (gx, gy, gyaw, cancel, started) = (g.x, g.y, g.yaw, g.cancel, g.started);
+    if cancel {
+        finish(log, s, false, "canceled");
+        stop(s, io, cfg, &now);
+        return;
+    }
+    if started.elapsed() > cfg.goal_timeout {
+        s.abort_msg = "timeout".into();
+        finish(log, s, false, "aborted: timeout (timeout)");
+        stop(s, io, cfg, &now);
+        return;
+    }
+    let robot = match tf.lookup(&cfg.map_frame, &cfg.base_frame, Stamp::LATEST) {
+        Ok(t) => Pose2::from_isometry(&t),
+        Err(e) => {
+            log_warn!(log, "no robot pose: {e}");
+            stop(s, io, cfg, &now);
+            return;
+        }
+    };
+    if !take_plan(log, cfg, s, state, io, spawner, &now, robot, gyaw) {
+        stop(s, io, cfg, &now);
+        return;
+    }
+    start_plan(cfg, s, robot, (gx, gy));
+    if s.path.is_empty() {
+        // waiting for this goal's first plan
+        if s.coast_until.is_some_and(|t| Instant::now() < t) {
+            return;
+        }
+        stop(s, io, cfg, &now);
+        return;
+    }
+    control(log, cfg, s, io, &now, robot);
+}
+
+/// log the mean and max time of each stage every TIMING_LOG_PERIOD
+fn log_timing(log: &str, s: &mut State) {
+    if s.timing_logged.elapsed() < TIMING_LOG_PERIOD {
+        return;
+    }
+    let parts: Vec<String> = STAGES
+        .iter()
+        .zip(s.timing)
+        .filter(|(_, t)| t.n > 0)
+        .map(|(name, t)| format!("{name} {}x mean {:.1} max {:.1} ms", t.n, t.sum_ms / t.n as f64, t.max_ms))
+        .collect();
+    if !parts.is_empty() {
+        log_info!(log, "timing: {}", parts.join(", "));
+    }
+    s.timing = [StageTime::default(); 4];
+    s.timing_logged = Instant::now();
+}
+
+/// take a finished planning space, start the next build on a worker thread when the map or marks changed
+fn update_cspace(cfg: &Cfg, s: &mut State) {
     // the planner must see the same marks as MPPI, or the global path runs through a bumped zone
     let marks = s.bumps.revision() + s.ir_marks.revision();
     if let Some(rx) = s.cspace_job.as_ref() {
@@ -644,114 +705,96 @@ fn tick(
         s.map_dirty = false;
         s.marks_seen = marks;
     }
-    // built even without a goal, so the local MPPI layer is up from the start
-    if cfg.mode == Mode::Mppi && s.last_obstacles.elapsed() >= cfg.obstacle_period {
-        s.last_obstacles = Instant::now();
-        let global_due = s.last_global.elapsed() >= Duration::from_secs(1);
-        let mut global_sent = false;
-        let mut obs_time = None;
-        // bumper marks age out first (needs &mut), then go into the grid below
-        if let Some(m) = s.map.as_ref() {
-            let t_obs = Instant::now();
-            // The CSpace's field already holds the map, bump/IR marks and forbidden zones: add the scan
-            // points round the robot to it (exact within OBSTACLE_MARGIN of them) instead of a full
-            // transform of map + scan every 0.2 s (6-25 ms, run 20261203_192924). A CSpace that treats
-            // unknown as obstacle, or one for another map size, takes the full rebuild.
-            let base = s.cspace.as_ref().filter(|cs| !cfg.cs.unknown_is_obstacle && cs.meta == m.meta);
-            let df = match base {
-                Some(cs) => cs.dist.with_points(&s.scan_points, OBSTACLE_MARGIN),
-                None => {
-                    let mut g = m.clone();
-                    for &(x, y) in &s.scan_points {
-                        if let Some(c) = g.world_to_cell(x, y) {
-                            g.set(c, 100);
-                        }
+}
+
+/// MPPI obstacle field around the scan, global costmap about once a second, local layer
+fn update_obstacles(cfg: &Cfg, s: &mut State, tf: &TfBuffer, io: &Rc<Io>, now: &r2r::builtin_interfaces::msg::Time) {
+    s.last_obstacles = Instant::now();
+    let global_due = s.last_global.elapsed() >= Duration::from_secs(1);
+    let mut global_sent = false;
+    let mut obs_time = None;
+    if let Some(m) = s.map.as_ref() {
+        let t_obs = Instant::now();
+        // The CSpace's field already holds the map, bump/IR marks and forbidden zones: add the scan
+        // points round the robot to it (exact within OBSTACLE_MARGIN of them) instead of a full
+        // transform of map + scan every 0.2 s (6-25 ms, run 20261203_192924). A CSpace that treats
+        // unknown as obstacle, or one for another map size, takes the full rebuild.
+        let base = s.cspace.as_ref().filter(|cs| !cfg.cs.unknown_is_obstacle && cs.meta == m.meta);
+        let df = match base {
+            Some(cs) => cs.dist.with_points(&s.scan_points, OBSTACLE_MARGIN),
+            None => {
+                let mut g = m.clone();
+                for &(x, y) in &s.scan_points {
+                    if let Some(c) = g.world_to_cell(x, y) {
+                        g.set(c, 100);
                     }
-                    s.bumps.stamp(&mut g, 100);
-                    s.ir_marks.stamp(&mut g, 100);
-                    cfg.forbidden.stamp(&mut g, 100);
-                    DistanceField::from_grid(&g, cfg.cs.occupied_threshold, false)
                 }
-            };
-            obs_time = Some(t_obs.elapsed());            // team7 global costmap: team7 mode runs no Nav2, so publish ours on the usual topic
-            // the costmap is big and only changes with the map: publish about once a second
-            if global_due {
-                global_sent = true;
-                let _ = io.global.publish(&global_cost_msg(&cfg.map_frame, m, &df, &now));
-                let mut mk = team7_nodes::viz::base(&cfg.map_frame, "bump_marks", 0, team7_nodes::viz::POINTS);
-                mk.scale.x = 0.04;
-                mk.scale.y = 0.04;
-                mk.color = team7_nodes::viz::color(1.0, 0.2, 0.6, 0.9);
-                mk.points = s.bumps.points().iter().map(|q| r2r::geometry_msgs::msg::Point { x: q.x, y: q.y, z: 0.05 }).collect();
-                let _ = io.marks.publish(&r2r::visualization_msgs::msg::MarkerArray { markers: vec![mk] });
+                s.bumps.stamp(&mut g, 100);
+                s.ir_marks.stamp(&mut g, 100);
+                cfg.forbidden.stamp(&mut g, 100);
+                DistanceField::from_grid(&g, cfg.cs.occupied_threshold, false)
             }
-            s.obstacles = Some(df);
-            // publish here, not in the MPPI branch: that branch needs a valid path
-            if let (Some(df), Ok(t)) = (s.obstacles.as_ref(), tf.lookup(&cfg.map_frame, &cfg.base_frame, Stamp::LATEST)) {
-                let r = Pose2::from_isometry(&t);
-                let _ = io.local.publish(&local_cost_msg(&cfg.map_frame, df, r.x, r.y, &now));
-            }
+        };
+        obs_time = Some(t_obs.elapsed());
+        // team7 global costmap: team7 mode runs no Nav2, so publish ours on the usual topic
+        // the costmap is big and only changes with the map: publish about once a second
+        if global_due {
+            global_sent = true;
+            let _ = io.global.publish(&global_cost_msg(&cfg.map_frame, m, &df, now));
+            let mut mk = team7_nodes::viz::base(&cfg.map_frame, "bump_marks", 0, team7_nodes::viz::POINTS);
+            mk.scale.x = 0.04;
+            mk.scale.y = 0.04;
+            mk.color = team7_nodes::viz::color(1.0, 0.2, 0.6, 0.9);
+            mk.points = s.bumps.points().iter().map(|q| r2r::geometry_msgs::msg::Point { x: q.x, y: q.y, z: 0.05 }).collect();
+            let _ = io.marks.publish(&r2r::visualization_msgs::msg::MarkerArray { markers: vec![mk] });
         }
-        if global_sent {
-            s.last_global = Instant::now();
-        }
-        if let Some(d) = obs_time {
-            s.timing[0].add_dur(d);
-        }
-    }
-
-    let finish = |s: &mut State, ok: bool, why: &str| {
-        if let Some(mut g) = s.goal.take() {
-            let r = NavigateToPose::Result { error_msg: std::mem::take(&mut s.abort_msg), ..Default::default() };
-            let _ = if g.cancel {
-                g.handle.cancel(r)
-            } else if ok {
-                g.handle.succeed(r)
-            } else {
-                g.handle.abort(r)
-            };
-            log_info!(log, "goal ({:.2}, {:.2}) {why}", g.x, g.y);
-        }
-        if let Some(f) = s.follow.take() {
-            let _ = f.cancel();
-        }
-        s.path.clear();
-    };
-
-    if s.done && s.goal.is_some() {
-        finish(&mut s, false, "dropped: mission done");
-    }
-    let Some(g) = s.goal.as_ref() else {
-        // no goal: still show the local MPPI layer around the robot
+        s.obstacles = Some(df);
+        // publish here, not in the MPPI branch: that branch needs a valid path
         if let (Some(df), Ok(t)) = (s.obstacles.as_ref(), tf.lookup(&cfg.map_frame, &cfg.base_frame, Stamp::LATEST)) {
             let r = Pose2::from_isometry(&t);
-            let _ = io.local.publish(&local_cost_msg(&cfg.map_frame, df, r.x, r.y, &now));
+            let _ = io.local.publish(&local_cost_msg(&cfg.map_frame, df, r.x, r.y, now));
         }
-        stop(&mut s, io, cfg, &now);
-        return;
-    };
-    let (gx, gy, gyaw, cancel, started) = (g.x, g.y, g.yaw, g.cancel, g.started);
-    if cancel {
-        finish(&mut s, false, "canceled");
-        stop(&mut s, io, cfg, &now);
-        return;
     }
-    if started.elapsed() > cfg.goal_timeout {
-        s.abort_msg = "timeout".into();
-        finish(&mut s, false, "aborted: timeout (timeout)");
-        stop(&mut s, io, cfg, &now);
-        return;
+    if global_sent {
+        s.last_global = Instant::now();
     }
-    let robot = match tf.lookup(&cfg.map_frame, &cfg.base_frame, Stamp::LATEST) {
-        Ok(t) => Pose2::from_isometry(&t),
-        Err(e) => {
-            log_warn!(log, "no robot pose: {e}");
-            stop(&mut s, io, cfg, &now);
-            return;
-        }
-    };
+    if let Some(d) = obs_time {
+        s.timing[0].add_dur(d);
+    }
+}
 
-    // a finished plan: use it if it is still for this goal
+/// end the goal: answer the action, cancel FollowPath, drop the path
+fn finish(log: &str, s: &mut State, ok: bool, why: &str) {
+    if let Some(mut g) = s.goal.take() {
+        let r = NavigateToPose::Result { error_msg: std::mem::take(&mut s.abort_msg), ..Default::default() };
+        let _ = if g.cancel {
+            g.handle.cancel(r)
+        } else if ok {
+            g.handle.succeed(r)
+        } else {
+            g.handle.abort(r)
+        };
+        log_info!(log, "goal ({:.2}, {:.2}) {why}", g.x, g.y);
+    }
+    if let Some(f) = s.follow.take() {
+        let _ = f.cancel();
+    }
+    s.path.clear();
+}
+
+/// use a finished plan if it is still for this goal. false: no path, goal aborted
+#[allow(clippy::too_many_arguments)]
+fn take_plan(
+    log: &str,
+    cfg: &Cfg,
+    s: &mut State,
+    state: &Rc<RefCell<State>>,
+    io: &Rc<Io>,
+    spawner: &LocalSpawner,
+    now: &r2r::builtin_interfaces::msg::Time,
+    robot: Pose2,
+    gyaw: Option<f64>,
+) -> bool {
     if let Some(job) = s.plan_job.as_ref() {
         let got = match job.rx.try_recv() {
             Ok(out) => Some(Some(out)),
@@ -772,20 +815,22 @@ fn tick(
                         if out.bare {
                             log_info!(log, "no path with the bump/IR marks: planned on the map without them");
                         }
-                        if let Err(e) = use_plan(&mut s, state, io, cfg, spawner, &now, (robot.x, robot.y), gyaw, out.res, &out.cs) {
+                        if let Err(e) = use_plan(s, state, io, cfg, spawner, now, (robot.x, robot.y), gyaw, out.res, &out.cs) {
                             let cause = tb4_planning::failure_cause(&out.cs, (robot.x, robot.y), e, &cfg.pp);
                             s.abort_msg = cause.to_owned();
-                            finish(&mut s, false, &format!("aborted: {e} ({cause})"));
-                            stop(&mut s, io, cfg, &now);
-                            return;
+                            finish(log, s, false, &format!("aborted: {e} ({cause})"));
+                            return false;
                         }
                     }
                 }
             }
         }
     }
+    true
+}
 
-    // start the next plan on a worker thread; the tick goes on with the path it has
+/// start the next plan on a worker thread; the tick goes on with the path it has
+fn start_plan(cfg: &Cfg, s: &mut State, robot: Pose2, (gx, gy): (f64, f64)) {
     let need_plan = s.path.is_empty() || s.replan_now || s.last_plan.elapsed() >= cfg.replan_period;
     if need_plan
         && s.plan_job.is_none()
@@ -821,15 +866,10 @@ fn tick(
         });
         s.plan_job = Some(PlanJob { rx, uuid });
     }
-    if s.path.is_empty() {
-        // waiting for this goal's first plan
-        if s.coast_until.is_some_and(|t| Instant::now() < t) {
-            return;
-        }
-        stop(&mut s, io, cfg, &now);
-        return;
-    }
+}
 
+/// one controller step: MPPI command, or the result of Nav2's FollowPath
+fn control(log: &str, cfg: &Cfg, s: &mut State, io: &Rc<Io>, now: &r2r::builtin_interfaces::msg::Time, robot: Pose2) {
     match cfg.mode {
         Mode::Mppi => {
             let st = RobotState { pose: robot, v: s.v, w: s.w };
@@ -839,20 +879,20 @@ fn tick(
             s.timing[3].add(t);
             s.obstacles = obstacles;
             let traj: Vec<(f64, f64)> = s.mppi.optimal_trajectory().iter().map(|p| (p.x, p.y)).collect();
-            let _ = io.traj.publish(&path_msg(&cfg.map_frame, &traj, &now));
+            let _ = io.traj.publish(&path_msg(&cfg.map_frame, &traj, now));
             if let Some(df) = s.obstacles.as_ref() {
-                let _ = io.local.publish(&local_cost_msg(&cfg.map_frame, df, robot.x, robot.y, &now));
+                let _ = io.local.publish(&local_cost_msg(&cfg.map_frame, df, robot.x, robot.y, now));
             }
             if cmd.goal_reached {
-                finish(&mut s, true, "reached");
-                stop(&mut s, io, cfg, &now);
+                finish(log, s, true, "reached");
+                stop(s, io, cfg, now);
                 return;
             }
             if !cmd.collision_free {
                 s.path.clear(); // force replan next tick
             }
             let (v, w) = apply_speed_limit(s.speed_limit, s.mppi.params().vx_max, cmd.v, cmd.w);
-            publish_cmd(io, cfg, &now, v, w);
+            publish_cmd(io, cfg, now, v, w);
             s.stopped = false;
         }
         Mode::Nav2Controller => {
@@ -860,7 +900,7 @@ fn tick(
                 && gen_ == s.follow_gen
             {
                 match status {
-                    GoalStatus::Succeeded => finish(&mut s, true, "reached"),
+                    GoalStatus::Succeeded => finish(log, s, true, "reached"),
                     GoalStatus::Canceled => {}
                     other => {
                         log_warn!(log, "FollowPath ended {other:?}, replanning");
@@ -872,6 +912,7 @@ fn tick(
         }
     }
 }
+
 
 
 /// take a finished plan: smooth it, keep the current route if it is still free and not much longer,

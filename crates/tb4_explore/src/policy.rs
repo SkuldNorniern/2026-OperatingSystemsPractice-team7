@@ -138,6 +138,18 @@ pub struct ExplorerParams {
     pub spin_grace: f64,
     /// s from the first decision after which unseen walls come before frontiers (see tour_time); 0 = off
     pub coverage_after: f64,
+    /// s a planned tour is followed in its order before it is planned again; 0 = plan after every stop
+    pub tour_replan: f64,
+    /// wall views under this many unseen cells wait until no bigger one is left; 0 = all toured together
+    pub tour_min_cells: usize,
+    /// m: a new plan's first stop replaces the last plan's next one only when this much nearer; 0 = off
+    pub tour_keep: f64,
+    /// m: pick the next wall view by unseen cells within this radius per metre of path (+ turns, + tour_gain_cost)
+    /// instead of the shortest round: 100+ views in one round always began with the slivers next to the robot and
+    /// never reached the big unseen east wall (real 12-11 224112). 0 = shortest round
+    pub tour_gain_radius: f64,
+    /// m added to each stop's cost, so a near sliver does not win on a tiny path alone
+    pub tour_gain_cost: f64,
     /// a frontier goal this close whose frontier has started to disappear is replaced by the next
     /// one, so the robot does not stop at it. With the frontier still open the goal is finished:
     /// switching then made two goals swap for 8 min in the sim studio.
@@ -239,6 +251,11 @@ impl Default for ExplorerParams {
             look_around_turns: 3,
             spin_grace: 0.0,
             coverage_after: 0.0,
+            tour_replan: 0.0,
+            tour_min_cells: 0,
+            tour_keep: 0.0,
+            tour_gain_radius: 0.0,
+            tour_gain_cost: 2.0,
             preempt_distance: 0.5,
             switch_cooldown: 20.0,
             switch_max_turn: std::f64::consts::PI,
@@ -433,6 +450,9 @@ pub struct ExplorerPolicy {
     spins_left: u32,
     /// time of the first decision (spin_grace)
     first_decide: Option<f64>,
+    /// the planned tour: wall targets in order, and when it was planned
+    tour_plan: Vec<(f64, f64)>,
+    tour_planned_at: f64,
     /// start_turns still to do
     start_left: u32,
     frontiers: Vec<Frontier>,
@@ -482,6 +502,8 @@ impl ExplorerPolicy {
             finished_exploring: false,
             spins_left: p.look_around_turns,
             first_decide: None,
+            tour_plan: Vec::new(),
+            tour_planned_at: f64::NEG_INFINITY,
             start_left: p.start_turns,
             frontiers: Vec::new(),
             views: Vec::new(),
@@ -1497,9 +1519,37 @@ impl ExplorerPolicy {
                 // a wall view covers that. Toured together, floor squares filled the round (lab sim: 300 s of
                 // floor views across the desks after mapping, the alcove marker never visited)
                 let walls: Vec<View> = views.iter().filter(|v| !v.floor).cloned().collect();
-                let round = if walls.is_empty() { views.clone() } else { walls };
-                let paths = input.map.map(|m| CoarsePaths::new(m, p.explore.free_threshold, TOUR_CELLS));
-                tour_first(&round, (robot.x, robot.y, robot.yaw), p.turn_weight, paths.as_ref()).map(|i| round[i].clone())
+                // slivers last: 6-cell views had the robot crawl the walls a metre a stop (real 12-11 224112)
+                let big: Vec<View> = walls.iter().filter(|v| v.cells >= p.tour_min_cells).cloned().collect();
+                let round = if !big.is_empty() { big } else if walls.is_empty() { views.clone() } else { walls };
+                // keep to the plan: planned again at every stop its first stop flipped side to side (224112, 500-570 s)
+                let planned = (p.tour_replan > 0.0 && now - self.tour_planned_at < p.tour_replan)
+                    .then(|| {
+                        self.tour_plan.iter().find_map(|t| round.iter().find(|v| dist(v.target, *t) <= TOUR_SAME).cloned())
+                    })
+                    .flatten();
+                // the last plan's next stop, still unseen
+                let kept = self.tour_plan.first().and_then(|t| round.iter().find(|v| dist(v.target, *t) <= TOUR_SAME).cloned());
+                let gain = (p.tour_gain_radius > 0.0)
+                    .then(|| {
+                        let paths = input.map.map(|m| CoarsePaths::new(m, p.explore.free_threshold, TOUR_CELLS));
+                        let pose = (robot.x, robot.y, robot.yaw);
+                        gain_first(&round, pose, p.turn_weight, paths.as_ref(), p.tour_gain_radius, p.tour_gain_cost)
+                            .map(|i| round[i].clone())
+                    })
+                    .flatten();
+                gain.or(planned).or_else(|| {
+                    let paths = input.map.map(|m| CoarsePaths::new(m, p.explore.free_threshold, TOUR_CELLS));
+                    let order = tour_order(&round, (robot.x, robot.y, robot.yaw), p.turn_weight, paths.as_ref());
+                    let first = order.first().map(|&i| round[i].clone());
+                    let keep = kept.filter(|k| p.tour_keep > 0.0 && first.as_ref().is_some_and(|f| k.distance <= f.distance + p.tour_keep));
+                    self.tour_plan = order.iter().map(|&i| round[i].target).collect();
+                    if let Some(k) = &keep {
+                        self.tour_plan.insert(0, k.target);
+                    }
+                    self.tour_planned_at = now;
+                    keep.or(first)
+                })
             } {
                 out.push(Action::Info(format!(
                     "new goal ({:.2}, {:.2}) camera view of {} unseen {} cells at ({:.2}, {:.2}), {:.1} m away (first of a {}-view tour)",
@@ -1794,10 +1844,44 @@ impl CoarsePaths {
 /// starts nearest neighbour and improves by 2-opt over a precomputed (direction dependent) leg matrix. `views` comes
 /// sorted by the greedy cost: the first TOUR_MAX are toured. With `paths` a leg's distance is the path round walls
 /// and desks; a stop with no path costs 3x the straight line, so it goes last rather than out of the tour.
+#[cfg(test)]
 fn tour_first(views: &[View], robot: (f64, f64, f64), turn_weight: f64, paths: Option<&CoarsePaths>) -> Option<usize> {
+    tour_order(views, robot, turn_weight, paths).first().copied()
+}
+
+/// the view with the most unseen wall cells round it (its section, within `radius`) per metre of cost: path length
+/// (3x the straight line without a path), `turn_weight` per rad of turning, `stop_cost` for stopping there
+fn gain_first(
+    views: &[View],
+    robot: (f64, f64, f64),
+    turn_weight: f64,
+    paths: Option<&CoarsePaths>,
+    radius: f64,
+    stop_cost: f64,
+) -> Option<usize> {
+    let turn = |a: f64, b: f64| (b - a).sin().atan2((b - a).cos()).abs();
+    let field = paths.and_then(|pp| pp.cell((robot.0, robot.1)).map(|c| pp.from(c)));
+    let score = |v: &View| {
+        let section: usize = views.iter().filter(|w| dist(w.target, v.target) <= radius).map(|w| w.cells).sum();
+        let straight = (v.x - robot.0).hypot(v.y - robot.1);
+        let walked = match (paths, field.as_ref()) {
+            (Some(pp), Some(f)) => pp.cell((v.x, v.y)).map(|c| f[c]).filter(|d| d.is_finite()).map_or(3.0 * straight, |d| d.max(straight)),
+            _ => straight,
+        };
+        let heading = if straight > 1e-6 { (v.y - robot.1).atan2(v.x - robot.0) } else { robot.2 };
+        section as f64 / (walked + turn_weight * (turn(robot.2, heading) + turn(heading, v.yaw)) + stop_cost)
+    };
+    (0..views.len()).max_by(|&a, &b| score(&views[a]).total_cmp(&score(&views[b])))
+}
+
+/// m: a view whose wall target is this close to a planned stop is that stop (targets move a little as the map grows)
+const TOUR_SAME: f64 = 0.3;
+
+/// the tour's stops in order (indices into `views`, at most TOUR_MAX)
+fn tour_order(views: &[View], robot: (f64, f64, f64), turn_weight: f64, paths: Option<&CoarsePaths>) -> Vec<usize> {
     let n = views.len().min(TOUR_MAX);
     if n <= 1 {
-        return (n == 1).then_some(0);
+        return (0..n).collect();
     }
     let turn = |a: f64, b: f64| (b - a).sin().atan2((b - a).cos()).abs();
     // pose before each stop: robot for the start (index n), the view pose for a stop
@@ -1836,7 +1920,9 @@ fn tour_first(views: &[View], robot: (f64, f64, f64), turn_weight: f64, paths: O
     let mut left: Vec<usize> = (0..n).collect();
     let mut at = n;
     while !left.is_empty() {
-        let (k, _) = left.iter().enumerate().map(|(k, &j)| (k, leg(at, j))).min_by(|a, b| a.1.total_cmp(&b.1))?;
+        let Some((k, _)) = left.iter().enumerate().map(|(k, &j)| (k, leg(at, j))).min_by(|a, b| a.1.total_cmp(&b.1)) else {
+            break;
+        };
         at = left.swap_remove(k);
         order.push(at);
     }
@@ -1860,7 +1946,7 @@ fn tour_first(views: &[View], robot: (f64, f64, f64), turn_weight: f64, paths: O
             break;
         }
     }
-    order.first().copied()
+    order
 }
 
 /// m: bumper marks this close join into one pane when a third lines up with them
@@ -1980,6 +2066,20 @@ mod tests {
         assert!(mark_panes(&[(5.0, 2.0), (5.4, 2.0), (5.2, 2.4)]).is_empty());
         // far apart in a line: separate bumps, no pane across the room
         assert!(mark_panes(&[(0.0, 0.0), (0.0, 3.0), (0.0, 6.0)]).is_empty());
+    }
+
+    #[test]
+    fn gain_picks_the_big_unseen_section_over_the_sliver_next_door() {
+        let v = |x: f64, cells: usize| View { x, y: 0.0, yaw: 0.0, target: (x, 1.0), cells, distance: 0.0, floor: false };
+        // a 6-cell sliver 0.5 m ahead, a 3 x 40 cell wall section 6 m ahead
+        let views = [v(0.5, 6), v(6.0, 40), v(6.8, 40), v(7.6, 40)];
+        let robot = (0.0, 0.0, 0.0);
+        assert_eq!(tour_first(&views, robot, 0.5, None), Some(0), "the round starts next door");
+        let first = gain_first(&views, robot, 0.5, None, 2.0, 2.0).unwrap();
+        assert!(first >= 1, "picked {first}");
+        // alone, the sliver is still taken
+        assert_eq!(gain_first(&views[..1], robot, 0.5, None, 2.0, 2.0), Some(0));
+        assert_eq!(gain_first(&[], robot, 0.5, None, 2.0, 2.0), None);
     }
 
     #[test]
@@ -2950,6 +3050,11 @@ impl ExplorerParams {
             look_around_turns: p.i64("look_around_turns", 3).max(0) as u32,
             spin_grace: p.f64("spin_grace", 0.0),
             coverage_after: p.f64("coverage_after", 0.0),
+            tour_replan: p.f64("tour_replan", 0.0),
+            tour_min_cells: p.i64("tour_min_cells", 0).max(0) as usize,
+            tour_keep: p.f64("tour_keep", 0.0),
+            tour_gain_radius: p.f64("tour_gain_radius", 0.0),
+            tour_gain_cost: p.f64("tour_gain_cost", 2.0),
             preempt_distance: p.f64("preempt_distance", 0.5),
             switch_cooldown: p.f64("switch_cooldown", 20.0),
             // rad: a mid-drive switch only takes a goal this close to the heading; PI = off

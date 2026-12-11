@@ -83,6 +83,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let debug_every = p.i64("debug_every", 1).max(0) as u64;
     // JPEG quality of the compressed debug view: 90 is ~60 KB a 600 px frame, still far under the 1.1 MB raw one
     let jpeg_quality = p.i64("debug_jpeg_quality", 90).clamp(1, 100) as u8;
+    // the debug view shrunk this many times a side after the boxes are drawn (detection stays full size): a 1056 px
+    // view at 30 Hz was most of the detector's core and two of the viewer's, decoding and drawing it (12-11 213520)
+    let debug_scale = p.i64("debug_scale", 1).clamp(1, 8) as usize;
     // depth aligned to this camera (OAK-D: stereo aligned to RGB, sensor_msgs/Image 16UC1 mm): the range to each
     // marker read on its face goes to marker_mapper in orientation.y. Empty = off (raw depth is heavy on wifi)
     let depth_topic = p.string("depth_topic", "");
@@ -241,7 +244,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             wanted(dbg_jpeg_pub.get_inter_process_subscription_count()),
         );
         if debug_every > 0 && (s.frames % debug_every == 0 || !s.markers.is_empty()) && (raw || jpeg) {
-            let img = debug_image_color(colour.decode(), &s.img, &s.markers, &cam, marker_size, header);
+            let img = shrink(debug_image_color(colour.decode(), &s.img, &s.markers, &cam, marker_size, header), debug_scale);
             if jpeg && let Some(c) = jpeg_of(&img, jpeg_quality) {
                 let _ = dbg_jpeg_pub.publish(&c);
             }
@@ -314,6 +317,49 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// jpeg straight to luma, no colour conversion needed for detection
+/// an rgb8 image `k` times smaller a side, each pixel the mean of its k x k block (edge rows and columns that do
+/// not fill a block are dropped); k = 1 gives it back as it is
+fn shrink(img: Image, k: usize) -> Image {
+    let (w, h) = (img.width as usize, img.height as usize);
+    if k <= 1 || w < k || h < k || img.data.len() < w * h * 3 {
+        return img;
+    }
+    let (sw, sh) = (w / k, h / k);
+    let mut out = vec![0u8; sw * sh * 3];
+    if k == 2 {
+        // the usual case, two rows at once (the general loop below was a fifth of the detector's time at 1056 px)
+        for (oy, o) in out.chunks_exact_mut(sw * 3).enumerate() {
+            let r0 = &img.data[2 * oy * w * 3..][..sw * 6];
+            let r1 = &img.data[(2 * oy + 1) * w * 3..][..sw * 6];
+            for ((o, a), b) in o.chunks_exact_mut(3).zip(r0.chunks_exact(6)).zip(r1.chunks_exact(6)) {
+                for c in 0..3 {
+                    o[c] = ((a[c] as u16 + a[c + 3] as u16 + b[c] as u16 + b[c + 3] as u16 + 2) >> 2) as u8;
+                }
+            }
+        }
+        return Image { width: sw as u32, height: sh as u32, step: (sw * 3) as u32, data: out, ..img };
+    }
+    let mut row = vec![0u32; sw * 3];
+    let n = (k * k) as u32;
+    for oy in 0..sh {
+        row.fill(0);
+        for y in oy * k..oy * k + k {
+            let src = &img.data[y * w * 3..y * w * 3 + sw * k * 3];
+            for (ox, block) in src.chunks_exact(k * 3).enumerate() {
+                for px in block.chunks_exact(3) {
+                    row[ox * 3] += px[0] as u32;
+                    row[ox * 3 + 1] += px[1] as u32;
+                    row[ox * 3 + 2] += px[2] as u32;
+                }
+            }
+        }
+        for (o, v) in out[oy * sw * 3..(oy + 1) * sw * 3].iter_mut().zip(&row) {
+            *o = ((v + n / 2) / n) as u8;
+        }
+    }
+    Image { width: sw as u32, height: sh as u32, step: (sw * 3) as u32, data: out, ..img }
+}
+
 /// an rgb8 debug image as a CompressedImage at `quality` (1-100)
 fn jpeg_of(img: &Image, quality: u8) -> Option<CompressedImage> {
     let (w, h) = (u16::try_from(img.width).ok()?, u16::try_from(img.height).ok()?);
@@ -456,5 +502,38 @@ fn debug_image_color(
         is_bigendian: 0,
         step: (w * 3) as u32,
         data,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shrink_averages_blocks_and_drops_the_odd_edge() {
+        // 5 x 2 rgb: two 2x2 blocks and a fifth column that is dropped
+        let px: Vec<u8> = (0..10u8).flat_map(|i| [i * 10, 100, 255 - i]).collect();
+        let img = Image { width: 5, height: 2, step: 15, encoding: "rgb8".into(), data: px, ..Default::default() };
+        let out = shrink(img, 2);
+        assert_eq!((out.width, out.height, out.step), (2, 1, 6));
+        // block 0: pixels 0, 1, 5, 6 -> red (0 + 10 + 50 + 60) / 4 = 30, blue 255 - 3 = 252
+        assert_eq!(&out.data[..3], &[30, 100, 252]);
+        assert_eq!(out.encoding, "rgb8");
+        // k = 2 takes its own path: same means as the general one
+        let px: Vec<u8> = (0..16u8).flat_map(|i| [i * 7, i, 200 - i * 3]).collect();
+        let fast = shrink(Image { width: 4, height: 4, step: 12, data: px.clone(), ..Default::default() }, 2);
+        let mean = |x: usize, y: usize, c: usize| {
+            let at = |xx: usize, yy: usize| px[(yy * 4 + xx) * 3 + c] as u32;
+            ((at(2 * x, 2 * y) + at(2 * x + 1, 2 * y) + at(2 * x, 2 * y + 1) + at(2 * x + 1, 2 * y + 1) + 2) / 4) as u8
+        };
+        for y in 0..2 {
+            for x in 0..2 {
+                for c in 0..3 {
+                    assert_eq!(fast.data[(y * 2 + x) * 3 + c], mean(x, y, c));
+                }
+            }
+        }
+        let same = shrink(Image { width: 1, height: 1, step: 3, data: vec![1, 2, 3], ..Default::default() }, 1);
+        assert_eq!(same.data, vec![1, 2, 3]);
     }
 }

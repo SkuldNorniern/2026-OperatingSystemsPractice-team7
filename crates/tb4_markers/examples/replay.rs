@@ -133,6 +133,7 @@ fn main() {
     if let Some(v) = env("min_cluster_share").and_then(|v| v.parse().ok()) { tp.min_cluster_share = v; }
     if let Some(v) = env("strict_min_views").and_then(|v| v.parse().ok()) { tp.strict_min_views = v; }
     if let Some(v) = env("ray_resid_m").and_then(|v| v.parse().ok()) { tp.ray_resid_m = v; }
+    if let Some(v) = env("free_space_clear").and_then(|v| v.parse().ok()) { tp.free_space_clear = v; }
     if let Some(v) = env("tri_position").and_then(|v| v.parse::<i32>().ok()) { tp.tri_position = v != 0; }
     if let Some(v) = env("strict_ids").map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect::<Vec<i64>>()) { tp.strict_ids = v; }
     if std::env::var("SHOWTP").is_ok() { eprintln!("strict {:?} scale_all {} gap {}", tp.strict_ids, tp.require_scale_all, tp.max_triangulation_gap); }

@@ -150,6 +150,9 @@ pub struct ExplorerParams {
     pub tour_gain_radius: f64,
     /// m added to each stop's cost, so a near sliver does not win on a tiny path alone
     pub tour_gain_cost: f64,
+    /// with tour_gain_radius: floor views join the pick at this weight a cell, so a big unseen floor area is not left
+    /// until every wall sliver is done (real 12-11 235029: the south-east half never entered). 0 = walls first
+    pub tour_floor_weight: f64,
     /// a frontier goal this close whose frontier has started to disappear is replaced by the next
     /// one, so the robot does not stop at it. With the frontier still open the goal is finished:
     /// switching then made two goals swap for 8 min in the sim studio.
@@ -256,6 +259,7 @@ impl Default for ExplorerParams {
             tour_keep: 0.0,
             tour_gain_radius: 0.0,
             tour_gain_cost: 2.0,
+            tour_floor_weight: 0.0,
             preempt_distance: 0.5,
             switch_cooldown: 20.0,
             switch_max_turn: std::f64::consts::PI,
@@ -1534,8 +1538,9 @@ impl ExplorerPolicy {
                     .then(|| {
                         let paths = input.map.map(|m| CoarsePaths::new(m, p.explore.free_threshold, TOUR_CELLS));
                         let pose = (robot.x, robot.y, robot.yaw);
-                        gain_first(&round, pose, p.turn_weight, paths.as_ref(), p.tour_gain_radius, p.tour_gain_cost)
-                            .map(|i| round[i].clone())
+                        let pool = if p.tour_floor_weight > 0.0 { &views } else { &round };
+                        gain_first(pool, pose, p.turn_weight, paths.as_ref(), p.tour_gain_radius, p.tour_gain_cost, p.tour_floor_weight)
+                            .map(|i| pool[i].clone())
                     })
                     .flatten();
                 gain.or(planned).or_else(|| {
@@ -1858,18 +1863,20 @@ fn gain_first(
     paths: Option<&CoarsePaths>,
     radius: f64,
     stop_cost: f64,
+    floor_weight: f64,
 ) -> Option<usize> {
+    let worth = |w: &View| if w.floor { floor_weight * w.cells as f64 } else { w.cells as f64 };
     let turn = |a: f64, b: f64| (b - a).sin().atan2((b - a).cos()).abs();
     let field = paths.and_then(|pp| pp.cell((robot.0, robot.1)).map(|c| pp.from(c)));
     let score = |v: &View| {
-        let section: usize = views.iter().filter(|w| dist(w.target, v.target) <= radius).map(|w| w.cells).sum();
+        let section: f64 = views.iter().filter(|w| dist(w.target, v.target) <= radius).map(worth).sum();
         let straight = (v.x - robot.0).hypot(v.y - robot.1);
         let walked = match (paths, field.as_ref()) {
             (Some(pp), Some(f)) => pp.cell((v.x, v.y)).map(|c| f[c]).filter(|d| d.is_finite()).map_or(3.0 * straight, |d| d.max(straight)),
             _ => straight,
         };
         let heading = if straight > 1e-6 { (v.y - robot.1).atan2(v.x - robot.0) } else { robot.2 };
-        section as f64 / (walked + turn_weight * (turn(robot.2, heading) + turn(heading, v.yaw)) + stop_cost)
+        section / (walked + turn_weight * (turn(robot.2, heading) + turn(heading, v.yaw)) + stop_cost)
     };
     (0..views.len()).max_by(|&a, &b| score(&views[a]).total_cmp(&score(&views[b])))
 }
@@ -2075,11 +2082,11 @@ mod tests {
         let views = [v(0.5, 6), v(6.0, 40), v(6.8, 40), v(7.6, 40)];
         let robot = (0.0, 0.0, 0.0);
         assert_eq!(tour_first(&views, robot, 0.5, None), Some(0), "the round starts next door");
-        let first = gain_first(&views, robot, 0.5, None, 2.0, 2.0).unwrap();
+        let first = gain_first(&views, robot, 0.5, None, 2.0, 2.0, 0.0).unwrap();
         assert!(first >= 1, "picked {first}");
         // alone, the sliver is still taken
-        assert_eq!(gain_first(&views[..1], robot, 0.5, None, 2.0, 2.0), Some(0));
-        assert_eq!(gain_first(&[], robot, 0.5, None, 2.0, 2.0), None);
+        assert_eq!(gain_first(&views[..1], robot, 0.5, None, 2.0, 2.0, 0.0), Some(0));
+        assert_eq!(gain_first(&[], robot, 0.5, None, 2.0, 2.0, 0.0), None);
     }
 
     #[test]
@@ -3055,6 +3062,7 @@ impl ExplorerParams {
             tour_keep: p.f64("tour_keep", 0.0),
             tour_gain_radius: p.f64("tour_gain_radius", 0.0),
             tour_gain_cost: p.f64("tour_gain_cost", 2.0),
+            tour_floor_weight: p.f64("tour_floor_weight", 0.0),
             preempt_distance: p.f64("preempt_distance", 0.5),
             switch_cooldown: p.f64("switch_cooldown", 20.0),
             // rad: a mid-drive switch only takes a goal this close to the heading; PI = off

@@ -56,6 +56,8 @@ struct State {
     turn_skips: u64,
     stats: [u64; 2],
     slow_until: Option<Instant>,
+    /// slow for a new id seen only while turning too fast to keep its frames
+    slow_turn_until: Option<Instant>,
     /// every detection in map frame, for replaying tracker offline (tb4_markers example replay)
     obs_log: Option<std::io::BufWriter<std::fs::File>>,
     /// per observation: what the tracker made of it (estimate source, scale, consistency, confirmation)
@@ -66,6 +68,8 @@ struct State {
 struct Slow {
     enabled: bool,
     percent: f64,
+    /// % for a new id seen only in frames dropped for turning: low enough to turn under max_turn_rate
+    turn_percent: f64,
     hold: Duration,
 }
 
@@ -156,6 +160,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             turn_skips: 0,
             stats: [0, 0],
             slow_until: None,
+            slow_turn_until: None,
             obs_log: p.bool("observation_log", true).then(|| {
                 let path = out_dir.join("observations.csv");
                 std::fs::create_dir_all(&out_dir).ok()?;
@@ -175,6 +180,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let slow = Slow {
             enabled: p.bool("slow_on_tentative", true),
             percent: p.f64("slow_percent", 40.0),
+            turn_percent: p.f64("slow_turn_percent", 0.0),
             hold: Duration::from_secs_f64(p.f64("slow_hold", 2.5)),
         };
         (
@@ -299,6 +305,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let rate = d.sin().atan2(d.cos()).abs() / 0.15;
             if rate > max_turn_rate {
                 s.turn_skips += 1;
+                // 3 in 072831: 50 of its 51 frames came mid-turn, never a target, so never slowed for
+                let new = det.markers.iter().any(|m| {
+                    let id = m.marker_id as i64;
+                    !s.ignore_ids.contains(&id)
+                        && !s.barcode_ids.contains(&id)
+                        && (s.target_ids.is_empty() || s.target_ids.contains(&id))
+                        && !s.tracker.targets().iter().any(|t| t.id == id && t.confirmed)
+                });
+                if slow.enabled && slow.turn_percent > 0.0 && new {
+                    s.slow_turn_until = Some(Instant::now() + slow.hold);
+                }
                 return futures::future::ready(());
             }
         }
@@ -457,17 +474,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let st = state.clone();
     let log3 = log.clone();
     spawner.spawn_local(async move {
-        let mut active = false;
+        let mut active = 0.0;
         let mut last_pub = Instant::now();
         while timer.tick().await.is_ok() {
-            let want = st.borrow().slow_until.is_some_and(|t| Instant::now() < t);
-            if want != active || (want && last_pub.elapsed() >= Duration::from_secs(1)) {
-                if want != active {
-                    log_info!(&log3, "speed limit {}", if want { format!("{:.0}%", slow.percent) } else { "off".into() });
+            let now = Instant::now();
+            let turn = st.borrow().slow_turn_until.is_some_and(|t| now < t);
+            let tentative = st.borrow().slow_until.is_some_and(|t| now < t);
+            let pct = if turn { slow.turn_percent } else if tentative { slow.percent } else { 0.0 };
+            let want = pct > 0.0;
+            if pct != active || (want && last_pub.elapsed() >= Duration::from_secs(1)) {
+                if pct != active {
+                    log_info!(&log3, "speed limit {}", if want { format!("{pct:.0}%") } else { "off".into() });
                 }
-                let msg = SpeedLimit { percentage: true, speed_limit: if want { slow.percent } else { 0.0 }, ..Default::default() };
+                let msg = SpeedLimit { percentage: true, speed_limit: pct, ..Default::default() };
                 let _ = pub_limit.publish(&msg);
-                active = want;
+                active = pct;
                 last_pub = Instant::now();
             }
         }

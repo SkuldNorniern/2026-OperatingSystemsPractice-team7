@@ -105,7 +105,7 @@ impl Slot {
             Slot::Goal => &["/team7/goal", "/goal_pose"],
             Slot::Targets => &["/team7/targets"],
             Slot::SlamGraph => &["/team7/slam/graph", "/slam_toolbox/graph_visualization"],
-            Slot::Camera => &["/team7/aruco/debug", "/aruco_tracker/debug"],
+            Slot::Camera => &["/team7/aruco/debug/compressed", "/team7/aruco/debug", "/aruco_tracker/debug"],
             Slot::Detections => &["/aruco_detections"],
             Slot::NavAction => &["/team7/navigate_to_pose", "/navigate_to_pose"],
         }
@@ -136,7 +136,7 @@ impl Topic {
             Topic::Odom => "/odom",
             Topic::Tf => "/tf",
             Topic::Map => "/map",
-            Topic::Camera => "/team7/aruco/debug",
+            Topic::Camera => "/team7/aruco/debug/compressed",
         }
     }
 }
@@ -230,6 +230,14 @@ pub struct CameraFrame {
     pub rgba: Vec<u8>,
     pub seq: u64,
     pub at: Instant,
+}
+
+/// the camera's other message type: an Image topic named `.../compressed` carries JPEG
+pub const COMPRESSED_IMAGE: &str = "sensor_msgs/msg/CompressedImage";
+
+/// a camera topic that carries CompressedImage (image_transport's naming) rather than Image
+pub fn is_compressed(topic: &str) -> bool {
+    topic.ends_with("/compressed")
 }
 
 /// the message types a layer can show, and so what a topic is subscribed as
@@ -470,7 +478,11 @@ impl Model {
 
     /// graph topics of a message type, publishers first, then by name
     pub fn topics_of(&self, kind: MsgKind) -> Vec<&GraphTopic> {
-        let mut v: Vec<&GraphTopic> = self.graph.iter().filter(|g| g.types.iter().any(|t| t == kind.ros_type())).collect();
+        let mut v: Vec<&GraphTopic> = self
+            .graph
+            .iter()
+            .filter(|g| g.types.iter().any(|t| t == kind.ros_type() || (kind == MsgKind::Image && t == COMPRESSED_IMAGE)))
+            .collect();
         v.sort_by(|a, b| b.publishers.min(1).cmp(&a.publishers.min(1)).then_with(|| a.name.cmp(&b.name)));
         v
     }

@@ -1356,6 +1356,7 @@ name = "team7_viz"
 version = "0.1.0"
 dependencies = [
  "aurea",
+ "aurea-image",
  "ctrlc",
  "futures",
  "png",

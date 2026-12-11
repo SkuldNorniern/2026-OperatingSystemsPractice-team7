@@ -242,6 +242,7 @@ impl Layers {
             }
         }
         match &self.camera {
+            // one kind for the camera: ros.rs subscribes a `.../compressed` topic as CompressedImage
             Binding::Pinned(t) => add(t, MsgKind::Image),
             Binding::Auto => Slot::Camera.candidates().iter().for_each(|t| add(t, MsgKind::Image)),
         }

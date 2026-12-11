@@ -18,7 +18,7 @@ use r2r::aruco_opencv_msgs::msg::ArucoDetection;
 use r2r::qos::{DurabilityPolicy, ReliabilityPolicy};
 use r2r::geometry_msgs::msg::{PoseStamped, Transform};
 use r2r::nav_msgs::msg::{OccupancyGrid, Odometry, Path};
-use r2r::sensor_msgs::msg::{Image, LaserScan};
+use r2r::sensor_msgs::msg::{CompressedImage, Image, LaserScan};
 use r2r::std_msgs::msg::Header;
 use r2r::tf2_msgs::msg::TFMessage;
 use r2r::visualization_msgs::msg::{Marker, MarkerArray};
@@ -98,6 +98,27 @@ fn iso_pose(p: &r2r::geometry_msgs::msg::Pose) -> Isometry3<f64> {
     let q = &p.orientation;
     let q = if q.x == 0.0 && q.y == 0.0 && q.z == 0.0 && q.w == 0.0 { Quaternion::new(1.0, 0.0, 0.0, 0.0) } else { Quaternion::new(q.w, q.x, q.y, q.z) };
     Isometry3::from_parts(Translation3::new(p.position.x, p.position.y, p.position.z), UnitQuaternion::from_quaternion(q))
+}
+
+/// a decoded camera frame into the model: counted, queued when it is the camera shown, kept as the topic's last
+fn show_frame(m: &mut Model, t: &str, frame: Option<(u32, u32, Vec<u8>)>) {
+    let now = Instant::now();
+    m.count(t);
+    if let Some((width, height, rgba)) = frame {
+        let seq = m.image(t).map_or(1, |f| f.seq + 1);
+        let frame = CameraFrame { width, height, rgba, seq, at: now };
+        if m.camera_topic.as_deref() == Some(t) {
+            m.queue_camera(frame.clone());
+        }
+        m.put(t, Feed::Image(frame), now);
+    }
+}
+
+/// CompressedImage data (JPEG or PNG) -> RGBA8; up to 4096 px a side, the camera is 600-720
+pub fn jpeg_rgba(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let limits = aurea_image::Limits { max_side: 4096, max_pixels: 4096 * 4096, ..aurea_image::Limits::default() };
+    let img = aurea_image::decode(data, &limits).ok()?;
+    Some((img.width, img.height, img.pixels))
 }
 
 /// sensor_msgs/Image -> RGBA8 (rgb8, bgr8, rgba8, bgra8, mono8)
@@ -546,22 +567,18 @@ fn subscribe_feed(node: &mut r2r::Node, pool: &LocalPool, ctx: &Rc<Ctx>, topic: 
                 });
             })
         }
+        MsgKind::Image if crate::model::is_compressed(topic) => {
+            let s = node.subscribe::<CompressedImage>(topic, viewer_qos(2))?;
+            spawn_abortable(pool, s, ctx, move |c, msg: CompressedImage| {
+                let frame = jpeg_rgba(&msg.data);
+                c.update(|m, _| show_frame(m, &t, frame));
+            })
+        }
         MsgKind::Image => {
             let s = node.subscribe::<Image>(topic, viewer_qos(2))?;
             spawn_abortable(pool, s, ctx, move |c, msg: Image| {
                 let frame = image_rgba(&msg);
-                c.update(|m, _| {
-                    let now = Instant::now();
-                    m.count(&t);
-                    if let Some((width, height, rgba)) = frame {
-                        let seq = m.image(&t).map_or(1, |f| f.seq + 1);
-                        let frame = CameraFrame { width, height, rgba, seq, at: now };
-                        if m.camera_topic.as_deref() == Some(t.as_str()) {
-                            m.queue_camera(frame.clone());
-                        }
-                        m.put(&t, Feed::Image(frame), now);
-                    }
-                });
+                c.update(|m, _| show_frame(m, &t, frame));
             })
         }
         MsgKind::Detections => {

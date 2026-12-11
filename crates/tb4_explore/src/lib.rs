@@ -45,6 +45,10 @@ pub struct ExploreParams {
     pub gain_weight: f64,
     /// m, radius around a frontier's centroid in which unknown cells count towards its gain
     pub gain_radius: f64,
+    /// score units added to frontiers at most near_radius m away by free-space path: what is left close by is
+    /// finished before the robot leaves (real run 12-11 191412: trips of 12 and 16 m back to pieces left behind); 0 = off
+    pub near_bonus: f64,
+    pub near_radius: f64,
     /// m a frontier goal and the way to it must stay from obstacles (cells >= traversable_threshold), as the
     /// planner keeps its robot radius; 0 = off. Without it the explorer walked 1-cell gaps the robot cannot
     /// pass, and the navigator answered NoPath at once: 60 such aborts, about 4 min, in live 20261203_192924.
@@ -72,6 +76,8 @@ impl Default for ExploreParams {
             min_free_fraction: 0.0,
             gain_weight: 0.0,
             gain_radius: 2.0,
+            near_bonus: 0.0,
+            near_radius: 2.5,
             clearance: 0.0,
         }
     }
@@ -380,7 +386,8 @@ pub fn find_frontiers(g: &Grid, robot: (f64, f64), p: &ExploreParams) -> Vec<Fro
             goal,
             distance,
             gain,
-            score: p.size_weight * size_m.sqrt() - p.distance_weight * distance + p.gain_weight * gain,
+            score: p.size_weight * size_m.sqrt() - p.distance_weight * distance + p.gain_weight * gain
+                + if distance <= p.near_radius { p.near_bonus } else { 0.0 },
         });
         }
     }

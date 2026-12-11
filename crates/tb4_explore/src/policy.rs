@@ -98,6 +98,13 @@ pub struct ExplorerParams {
     /// run 12-11 182039: the east half never visited in 394 s, the robot went to 0.6-1 m frontiers 7-8 m away).
     /// 0 = off
     pub view_over_frontier_cells: usize,
+    /// m, and such a big wall at most this far off (straight line): at 7.9 m it took the robot back across the
+    /// arena away from the frontier it was working on (real run 12-11 191412, 127 s); 0 = no cap
+    pub view_over_frontier_max: f64,
+    /// look-round turns within LOOK_SPOT of one spot (was 2: two at nearly every stop, ~7 a minute in run 191412)
+    pub look_turns_per_spot: usize,
+    /// 120 deg turns on the spot before the first goal: the camera sees all round once, the first plan knows it
+    pub start_turns: u32,
     /// perimeter-first wall views (from mapping_algo_sj's wall survey): a wall view costs this many m per m of arc it
     /// lies behind the robot in one sweep direction round the room, so the views are taken in order round the walls
     /// instead of nearest first. The direction is set by the first wall view picked. 0 = off (nearest first)
@@ -194,6 +201,8 @@ impl Default for ExplorerParams {
                 min_free_fraction: 0.5,
                 gain_weight: 0.0,
                 gain_radius: 2.0,
+                near_bonus: 0.0,
+                near_radius: 2.5,
                 clearance: 0.0,
             },
             coverage: Some({
@@ -204,6 +213,9 @@ impl Default for ExplorerParams {
             view_detour: 0.0,
             view_detour_min_cells: 0,
             view_over_frontier_cells: 0,
+            view_over_frontier_max: 0.0,
+            look_turns_per_spot: LOOK_TURNS,
+            start_turns: 0,
             perimeter_weight: 0.0,
             trail_skip_size: 0.0,
             trail_defer: false,
@@ -402,6 +414,8 @@ pub struct ExplorerPolicy {
     finished_exploring: bool,
     /// look-around turns left before waiting for the map (reset when a real goal is found)
     spins_left: u32,
+    /// start_turns still to do
+    start_left: u32,
     frontiers: Vec<Frontier>,
     views: Vec<View>,
     viz_seq: u64,
@@ -448,6 +462,7 @@ impl ExplorerPolicy {
             costmap_stale: false,
             finished_exploring: false,
             spins_left: p.look_around_turns,
+            start_left: p.start_turns,
             frontiers: Vec::new(),
             views: Vec::new(),
             viz_seq: 0,
@@ -1356,6 +1371,7 @@ impl ExplorerPolicy {
                 self.set_viz(frontiers, views);
                 return;
             }
+            let start_turn = self.start_left > 0;
             // detours and look-round turns are for the mapping phase, while frontiers remain: after it, checked before
             // the tour, they crawled the walls ~1 m per stop with one or two turns between (lab sim, 600 px camera:
             // 160-415 s along the south wall), and the tour hardly chose
@@ -1371,6 +1387,7 @@ impl ExplorerPolicy {
                     !v.floor
                         && p.view_over_frontier_cells > 0
                         && v.cells >= p.view_over_frontier_cells
+                        && (p.view_over_frontier_max <= 0.0 || v.distance <= p.view_over_frontier_max)
                         && next.is_some_and(|f| v.distance < f.distance)
                 })
                 .collect();
@@ -1389,12 +1406,23 @@ impl ExplorerPolicy {
                 });
             let detour = if mapping { views.iter().find(|v| near(v)).or(big) } else { None };
             let turns_here = self.look_spots.iter().filter(|s| dist(**s, (robot.x, robot.y)) <= LOOK_SPOT).count();
-            let look = (mapping && p.look_turn_min > 0 && turns_here < LOOK_TURNS)
+            let look = (mapping && p.look_turn_min > 0 && turns_here < p.look_turns_per_spot)
                 .then(|| p.coverage.as_ref().zip(input.map))
                 .flatten()
                 .and_then(|(cp, m)| self.coverage.look_turn_toward(m, (robot.x, robot.y, robot.yaw), toward, cp))
                 .filter(|(_, score)| *score >= p.look_turn_min);
-            if let Some((yaw, score)) = look {
+            if start_turn {
+                self.start_left -= 1;
+                let yaw = robot.yaw + std::f64::consts::TAU / 3.0;
+                let yaw = yaw.sin().atan2(yaw.cos());
+                out.push(Action::Info(format!(
+                    "start: turning to {:.0} deg to see all round ({} turns left)",
+                    yaw.to_degrees(),
+                    self.start_left
+                )));
+                self.look_spots.push((robot.x, robot.y));
+                ((robot.x, robot.y), yaw, None, GoalKind::Turn)
+            } else if let Some((yaw, score)) = look {
                 self.look_spots.push((robot.x, robot.y));
                 out.push(Action::Info(format!(
                     "looking round: turning to {:.0} deg, {score} unseen in reach of the camera from here",
@@ -2842,6 +2870,8 @@ impl ExplorerParams {
                 revisit_penalty: p.f64("revisit_penalty", 0.0),
                 gain_weight: p.f64("gain_weight", 0.0),
                 gain_radius: p.f64("gain_radius", 2.0),
+                near_bonus: p.f64("near_bonus", 0.0),
+                near_radius: p.f64("near_radius", 2.5),
                 goal_max_unknown: p.f64("goal_max_unknown", 0.15),
                 min_free_fraction: p.f64("min_free_fraction", 0.5),
                 // m from obstacles a frontier goal and its way must keep (the planner's robot_radius); 0 = off
@@ -2852,6 +2882,9 @@ impl ExplorerParams {
             view_detour: p.f64("view_detour", 0.0),
             view_detour_min_cells: p.i64("view_detour_min_cells", 0) as usize,
             view_over_frontier_cells: p.i64("view_over_frontier_cells", 0) as usize,
+            view_over_frontier_max: p.f64("view_over_frontier_max", 0.0),
+            look_turns_per_spot: p.i64("look_turns_per_spot", LOOK_TURNS as i64).max(0) as usize,
+            start_turns: p.i64("start_turns", 0).max(0) as u32,
             perimeter_weight: p.f64("perimeter_weight", 0.0),
             trail_skip_size: p.f64("trail_skip_size", 0.0),
             trail_defer: p.bool("trail_defer", false),

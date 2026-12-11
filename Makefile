@@ -5,12 +5,15 @@
 #   make sim ARGS="--world studio_glass --seed 2 --set perimeter_weight=1"
 #   make eval ARGS="--targets ~/team7_run/targets.csv --truth truth.csv --tol 0.25"
 ARGS ?=
+# make run / make stock build first (~14 s when nothing changed); NOBUILD=1 skips it
+NOBUILD ?=
+PREP = $(if $(NOBUILD),@echo "[*] NOBUILD set: not building",bash host_ws/scripts/prep.sh)
 
 .PHONY: help build crates test run stock timesync timesync-status sim eval markers clean
 
 help:
 	@echo "make build    ROS workspace with the team7 nodes (host_ws/scripts/prep.sh; ARGS=\"--deps\" installs dependencies first)"
-	@echo "make run      team7 run on the robot, or a replay with ARGS=\"--replay BAG_DIR\" (host_ws/scripts/run_demo.sh)"
+	@echo "make run      build, then the team7 run on the robot, or a replay with ARGS=\"--replay BAG_DIR\" (NOBUILD=1 skips the build)"
 	@echo "make stock    the same run on the stock stack (Nav2, slam_toolbox)"
 	@echo "make timesync         clock sync laptop -> Pi -> Create3 and ROS domain (Reference/tb4_timesync/tb4_push_timesync.sh)"
 	@echo "make timesync-status  only check the Pi and Create3 clocks"
@@ -26,9 +29,11 @@ build:
 	bash host_ws/scripts/prep.sh $(ARGS)
 
 run:
+	$(PREP)
 	bash host_ws/scripts/run_demo.sh $(ARGS)
 
 stock:
+	$(PREP)
 	bash host_ws/scripts/run_demo.sh --stock $(ARGS)
 
 timesync:

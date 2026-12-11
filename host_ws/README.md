@@ -39,6 +39,8 @@ make build                    # host_ws/scripts/prep.sh: sources ROS, colcon bui
 make build ARGS="--deps"      # first time: also vcs import + rosdep install
 ```
 
+`make run` and `make stock` build first, so `make run` alone is enough. `NOBUILD=1` skips the build.
+
 by hand it is:
 
 ```bash

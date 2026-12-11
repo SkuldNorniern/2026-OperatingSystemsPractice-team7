@@ -77,6 +77,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             min_wall_views: p.i64("min_wall_views", 3) as usize,
             min_wall_fraction: p.f64("min_wall_fraction", 0.25),
             min_triangulation_spread: p.f64("min_triangulation_spread", 0.2),
+            strong_wall_views: p.i64("strong_wall_views", 0).max(0) as usize,
             max_triangulation_gap: p.f64("max_triangulation_gap", 0.3),
             // barcode-like ids of the marker dictionary (computed, not a list); a yaml list overrides it
             strict_ids: {

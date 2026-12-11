@@ -26,7 +26,7 @@ ARGS = [
     ('output_dir', '~/team7_run', 'Where map.pgm/.yaml and targets.csv are written'),
     ('overlay', '', 'Optional parameter file loaded after team7.yaml for experiments (--overlay PATH); empty = none'),
     ('experiment', '', 'Name of a file in config/experiments (--experiment chain_turn15 loads chain_turn15.yaml), loaded after team7.yaml'),
-    ('camera_topic', '/oakd/rgb/preview/image_raw', 'Image topic for ArUco detection'),
+    ('camera_topic', '/oakd/rgb/image_raw', 'Image topic for ArUco detection'),
     ('marker_dict', 'ARUCO_ORIGINAL', 'ArUco dictionary for both detectors, OpenCV name without DICT_ '
                                       '(task sheet: ARUCO_ORIGINAL, our test prints 10 and 11: 6X6_250)'),
     ('marker_size', '0.10', 'ArUco side length in m (only used for the PnP fallback)'),

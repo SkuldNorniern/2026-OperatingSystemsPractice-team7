@@ -409,9 +409,7 @@ mod tests {
     fn free_area_counts_free_cells() {
         let meta = tb4_core::GridMeta { width: 10, height: 10, resolution: 0.1, origin_x: 0.0, origin_y: 0.0 };
         let mut g = tb4_core::Grid::filled(meta, -1);
-        for i in 0..20 {
-            g.data[i] = 0;
-        }
+        g.data[..20].fill(0);
         g.data[20] = 100;
         assert!((free_area(&g, 50) - 0.2).abs() < 1e-9);
     }

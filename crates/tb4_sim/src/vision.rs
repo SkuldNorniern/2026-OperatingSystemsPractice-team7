@@ -59,6 +59,7 @@ pub const APPROACH_STANDOFF: f64 = 1.3;
 /// Detection of `mk` by the camera on the robot at `truth` (world frame), turned into the observation
 /// the mapper would build from the map -> camera transform of the pose estimate `est` (map frame).
 /// None if not in view, too small, or missed this frame.
+#[allow(clippy::too_many_arguments)]
 pub fn detect(
     world: &World,
     truth: Pose2,

@@ -206,6 +206,8 @@ pub struct View {
     pub distance: f64,
     /// a floor view (`Coverage::floor_views`), not a wall
     pub floor: bool,
+    /// a face of a pillar or box (a wall piece shorter than `plain_wall_length`): kept however few its cells
+    pub object: bool,
 }
 
 /// world xy points
@@ -631,7 +633,8 @@ impl Coverage {
                 // aim at the chunk cell nearest its centroid, so the target is on the wall
                 let c = *pts.iter().min_by(|a, b| d2(**a, mid).total_cmp(&d2(**b, mid))).unwrap();
                 let rings = [p.standoff, p.standoff * 0.75, p.standoff * 1.4];
-                if let Some(v) = viewpoint(g, &clearance, c, robot, chunk.len(), p, &rings, None, false) {
+                if let Some(mut v) = viewpoint(g, &clearance, c, robot, chunk.len(), p, &rings, None, false) {
+                    v.object = plain.as_ref().is_some_and(|pl| g.world_to_cell(c.0, c.1).is_some_and(|k| !pl[g.index(k)]));
                     out.push(v);
                 }
             }
@@ -1013,7 +1016,7 @@ fn viewpoint_facing(
             }
             let dist = (x - robot.0).hypot(y - robot.1);
             if best.as_ref().is_none_or(|b| dist < b.distance) {
-                best = Some(View { x, y, yaw: dy.atan2(dx), target, cells, distance: dist, floor });
+                best = Some(View { x, y, yaw: dy.atan2(dx), target, cells, distance: dist, floor, object: false });
             }
         }
         if best.is_some() {
@@ -1539,6 +1542,7 @@ mod tests {
         let views = cov.views(&g, (1.6, 2.0), &p);
         assert!(views.iter().any(near_box), "{views:?}");
         assert!(views.iter().all(|v| near_box(v) || v.target.0 > 4.2), "{views:?}");
+        assert!(views.iter().all(|v| v.object == near_box(v)), "{views:?}");
         // the same without the rule: the west walls want views too
         let strict = CoverageParams { plain_wall_length: 0.0, ..p };
         assert!(cov.views(&g, (1.6, 2.0), &strict).iter().any(|v| v.target.0 < 3.0));

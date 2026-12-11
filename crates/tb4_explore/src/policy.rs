@@ -1194,7 +1194,7 @@ impl ExplorerPolicy {
                         dist(*t, v.target) > 0.6 || turn.sin().atan2(turn.cos()).abs() > VISITED_SIDE
                     })
                 })
-                .filter(|v| v.distance >= p.view_min_distance || v.cells >= p.view_min_cells)
+                .filter(|v| v.distance >= p.view_min_distance || v.cells >= p.view_min_cells || v.object)
                 .filter(|v| blacklist.iter().all(|b| dist(*b, (v.x, v.y)) > p.explore.blacklist_radius))
                 // abort zones are for frontiers past glass / gaps; camera views stand inside the room
                 .collect(),
@@ -1538,7 +1538,7 @@ impl ExplorerPolicy {
                 // floor views across the desks after mapping, the alcove marker never visited)
                 let walls: Vec<View> = views.iter().filter(|v| !v.floor).cloned().collect();
                 // slivers last: 6-cell views had the robot crawl the walls a metre a stop (real 12-11 224112)
-                let big: Vec<View> = walls.iter().filter(|v| v.cells >= p.tour_min_cells).cloned().collect();
+                let big: Vec<View> = walls.iter().filter(|v| v.cells >= p.tour_min_cells || v.object).cloned().collect();
                 let round = if !big.is_empty() { big } else if walls.is_empty() { views.clone() } else { walls };
                 // keep to the plan: planned again at every stop its first stop flipped side to side (224112, 500-570 s)
                 let planned = (p.tour_replan > 0.0 && now - self.tour_planned_at < p.tour_replan)
@@ -2091,7 +2091,7 @@ mod tests {
 
     #[test]
     fn gain_picks_the_big_unseen_section_over_the_sliver_next_door() {
-        let v = |x: f64, cells: usize| View { x, y: 0.0, yaw: 0.0, target: (x, 1.0), cells, distance: 0.0, floor: false };
+        let v = |x: f64, cells: usize| View { x, y: 0.0, yaw: 0.0, target: (x, 1.0), cells, distance: 0.0, floor: false, object: false };
         // a 6-cell sliver 0.5 m ahead, a 3 x 40 cell wall section 6 m ahead
         let views = [v(0.5, 6), v(6.0, 40), v(6.8, 40), v(7.6, 40)];
         let robot = (0.0, 0.0, 0.0);
@@ -2114,7 +2114,7 @@ mod tests {
                 g.set(Cell { x, y }, 100);
             }
         }
-        let v = |x: f64, y: f64| View { x, y, yaw: 0.0, target: (x, y + 0.5), cells: 20, distance: 0.0, floor: false };
+        let v = |x: f64, y: f64| View { x, y, yaw: 0.0, target: (x, y + 0.5), cells: 20, distance: 0.0, floor: false, object: false };
         let views = [v(5.5, 1.0), v(2.0, 1.0)];
         let robot = (4.0, 1.0, 0.0);
         // straight lines: B first (just ahead, through the wall), then back to A
@@ -2128,7 +2128,7 @@ mod tests {
 
     #[test]
     fn the_view_tour_takes_the_one_behind_before_running_off_ahead() {
-        let v = |x: f64| View { x, y: 0.0, yaw: 0.0, target: (x + 0.5, 0.0), cells: 20, distance: x.abs(), floor: false };
+        let v = |x: f64| View { x, y: 0.0, yaw: 0.0, target: (x + 0.5, 0.0), cells: 20, distance: x.abs(), floor: false, object: false };
         // sorted by the greedy cost: 1 m ahead first, the one 1.2 m behind (a half turn) after the far one
         let views = [v(1.0), v(6.0), v(-1.2)];
         assert_eq!(tour_first(&views, (0.0, 0.0, 0.0), 0.5, None), Some(2), "behind first, then the two ahead in one run");

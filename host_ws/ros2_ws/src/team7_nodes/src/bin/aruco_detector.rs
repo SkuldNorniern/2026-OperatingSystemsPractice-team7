@@ -10,7 +10,7 @@ use r2r::aruco_opencv_msgs::msg::{ArucoDetection, MarkerPose};
 use r2r::sensor_msgs::msg::{CameraInfo, CompressedImage, Image};
 use r2r::{QosProfile, log_info, log_warn};
 use tb4_aruco::{CameraModel, DepthImage, DepthParams, Detector, DetectorParams, Dictionary, GrayImage, Marker};
-use team7_nodes::Params;
+use team7_nodes::{Params, topic};
 use zune_jpeg::JpegDecoder;
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
@@ -151,7 +151,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }))?;
     }
 
-    let det_pub = node.create_publisher::<ArucoDetection>("/aruco_detections", QosProfile::default())?;
+    let det_pub = node.create_publisher::<ArucoDetection>(topic::ARUCO_DETECTIONS, QosProfile::default())?;
     let dbg_pub = node.create_publisher::<Image>("/team7/aruco/debug", QosProfile::sensor_data())?;
     let log_in = log.clone();
     let handle = move |s: &mut State, header: &r2r::std_msgs::msg::Header| {

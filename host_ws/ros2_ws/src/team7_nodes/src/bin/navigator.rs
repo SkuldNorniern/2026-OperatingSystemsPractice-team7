@@ -14,7 +14,7 @@ use r2r::{ActionClient, ActionClientGoal, ActionServerGoal, GoalStatus, QosProfi
 use tb4_control::{Mppi, MppiParams, RobotState};
 use tb4_core::{DistanceField, Grid, Pose2, Stamp, TfBuffer};
 use tb4_planning::{CSpace, CSpaceParams, ForbiddenZones, IrParams, Planner, PlannerParams, VirtualObstacles, VirtualParams, bump_zone_angle, ir_points, remaining_free};
-use team7_nodes::{Params, grid_from_msg, pose_msg, spawn_tf_listener};
+use team7_nodes::{Params, grid_from_msg, pose_msg, spawn_tf_listener, topic};
 
 type Nav = NavigateToPose::Action;
 /// NavigateToPose behavior_tree value for a goal without a final heading
@@ -366,7 +366,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }))?;
 
     let st = state.clone();
-    let bans = node.subscribe::<OccupancyGrid>("/team7/banned_grid", QosProfile::default())?;
+    let bans = node.subscribe::<OccupancyGrid>(topic::BANNED_GRID, QosProfile::default())?;
     spawner.spawn_local(bans.for_each(move |m| {
         let mut s = st.borrow_mut();
         if let Some(g) = grid_from_msg(&m)
@@ -472,7 +472,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let st = state.clone();
     let mission = node.subscribe::<r2r::std_msgs::msg::String>(
-        "/team7/mission_state",
+        topic::MISSION_STATE,
         QosProfile::default().reliable().transient_local(),
     )?;
     spawner.spawn_local(mission.for_each(move |m| {
@@ -483,7 +483,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }))?;
 
     let st = state.clone();
-    let limits = node.subscribe::<r2r::nav2_msgs::msg::SpeedLimit>("/speed_limit", QosProfile::default())?;
+    let limits = node.subscribe::<r2r::nav2_msgs::msg::SpeedLimit>(topic::SPEED_LIMIT, QosProfile::default())?;
     spawner.spawn_local(limits.for_each(move |m| {
         st.borrow_mut().speed_limit = (m.percentage, m.speed_limit);
         futures::future::ready(())
@@ -555,7 +555,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         traj: node.create_publisher::<PathMsg>("/team7/mppi/trajectory", QosProfile::default())?,
         local: node.create_publisher::<OccupancyGrid>("/team7/mppi/local_cost", QosProfile::default())?,
         global: node.create_publisher::<OccupancyGrid>("/global_costmap/costmap", QosProfile::default().reliable().transient_local())?,
-        marks: node.create_publisher("/team7/bump_marks", QosProfile::default().reliable().transient_local())?,
+        marks: node.create_publisher(topic::BUMP_MARKS, QosProfile::default().reliable().transient_local())?,
         follow: node.create_action_client::<Follow>(&follow_action)?,
     });
 

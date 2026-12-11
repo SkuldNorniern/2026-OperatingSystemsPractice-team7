@@ -223,6 +223,18 @@ pub fn expand_home(p: &str) -> std::path::PathBuf {
     }
 }
 
+/// topics between the team7 nodes, one name for publisher and subscriber
+pub mod topic {
+    pub const MISSION_STATE: &str = "/team7/mission_state";
+    pub const TARGETS: &str = "/team7/targets";
+    pub const MARKER_APPROACH: &str = "/team7/marker_approach";
+    pub const BUMP_MARKS: &str = "/team7/bump_marks";
+    pub const BANNED_GRID: &str = "/team7/banned_grid";
+    pub const KEYFRAMES: &str = "/team7/slam/keyframes";
+    pub const ARUCO_DETECTIONS: &str = "/aruco_detections";
+    pub const SPEED_LIMIT: &str = "/speed_limit";
+}
+
 pub mod viz {
     use r2r::visualization_msgs::msg::Marker;
 

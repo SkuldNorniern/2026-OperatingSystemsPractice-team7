@@ -16,7 +16,7 @@ use tb4_core::nalgebra::Point3;
 use tb4_core::{Pose2, Stamp, TfBuffer};
 use tb4_slam::smooth::PoseSmoother;
 use tb4_slam::{Slam, SlamParams};
-use team7_nodes::{Params, pose_msg, spawn_tf_listener, stamp, viz};
+use team7_nodes::{Params, pose_msg, spawn_tf_listener, stamp, topic, viz};
 
 /// What the SLAM worker thread hands to the publishers. The worker owns the scan queue and updates the
 /// Slam (13 ms mean, 127 ms on a loop closure, replay 20261203_192924); before, that ran on the same thread
@@ -160,7 +160,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let graph_pub = node.create_publisher::<MarkerArray>("/team7/slam/graph", QosProfile::default())?;
     // keyframe poses, index = keyframe id (append-only): marker_mapper moves each marker view with the
     // keyframe it was taken near when a loop closure re-optimizes the graph
-    let kf_pub = node.create_publisher::<PoseArray>("/team7/slam/keyframes", QosProfile::default().keep_last(1).reliable().transient_local())?;
+    let kf_pub = node.create_publisher::<PoseArray>(topic::KEYFRAMES, QosProfile::default().keep_last(1).reliable().transient_local())?;
     let tf_pub = node.create_publisher::<TFMessage>("/tf", QosProfile::default().keep_last(100))?;
     let clock = node.get_ros_clock();
     let mut timer = node.create_wall_timer(tf_period)?;

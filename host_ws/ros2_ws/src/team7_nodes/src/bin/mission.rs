@@ -11,7 +11,7 @@ use r2r::action_msgs::srv::CancelGoal;
 use r2r::visualization_msgs::msg::MarkerArray;
 use r2r::{QosProfile, log_error, log_info, log_warn};
 use tb4_markers::Found;
-use team7_nodes::Params;
+use team7_nodes::{Params, topic};
 
 const LATCHED: QosProfile = QosProfile::default().keep_last(1).reliable().transient_local();
 
@@ -31,7 +31,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let origin_shift = p.f64("map_origin_shift", 0.0);
     std::fs::create_dir_all(&out_dir)?;
 
-    let pub_state = node.create_publisher::<r2r::std_msgs::msg::String>("/team7/mission_state", LATCHED)?;
+    let pub_state = node.create_publisher::<r2r::std_msgs::msg::String>(topic::MISSION_STATE, LATCHED)?;
     let pub_resume = node.create_publisher::<r2r::std_msgs::msg::Bool>("/explore/resume", QosProfile::default())?;
     let cancel = node.create_client::<CancelGoal::Service>(
         &format!("{nav_action}/_action/cancel_goal"),
@@ -39,7 +39,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
 
     let found: Rc<RefCell<Found>> = Rc::default();
-    let targets = node.subscribe::<MarkerArray>("/team7/targets", QosProfile::default())?;
+    let targets = node.subscribe::<MarkerArray>(topic::TARGETS, QosProfile::default())?;
     let f = found.clone();
     let pool = LocalPool::new();
     let spawner = pool.spawner();

@@ -9,7 +9,7 @@ use r2r::nav2_msgs::action::NavigateToPose;
 use r2r::nav_msgs::msg::OccupancyGrid;
 use r2r::visualization_msgs::msg::MarkerArray;
 use r2r::{ActionClient, ActionClientGoal, GoalStatus, QosProfile, log_info, log_warn};
-use team7_nodes::{Params, grid_from_msg, pose_msg, spawn_tf_listener, viz};
+use team7_nodes::{Params, grid_from_msg, pose_msg, spawn_tf_listener, topic, viz};
 use tb4_core::{Grid, Pose2, Stamp, TfBuffer};
 use tb4_explore::{
     CameraScale,
@@ -64,7 +64,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let p = Params(&node);
     let params = ExplorerParams::from_params(&p);
-    let approach_topic = p.string("approach_topic", "/team7/marker_approach");
+    let approach_topic = p.string("approach_topic", topic::MARKER_APPROACH);
     let map_frame = Rc::new(p.string("map_frame", "map"));
     let base_frame = Rc::new(p.string("base_frame", "base_link"));
     let map_topic = p.string("coverage_map_topic", "/map");
@@ -124,7 +124,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }))?;
 
     // the navigator's bumper marks (glass, low obstacles): walls for frontiers and views
-    let marks_sub = node.subscribe::<MarkerArray>("/team7/bump_marks", QosProfile::default().reliable().transient_local())?;
+    let marks_sub = node.subscribe::<MarkerArray>(topic::BUMP_MARKS, QosProfile::default().reliable().transient_local())?;
     let st = state.clone();
     spawner.spawn_local(marks_sub.for_each(move |m| {
         let pts = m.markers.iter().filter(|mk| mk.ns == "bump_marks").flat_map(|mk| mk.points.iter().map(|p| (p.x, p.y))).collect();
@@ -150,7 +150,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }))?;
 
     let mission = node.subscribe::<r2r::std_msgs::msg::String>(
-        "/team7/mission_state",
+        topic::MISSION_STATE,
         QosProfile::default().reliable().transient_local(),
     )?;
     let st = state.clone();
@@ -194,7 +194,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // camera coverage follows the camera pose at this rate (was a fixed 5 Hz); fog and banned grids every overlay_period
     let mut cov_timer = node.create_wall_timer(coverage_period)?;
     let fog_pub = node.create_publisher::<OccupancyGrid>("/team7/camera_fog", QosProfile::default())?;
-    let ban_pub = node.create_publisher::<OccupancyGrid>("/team7/banned_grid", QosProfile::default())?;
+    let ban_pub = node.create_publisher::<OccupancyGrid>(topic::BANNED_GRID, QosProfile::default())?;
     let mut clock = r2r::Clock::create(r2r::ClockType::RosTime)?;
     let (st, tfc, mf, bf) = (state.clone(), tf.clone(), map_frame.clone(), base_frame.clone());
     spawner.spawn_local(async move {

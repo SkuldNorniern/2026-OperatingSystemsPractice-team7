@@ -15,7 +15,7 @@ use r2r::nav2_msgs::msg::SpeedLimit;
 use r2r::nav_msgs::msg::OccupancyGrid;
 use r2r::visualization_msgs::msg::MarkerArray;
 use r2r::{log_info, log_warn};
-use team7_nodes::{Params, SharedTf, grid_from_msg, spawn_tf_listener, stamp, viz};
+use team7_nodes::{Params, SharedTf, grid_from_msg, spawn_tf_listener, stamp, topic, viz};
 use tb4_core::nalgebra::Point3;
 use tb4_core::{Grid, TfBuffer};
 use tb4_markers::{LocateParams, Observation, Source, Target, TrackParams, Tracker};
@@ -169,7 +169,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         (
             Rc::new(RefCell::new(state)),
-            p.string("detections_topic", "/aruco_detections"),
+            p.string("detections_topic", topic::ARUCO_DETECTIONS),
             p.string("map_topic", "/map"),
             p.string("tf_topic", "/tf"),
             p.string("tf_static_topic", "/tf_static"),
@@ -215,7 +215,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // SLAM keyframe poses: views are anchored to the keyframe they were taken near and move with it after a
     // loop closure, so views from before and after the closure stay one group
-    let kf_sub = node.subscribe::<PoseArray>("/team7/slam/keyframes", QosProfile::default().keep_last(1).reliable().transient_local())?;
+    let kf_sub = node.subscribe::<PoseArray>(topic::KEYFRAMES, QosProfile::default().keep_last(1).reliable().transient_local())?;
     let st = state.clone();
     let log5 = log.clone();
     spawner.spawn_local(kf_sub.for_each(move |m| {
@@ -235,12 +235,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         futures::future::ready(())
     }))?;
 
-    let pub_targets = node.create_publisher::<MarkerArray>("/team7/targets", QosProfile::default())?;
+    let pub_targets = node.create_publisher::<MarkerArray>(topic::TARGETS, QosProfile::default())?;
     // Tentative markers for the explorer's approach on sight: /team7/marker_approach,
     // visualization_msgs/MarkerArray, ns "tentative", id = aruco id, pose = fused position in the map
     // frame with yaw = face normal toward the free side it was seen from (Tracker::facing).
     // Only markers with 2+ views that are not confirmed; one that leaves the list was confirmed.
-    let pub_approach = node.create_publisher::<MarkerArray>("/team7/marker_approach", QosProfile::default())?;
+    let pub_approach = node.create_publisher::<MarkerArray>(topic::MARKER_APPROACH, QosProfile::default())?;
     // every camera view that saw a marker, as wedges (ns seen_views); the whole ring goes out on each new observation
     let pub_views = node.create_publisher::<MarkerArray>("/team7/views_seen", QosProfile::default())?;
     let det_sub = node.subscribe::<ArucoDetection>(&detections_topic, QosProfile::sensor_data())?;
@@ -390,7 +390,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // mission DONE: dump unconfirmed estimates too, so time-limit run still has a best guess
     let mission = node.subscribe::<r2r::std_msgs::msg::String>(
-        "/team7/mission_state",
+        topic::MISSION_STATE,
         QosProfile::default().keep_last(1).reliable().transient_local(),
     )?;
     let st = state.clone();
@@ -413,7 +413,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }))?;
 
     // nav2_msgs/SpeedLimit on /speed_limit: Nav2 controller and our navigator both follow it, 0 = no limit
-    let pub_limit = node.create_publisher::<SpeedLimit>("/speed_limit", QosProfile::default())?;
+    let pub_limit = node.create_publisher::<SpeedLimit>(topic::SPEED_LIMIT, QosProfile::default())?;
     let mut timer = node.create_wall_timer(Duration::from_millis(200))?;
     let st = state.clone();
     let log3 = log.clone();

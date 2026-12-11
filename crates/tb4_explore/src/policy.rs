@@ -667,12 +667,22 @@ impl ExplorerPolicy {
         &self.marks
     }
 
-    /// `g` with the bumper marks as occupied cells
+    /// `g` with the bumper marks as occupied cells, and the panes they line up on (`mark_panes`) as walls
     fn with_marks(&self, g: &Grid) -> Grid {
         let mut out = g.clone();
         for &(x, y) in &self.marks {
             if let Some(c) = out.world_to_cell(x, y) {
                 out.set(c, 100);
+            }
+        }
+        let step = 0.5 * out.meta.resolution;
+        for (a, b) in mark_panes(&self.marks) {
+            let n = (dist(a, b) / step).ceil() as usize;
+            for i in 0..=n {
+                let t = i as f64 / n.max(1) as f64;
+                if let Some(c) = out.world_to_cell(a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t) {
+                    out.set(c, 100);
+                }
             }
         }
         out
@@ -1193,7 +1203,7 @@ impl ExplorerPolicy {
                 // a frontier the bumper keeps finding something on the way to is behind glass or a low obstacle:
                 // each bump marks one cell, and the robot slid along the pane re-planning past each mark (lab sim:
                 // 4 bumps in 50 s on the glass before "no progress")
-                } else if a.kind == GoalKind::Frontier && a.bumps >= FRONTIER_BUMPS {
+                } else if matches!(a.kind, GoalKind::Frontier | GoalKind::View) && a.bumps >= FRONTIER_BUMPS {
                     abandon = Some((a.goal, CancelReason::NoProgress, true));
                 // a view goal is only cancelled for "wall seen" while the robot is still away from it: in tight space the
                 // wall is visible from the spot before the view is reached, and cancelling then made the robot never move
@@ -1632,6 +1642,39 @@ fn tour_first(views: &[View], robot: (f64, f64, f64), turn_weight: f64) -> Optio
     order.first().copied()
 }
 
+/// m: bumper marks this close join into one pane when a third lines up with them
+const PANE_JOIN: f64 = 1.0;
+/// m: how far off the line through two marks a third may be to count as the same pane
+const PANE_OFF_LINE: f64 = 0.08;
+
+/// Segments between bumper marks that line up: glass is a line the lidar does not see, and the robot hit it again
+/// 0.4 m along after each single-cell mark, re-planning past it (lab sim: 6 bumps on the west glass per run, the
+/// views it chased stood in the corridor behind). A pair under PANE_JOIN apart joins when a third mark within
+/// PANE_JOIN of either lies within PANE_OFF_LINE of their line; two lone bumps (chair legs either side of an aisle)
+/// do not seal anything
+fn mark_panes(marks: &[(f64, f64)]) -> Vec<((f64, f64), (f64, f64))> {
+    let mut out = Vec::new();
+    for (i, &a) in marks.iter().enumerate() {
+        for &b in &marks[i + 1..] {
+            let d = dist(a, b);
+            if !(1e-6..=PANE_JOIN).contains(&d) {
+                continue;
+            }
+            let (ux, uy) = ((b.0 - a.0) / d, (b.1 - a.1) / d);
+            let third = marks.iter().any(|&c| {
+                c != a
+                    && c != b
+                    && (dist(c, a) <= PANE_JOIN || dist(c, b) <= PANE_JOIN)
+                    && ((c.0 - a.0) * uy - (c.1 - a.1) * ux).abs() <= PANE_OFF_LINE
+            });
+            if third {
+                out.push((a, b));
+            }
+        }
+    }
+    out
+}
+
 fn dist(a: (f64, f64), b: (f64, f64)) -> f64 {
     (a.0 - b.0).hypot(a.1 - b.1)
 }
@@ -1702,6 +1745,20 @@ mod tests {
         let (cx, cy) = free_centre(&g, 50).unwrap();
         assert!((cx - 5.0).abs() < 1e-9 && (cy - 2.5).abs() < 1e-9, "{cx} {cy}");
         assert!(free_centre(&Grid::filled(meta, UNKNOWN), 50).is_none());
+    }
+
+    #[test]
+    fn bumps_in_a_line_join_into_a_pane_and_lone_ones_do_not() {
+        // three bumps 0.45 m apart along glass at x = 0: two segments, the pane sealed from 3.4 to 4.3
+        let glass = [(0.0, 3.4), (0.01, 3.85), (0.0, 4.3)];
+        let panes = mark_panes(&glass);
+        assert_eq!(panes.len(), 3, "{panes:?}");
+        // a bump on a chair leg each side of a 0.7 m aisle: no third mark on their line, the aisle stays open
+        assert!(mark_panes(&[(5.0, 2.0), (5.0, 2.7)]).is_empty());
+        // three that do not line up (legs of a chair) stay single marks
+        assert!(mark_panes(&[(5.0, 2.0), (5.4, 2.0), (5.2, 2.4)]).is_empty());
+        // far apart in a line: separate bumps, no pane across the room
+        assert!(mark_panes(&[(0.0, 0.0), (0.0, 3.0), (0.0, 6.0)]).is_empty());
     }
 
     #[test]

@@ -284,6 +284,10 @@ pub struct TrackParams {
     /// wall and fails; views from one spot never confirm (replay 184838: chair label confirmed from
     /// 7 views at almost one bearing). 0 = off.
     pub min_triangulation_spread: f64,
+    /// lidar first: with at least this many wall views in the judged group the bearing checks (angle, rays disagree)
+    /// no longer veto, the map decides; the camera stays supporting. 817 of real run 12-11 195308: 36 wall views
+    /// within 1 cm on the box face, all from driving straight at it, failed "rays disagree"; 0 = off
+    pub strong_wall_views: usize,
     pub max_triangulation_gap: f64,
     /// ids that also need a learned physical size (ray/pnp scale from clean wall hits) to confirm.
     /// For ARUCO_ORIGINAL: 0, 341, 682, 1023, the codes whose rows are all equal, which barcode
@@ -388,6 +392,7 @@ impl Default for TrackParams {
             min_wall_views: 3,
             min_wall_fraction: 0.25,
             min_triangulation_spread: 0.2,
+            strong_wall_views: 0,
             max_triangulation_gap: 0.3,
             pnp_only_spread: 0.0,
             pnp_only_max_consistency: 14.0,
@@ -834,6 +839,11 @@ impl Tracker {
         Some(if self.params.cluster_radius > 0.0 { std::borrow::Cow::Owned(dominant(&v, self.params.cluster_radius)) } else { v })
     }
 
+    /// enough wall views that the map decides (strong_wall_views)
+    fn wall_strong(&self, wall: usize) -> bool {
+        self.params.strong_wall_views > 0 && wall >= self.params.strong_wall_views
+    }
+
     pub fn target(&self, id: i64) -> Option<Target> {
         let v = self.judged(id)?;
         let v: &[Estimate] = &v;
@@ -878,7 +888,9 @@ impl Tracker {
         let by_rules = !follows
             && v.len() >= self.min_views(id)
             && (wall_ok || cam_ok)
-            && (p.min_triangulation_spread <= 0.0 || tri.is_some_and(|t| t.spread >= p.min_triangulation_spread))
+            && (p.min_triangulation_spread <= 0.0
+                || self.wall_strong(wall)
+                || tri.is_some_and(|t| t.spread >= p.min_triangulation_spread))
             && f.sigma <= loose * p.max_spread
             && f.consistency <= loose * if wall_ok { p.max_consistency } else { p.pnp_only_max_consistency };
         // camera-only by size: placed where the pnp points meet, the map rays of such a marker hit what is behind it
@@ -937,7 +949,7 @@ impl Tracker {
         } else if p.require_scale_all && !self.scale_consistent(id) {
             out.push(if self.scale(id).is_some() { "size mismatch" } else { "size unknown" }.to_owned());
         }
-        if p.min_triangulation_spread > 0.0 {
+        if p.min_triangulation_spread > 0.0 && !self.wall_strong(wall) {
             match if p.ray_resid_m > 0.0 { triangulate_robust(v, p.ray_resid_m) } else { triangulate(v) } {
                 Some(t) if t.spread < p.min_triangulation_spread => out.push(format!(
                     "angle {:.0}/{:.0} deg",
@@ -1372,6 +1384,7 @@ impl TrackParams {
             edge_ratio_gate: f("edge_ratio_gate", 1.5),
             edge_triangulation_gap: f("edge_triangulation_gap", 0.15),
             scale_learn_gate: f("scale_learn_gate", 0.0),
+            strong_wall_views: f("strong_wall_views", 0.0) as usize,
             pnp_only_spread: f("pnp_only_spread", 0.0),
             pnp_only_max_consistency: f("pnp_only_max_consistency", 14.0),
             glass_max_resid: f("glass_max_resid", 0.0),

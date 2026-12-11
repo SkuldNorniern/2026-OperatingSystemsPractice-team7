@@ -140,7 +140,7 @@ impl SimConfig {
 }
 
 /// names `SimConfig::set` accepts
-pub const SET_NAMES: [&str; 90] = [
+pub const SET_NAMES: [&str; 92] = [
     "closing_timeout",
     "min_triangulation_spread",
     "min_free_fraction",
@@ -152,7 +152,7 @@ pub const SET_NAMES: [&str; 90] = [
     "path_switch_ratio", "route_hold_turn", "slow_on_tentative", "decoys", "vision", "pnp_sigma", "bearing_sigma_deg",
     "approach_markers", "approach_standoff", "approach_spread_deg", "approach_timeout",
     "patrol", "patrol_cooldown", "lookahead",
-    "look_turn_min", "view_detour_min_cells", "view_over_frontier_cells", "view_over_frontier_max", "look_turns_per_spot", "start_turns", "near_bonus", "near_radius", "perimeter_weight", "trail_skip_size", "switch_max_extra", "floor_view_square", "plain_wall_length", "glance_range", "glance_incidence", "follow_ratio", "pnp_agree_m", "base_delay", "look_turn_max_extra", "trail_defer",
+    "look_turn_min", "view_detour_min_cells", "view_over_frontier_cells", "view_over_frontier_max", "look_turns_per_spot", "start_turns", "near_bonus", "near_radius", "perimeter_weight", "trail_skip_size", "switch_max_extra", "floor_view_square", "plain_wall_length", "glance_range", "glance_incidence", "object_axis", "object_incidence", "follow_ratio", "pnp_agree_m", "base_delay", "look_turn_max_extra", "trail_defer",
 ];
 
 impl SimConfig {
@@ -224,6 +224,8 @@ impl SimConfig {
             "plain_wall_length" => e.coverage.iter_mut().for_each(|c| c.plain_wall_length = x),
             "glance_range" => e.coverage.iter_mut().for_each(|c| c.glance_range = x),
             "glance_incidence" => e.coverage.iter_mut().for_each(|c| c.glance_incidence = x),
+            "object_axis" => e.coverage.iter_mut().for_each(|c| c.object_axis = x),
+            "object_incidence" => e.coverage.iter_mut().for_each(|c| c.object_incidence = x),
             "preempt_distance" => e.preempt_distance = x,
             "switch_cooldown" => e.switch_cooldown = x,
             "min_unknown_area" => e.explore.min_unknown_area = x,

@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -8,7 +9,7 @@ use futures::task::LocalSpawnExt;
 use r2r::aruco_opencv_msgs::msg::{ArucoDetection, MarkerPose};
 use r2r::sensor_msgs::msg::{CameraInfo, CompressedImage, Image};
 use r2r::{QosProfile, log_info, log_warn};
-use tb4_aruco::{CameraModel, Detector, DetectorParams, Dictionary, GrayImage, Marker};
+use tb4_aruco::{CameraModel, DepthImage, DepthParams, Detector, DetectorParams, Dictionary, GrayImage, Marker};
 use team7_nodes::Params;
 use zune_jpeg::JpegDecoder;
 use zune_jpeg::zune_core::colorspace::ColorSpace;
@@ -24,6 +25,15 @@ struct State {
     total_ms: f64,
     warned: bool,
     rgb: Option<(usize, usize, Vec<u8>)>,
+    /// optical frame of the camera_info, which an aligned depth image must share
+    cam_frame: String,
+    /// latest depth images (stamp ns, image), newest last
+    depth: VecDeque<(i64, DepthImage)>,
+    depth_used: u64,
+}
+
+fn stamp_ns(h: &r2r::std_msgs::msg::Header) -> i64 {
+    h.stamp.sec as i64 * 1_000_000_000 + h.stamp.nanosec as i64
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -50,6 +60,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let marker_size = p.f64("marker_size", 0.10);
     let debug_every = p.i64("debug_every", 3).max(0) as u64;
+    // depth aligned to this camera (OAK-D: stereo aligned to RGB, sensor_msgs/Image 16UC1 mm): the range to each
+    // marker read on its face goes to marker_mapper in orientation.y. Empty = off (raw depth is heavy on wifi)
+    let depth_topic = p.string("depth_topic", "");
+    let depth_max_skew = (p.f64("depth_max_skew", 0.08) * 1e9) as i64;
+    let dd = DepthParams::default();
+    let depth_params = DepthParams {
+        shrink: p.f64("depth_shrink", dd.shrink),
+        min_coverage: p.f64("depth_min_coverage", dd.min_coverage),
+        max_iqr: p.f64("depth_max_iqr", dd.max_iqr),
+        min_depth: p.f64("depth_min", dd.min_depth),
+        max_depth: p.f64("depth_max", dd.max_depth),
+        ..dd
+    };
     let d = DetectorParams::default();
     let dp = DetectorParams {
         max_hamming: p.i64("max_hamming", d.max_hamming as i64) as u32,
@@ -63,6 +86,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     log_info!(&log, "{image_topic}{} (+ {info_topic}), {dict_name} ({} ids, corrects {} bits), marker {marker_size} m",
         if compressed { "/compressed" } else { "" }, dict.len(), dp.max_hamming.min(dict.max_correction));
+    if !depth_topic.is_empty() {
+        log_info!(&log, "marker ranges from depth {depth_topic} (aligned to the camera, within {} ms)", depth_max_skew / 1_000_000);
+    }
 
     let pool = LocalPool::new();
     let spawner = pool.spawner();
@@ -74,6 +100,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         det: Detector::new(dp),
         dict,
         markers: Vec::new(),
+        cam_frame: String::new(),
+        depth: VecDeque::new(),
+        depth_used: 0,
         frames: 0,
         total_ms: 0.0,
         warned: false,
@@ -84,10 +113,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     spawner.spawn_local(infos.for_each(move |m| {
         if m.k.len() == 9 && m.k[0] > 0.0 {
             let k: [f64; 9] = m.k[..9].try_into().unwrap();
-            st.borrow_mut().cam = Some(CameraModel::from_k_d(&k, &m.d));
+            let mut s = st.borrow_mut();
+            s.cam = Some(CameraModel::from_k_d(&k, &m.d));
+            s.cam_frame = m.header.frame_id.clone();
         }
         futures::future::ready(())
     }))?;
+
+    if !depth_topic.is_empty() {
+        let depths = node.subscribe::<Image>(&depth_topic, QosProfile::sensor_data())?;
+        let st = state.clone();
+        let log_d = log.clone();
+        let mut warned = false;
+        spawner.spawn_local(depths.for_each(move |m| {
+            let mut s = st.borrow_mut();
+            let img = DepthImage::from_ros(&m.encoding, m.width as usize, m.height as usize, m.step as usize, m.is_bigendian != 0, &m.data);
+            // aligned depth carries the RGB optical frame; another frame (the stereo pair's) would need a reprojection
+            let aligned = s.cam_frame.is_empty() || m.header.frame_id == s.cam_frame;
+            match img {
+                Some(img) if aligned => {
+                    s.depth.push_back((stamp_ns(&m.header), img));
+                    if s.depth.len() > 4 {
+                        s.depth.pop_front();
+                    }
+                }
+                _ if !warned => {
+                    warned = true;
+                    log_warn!(&log_d, "depth image {} {}x{} in frame '{}' not used: needs 16UC1 or 32FC1 aligned to '{}'",
+                        m.encoding, m.width, m.height, m.header.frame_id, s.cam_frame);
+                }
+                _ => {}
+            }
+            futures::future::ready(())
+        }))?;
+    }
 
     let det_pub = node.create_publisher::<ArucoDetection>("/aruco_detections", QosProfile::default())?;
     let dbg_pub = node.create_publisher::<Image>("/team7/aruco/debug", QosProfile::sensor_data())?;
@@ -109,6 +168,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         let mut out = ArucoDetection { header: header.clone(), ..Default::default() };
+        let t = stamp_ns(header);
+        let depth = s.depth.iter().filter(|(ts, _)| (ts - t).abs() <= depth_max_skew).min_by_key(|(ts, _)| (ts - t).abs()).map(|(_, d)| d);
+        let rgb_size = (s.img.width, s.img.height);
+        let mut depth_hits = 0;
         for mk in &s.markers {
             let ray = tb4_aruco::marker_bearing(mk, &cam);
             let mut range = tb4_aruco::estimate_range(mk, &cam, marker_size);
@@ -123,9 +186,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // team7 extension: 1 + detection quality (tb4_aruco::quality, 0..1) in the unused orientation.x;
             // marker_mapper reads it, 0 means unknown
             mp.pose.orientation.x = 1.0 + tb4_aruco::quality(&s.img, mk, &s.dict).score;
+            // team7 extension: range along the bearing from the aligned depth image (m) in orientation.y, 0 = none.
+            // The depth is along the optical axis; the bearing's z component turns it into range along the ray
+            if let Some(r) = depth.and_then(|d| tb4_aruco::marker_depth(d, mk, rgb_size, &depth_params)).map(|d| d.z / ray[2]) {
+                if r.is_finite() && r > 0.0 && ray[2] > 0.1 {
+                    mp.pose.orientation.y = r;
+                    depth_hits += 1;
+                }
+            }
             out.markers.push(mp);
         }
         let _ = det_pub.publish(&out);
+        if depth_hits > 0 {
+            s.depth_used += 1;
+            if s.depth_used == 1 || s.depth_used % 300 == 0 {
+                log_info!(&log, "depth ranges on {} detection frames", s.depth_used);
+            }
+        }
 
         // every frame with a marker gets its box on screen: the detections are counted on every frame, so a
         // debug image only every debug_every frames showed the count rising with no box

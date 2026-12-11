@@ -1,4 +1,5 @@
 mod camera;
+mod depth;
 mod detect;
 mod dict;
 mod dict_tables;
@@ -9,6 +10,7 @@ mod refine;
 pub mod synth;
 
 pub use camera::{CameraModel, MarkerFacing, estimate_range, marker_bearing, marker_facing};
+pub use depth::{DepthImage, DepthParams, DepthReading, marker_depth};
 pub use detect::{Detector, DetectorParams, stripe_flips};
 pub use dict::{Dictionary, Match};
 pub use image::GrayImage;

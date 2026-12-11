@@ -120,6 +120,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             min_view_quality: p.f64("min_view_quality", 0.0),
             // confidence (from view quality) needed to confirm; barcode-like ids judged on it. 0 = off
             min_confidence: p.f64("min_confidence", 0.0),
+            // aligned depth from aruco_detector (depth_topic): a lidar hit must agree with it within this share,
+            // and it teaches the marker's scale. 0 = depth ignored
+            depth_agree: p.f64("depth_agree", 0.0),
+            depth_sigma: p.f64("depth_sigma", 0.03),
         };
         let out_dir = team7_nodes::expand_home(&p.string("output_dir", "~/team7_run"));
         let state = State {
@@ -146,7 +150,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let path = out_dir.join("observations.csv");
                 std::fs::create_dir_all(&out_dir).ok()?;
                 let mut f = std::io::BufWriter::new(std::fs::File::create(path).ok()?);
-                writeln!(f, "stamp,id,cam_x,cam_y,cam_z,bear_x,bear_y,bear_z,pnp_range,quality").ok()?;
+                writeln!(f, "stamp,id,cam_x,cam_y,cam_z,bear_x,bear_y,bear_z,pnp_range,quality,depth_range").ok()?;
                 Some(f)
             }).flatten(),
             track_log: p.bool("tracker_log", true).then(|| {
@@ -292,7 +296,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // detectors, older recordings) = unknown
             let qx = m.pose.orientation.x;
             let quality = if (1.0..=2.0).contains(&qx) { qx - 1.0 } else { f64::NAN };
-            let obs = Observation { quality, id, camera: (origin.x, origin.y, origin.z), bearing: (b.x, b.y, b.z), pnp_range: range };
+            // aruco_detector puts the depth range along the bearing (m) in orientation.y when depth is on, else 0
+            let qy = m.pose.orientation.y;
+            let depth_range = if qy.is_finite() && qy > 0.0 { qy } else { 0.0 };
+            let obs = Observation { quality, id, camera: (origin.x, origin.y, origin.z), bearing: (b.x, b.y, b.z), pnp_range: range, depth_range };
             let st = &mut *s;
             if b.x.hypot(b.y) > 1e-6 {
                 if st.views.len() == VIEW_RING {
@@ -302,21 +309,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 views_added = true;
             }
             if let Some(f) = st.obs_log.as_mut() {
-                let _ = writeln!(f, "{:.3},{id},{:.4},{:.4},{:.4},{:.6},{:.6},{:.6},{:.4},{:.3}", t_img.0 as f64 * 1e-9,
-                    origin.x, origin.y, origin.z, b.x, b.y, b.z, range, obs.quality);
+                let _ = writeln!(f, "{:.3},{id},{:.4},{:.4},{:.4},{:.6},{:.6},{:.6},{:.4},{:.3},{:.4}", t_img.0 as f64 * 1e-9,
+                    origin.x, origin.y, origin.z, b.x, b.y, b.z, range, obs.quality, obs.depth_range);
             }
             let est = st.tracker.observe(st.grid.as_ref(), &obs, &st.locate);
             if let Some(e) = est.as_ref() {
                 st.stats[(e.source != Source::Raycast) as usize] += 1;
             }
             if let Some(f) = st.track_log.as_mut() {
-                let [ray, pnp, scaled] = st.tracker.sources(id);
+                let [ray, pnp, scaled, _] = st.tracker.sources(id);
                 let fused = tb4_markers::fuse(st.tracker.estimates(id));
                 let t = st.tracker.target(id);
                 let src = match est.as_ref().map(|e| e.source) {
                     Some(Source::Raycast) => "ray",
                     Some(Source::PnpRange) => "pnp",
                     Some(Source::ScaledPnp) => "scaled",
+                    Some(Source::Depth) => "depth",
                     None => "none",
                 };
                 let _ = writeln!(f, "{:.3},{id},{:.3},{:.3},{src},{:.3},{},{ray},{pnp},{scaled},{},{:.2},{:.3},{}",
@@ -337,8 +345,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             s.slow_until = Some(Instant::now() + slow.hold);
         }
         for t in targets.iter().filter(|t| t.confirmed && !before.contains(&t.id)) {
-            let [r, n, k] = s.tracker.sources(t.id);
-            log_info!(&log2, "CONFIRMED target id={} at ({:.2}, {:.2}) from {} views (ray {r} scaled {k} pnp {n}, scale {:.2})",
+            let [r, n, k, d] = s.tracker.sources(t.id);
+            log_info!(&log2, "CONFIRMED target id={} at ({:.2}, {:.2}) from {} views (ray {r} scaled {k} pnp {n} depth {d}, scale {:.2})",
                 t.id, t.x, t.y, t.views, s.tracker.scale(t.id).unwrap_or(f64::NAN));
         }
         for t in targets.iter().filter(|t| !t.confirmed && before.contains(&t.id)) {

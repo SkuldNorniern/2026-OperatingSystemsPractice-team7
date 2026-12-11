@@ -36,7 +36,7 @@ const ON_BOX: Marker = Marker { id: 9, x: 1.825, y: 0.475, factor: 2.0 };
 fn view(m: Marker, cam: (f64, f64)) -> Observation {
     let (dx, dy) = (m.x - cam.0, m.y - cam.1);
     let r = dx.hypot(dy);
-    Observation { quality: 1.0, id: m.id, camera: (cam.0, cam.1, 0.25), bearing: (dx / r, dy / r, 0.0), pnp_range: r / m.factor }
+    Observation { quality: 1.0, id: m.id, camera: (cam.0, cam.1, 0.25), bearing: (dx / r, dy / r, 0.0), pnp_range: r / m.factor, depth_range: 0.0 }
 }
 
 /// robot drives straight at the marker, from 3 m to 0.7 m in front of it

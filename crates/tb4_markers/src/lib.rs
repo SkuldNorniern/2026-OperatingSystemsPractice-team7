@@ -11,6 +11,9 @@ pub struct Observation {
     pub camera: (f64, f64, f64),
     pub bearing: (f64, f64, f64),
     pub pnp_range: f64,
+    /// range along the bearing from a depth image aligned to the camera, read on the marker face
+    /// (tb4_aruco::marker_depth); 0 = none
+    pub depth_range: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,6 +22,8 @@ pub enum Source {
     PnpRange,
     /// pnp range times this marker's learned ray/pnp scale
     ScaledPnp,
+    /// range from the depth camera on the marker face (Observation::depth_range)
+    Depth,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -360,6 +365,12 @@ pub struct TrackParams {
     /// confirming needs `confidence` at least this once some views carry a quality; a barcode-like (strict) id
     /// is then judged on it instead of the cluster share rule. 0 = off
     pub min_confidence: f64,
+    /// depth (Observation::depth_range): a lidar hit counts only within this share of the depth range (a ray through
+    /// glass or past the marker's box hits something farther; one clipping a chair leg something nearer), and the
+    /// depth range teaches the marker's scale as a clean wall hit does. 0 = depth ignored
+    pub depth_agree: f64,
+    /// depth range error, fraction of range (1 sigma along the ray)
+    pub depth_sigma: f64,
 }
 
 impl Default for TrackParams {
@@ -383,6 +394,8 @@ impl Default for TrackParams {
             strict_min_views: 0,
             min_view_quality: 0.0,
             min_confidence: 0.0,
+            depth_agree: 0.0,
+            depth_sigma: 0.03,
             strict_ids: Vec::new(),
             require_scale_all: false,
             max_spread: 0.08,
@@ -531,7 +544,15 @@ impl Tracker {
                 (Surface::Clip, _) => None,
             }
         });
-        let ratio = hit.map(|h| h.0 / pnp).filter(|r| *r <= p.range_ratio_gate && *r >= 1.0 / p.range_ratio_gate);
+        // the depth camera measured the marker face itself: the lidar ray must end there too, else it went through
+        // glass, past the box the marker is on, or stopped at something in front
+        // (no pnp ratio gate on depth: it measures the face, whatever size the marker is printed at)
+        let depth = Some(o.depth_range * horiz).filter(|d| tp.depth_agree > 0.0 && *d >= p.min_range && *d <= p.max_range);
+        let hit = hit.filter(|h| depth.is_none_or(|d| (h.0 - d).abs() <= tp.depth_agree * d));
+        // a hit the depth agrees with is on the face: the pnp gate is for hits nothing else vouches for
+        let ratio = hit
+            .map(|h| h.0 / pnp)
+            .filter(|r| depth.is_some() || (*r <= p.range_ratio_gate && *r >= 1.0 / p.range_ratio_gate));
         // edge hit where earlier bearings from other places cross: the marker is on this face, so a
         // marker of another size on a box can still learn its scale (else it never gets a wall view)
         let tri_agrees = hit.is_some_and(|h| {
@@ -541,8 +562,8 @@ impl Tracker {
                         && (t.x - o.camera.0 - dx * h.0).hypot(t.y - o.camera.1 - dy * h.0) <= tp.edge_triangulation_gap
                 })
         });
-        // clean wall hits and triangulated edge hits teach the scale
-        if let Some(r) = ratio.filter(|_| hit.is_some_and(|h| h.2 == Hit::Clean) || tri_agrees) {
+        // depth on the face, clean wall hits and triangulated edge hits teach the scale
+        if let Some(r) = depth.map(|d| d / pnp).or(ratio.filter(|_| hit.is_some_and(|h| h.2 == Hit::Clean) || tri_agrees)) {
             let v = self.scales.entry(o.id).or_default();
             v.push(r);
             if v.len() > self.params.max_history {
@@ -568,8 +589,10 @@ impl Tracker {
         let ratio = ratio.filter(|_| hit.is_some());
         let est = match (hit, ratio, learned) {
             (Some((r, along, _)), Some(q), Some(k)) if (q / k - 1.0).abs() <= tp.scale_tolerance => Some(at(r, Source::Raycast, along)),
-            (_, _, Some(k)) => (pnp * k <= p.max_range).then(|| at(pnp * k, Source::ScaledPnp, pnp * k * tp.pnp_sigma)),
             (Some((r, along, _)), Some(_), None) => Some(at(r, Source::Raycast, along)),
+            // no lidar surface at the marker (low box, glass): the depth camera's range, measured, not scaled
+            _ if depth.is_some() => depth.map(|d| at(d, Source::Depth, (d * tp.depth_sigma).max(0.01))),
+            (_, _, Some(k)) => (pnp * k <= p.max_range).then(|| at(pnp * k, Source::ScaledPnp, pnp * k * tp.pnp_sigma)),
             // unknown marker size: range barely constrained, bearing still counts
             _ => (p.allow_pnp_fallback && pnp <= p.max_range).then(|| at(pnp, Source::PnpRange, pnp * 0.5)),
         };
@@ -617,9 +640,9 @@ impl Tracker {
         moved
     }
 
-    /// views per source, in Source order: raycast, pnp, scaled pnp
-    pub fn sources(&self, id: i64) -> [usize; 3] {
-        let mut n = [0; 3];
+    /// views per source, in Source order: raycast, pnp, scaled pnp, depth
+    pub fn sources(&self, id: i64) -> [usize; 4] {
+        let mut n = [0; 4];
         for e in self.estimates.get(&id).into_iter().flatten() {
             n[e.source as usize] += 1;
         }
@@ -1298,6 +1321,8 @@ impl TrackParams {
             min_cluster_share: f("min_cluster_share", 0.0),
             strict_min_views: f("strict_min_views", 0.0) as usize,
             min_view_quality: f("min_view_quality", 0.0),
+            depth_agree: f("depth_agree", 0.0),
+            depth_sigma: f("depth_sigma", 0.03),
             min_confidence: f("min_confidence", 0.0),
         }
     }
@@ -1371,7 +1396,7 @@ mod tests {
     }
 
     fn obs(pnp_range: f64) -> Observation {
-        Observation { quality: 1.0, id: 7, camera: (0.0, 0.0, 0.25), bearing: (1.0, 0.0, 0.0), pnp_range }
+        Observation { quality: 1.0, id: 7, camera: (0.0, 0.0, 0.25), bearing: (1.0, 0.0, 0.0), pnp_range, depth_range: 0.0 }
     }
 
     #[test]
@@ -1658,7 +1683,7 @@ mod tests {
                 let cam = (0.0, -1.2 + 0.3 * k as f64);
                 let (dx, dy): (f64, f64) = (1.5 - cam.0, 0.0 - cam.1);
                 let r = dx.hypot(dy);
-                let o = Observation { quality: 1.0, id: 7, camera: (cam.0, cam.1, 0.25), bearing: (dx / r, dy / r, 0.0), pnp_range: r };
+                let o = Observation { quality: 1.0, id: 7, camera: (cam.0, cam.1, 0.25), bearing: (dx / r, dy / r, 0.0), pnp_range: r, depth_range: 0.0 };
                 t.observe(Some(&g), &o, &lp);
             }
             t.target(7).unwrap()
@@ -1667,6 +1692,73 @@ mod tests {
         assert!(!off.confirmed, "{off:?}");
         let on = run(0.3);
         assert!(on.confirmed && (on.x - 1.5).hypot(on.y) < 0.1, "{on:?}");
+    }
+
+    /// views of a marker at (1.5, 0) in front of the lidar wall at x = 3 (`wall_map`), from x = 0 along y; the
+    /// pnp range is `pnp_scale` x the true one (a marker printed at another size), the depth range the true one
+    fn box_marker_views(t: &mut Tracker, g: &Grid, lp: &LocateParams, pnp_scale: f64, depth: bool) -> Vec<Estimate> {
+        (0..8)
+            .filter_map(|k| {
+                let cam = (0.0, -1.2 + 0.3 * k as f64);
+                let (dx, dy): (f64, f64) = (1.5 - cam.0, 0.0 - cam.1);
+                let r = dx.hypot(dy);
+                let o = Observation { quality: 1.0, id: 7, camera: (cam.0, cam.1, 0.25), bearing: (dx / r, dy / r, 0.0),
+                    pnp_range: r * pnp_scale, depth_range: if depth { r } else { 0.0 } };
+                t.observe(Some(g), &o, lp)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn depth_on_the_face_places_a_marker_the_lidar_looks_past() {
+        // low box (or glass): every lidar ray runs on to the wall behind. The depth range drops that hit and places
+        // the view on the face; without depth the hit is the only range there is
+        let g = wall_map();
+        let lp = LocateParams { range_ratio_gate: 1.5, ..LocateParams::default() };
+        let mut with = Tracker::new(TrackParams { depth_agree: 0.15, ..TrackParams::default() });
+        let v = box_marker_views(&mut with, &g, &lp, 1.0, true);
+        assert_eq!(v.len(), 8);
+        assert!(v.iter().all(|e| e.source == Source::Depth && (e.x - 1.5).hypot(e.y) < 0.02), "{v:?}");
+        assert_eq!(with.sources(7), [0, 0, 0, 8]);
+        // the depth taught the marker's size: views without depth later use the scaled pnp range
+        assert!(with.scale(7).is_some_and(|k| (k - 1.0).abs() < 1e-6), "{:?}", with.scale(7));
+        // depth off (depth_agree 0): the same views carry no depth range and the tracker works as before
+        let mut off = Tracker::new(TrackParams::default());
+        let v = box_marker_views(&mut off, &g, &lp, 1.0, true);
+        assert!(v.iter().all(|e| e.source != Source::Depth), "{v:?}");
+    }
+
+    #[test]
+    fn depth_learns_the_size_of_a_marker_printed_bigger() {
+        // printed at twice the configured size: pnp says half the range, outside the 1.5 ratio gate of a lidar hit;
+        // depth still measures the face and its ratio to pnp is the marker's scale (2)
+        let g = wall_map();
+        let lp = LocateParams { range_ratio_gate: 1.5, ..LocateParams::default() };
+        let mut t = Tracker::new(TrackParams { depth_agree: 0.15, ..TrackParams::default() });
+        let v = box_marker_views(&mut t, &g, &lp, 0.5, true);
+        assert!(v.iter().all(|e| (e.x - 1.5).hypot(e.y) < 0.02), "{v:?}");
+        assert!(t.scale(7).is_some_and(|k| (k - 2.0).abs() < 1e-6), "{:?}", t.scale(7));
+    }
+
+    #[test]
+    fn a_lidar_hit_the_depth_agrees_with_stays_a_wall_view() {
+        // marker on the wall itself at (3, 0): lidar and depth meet on the face, so the view still counts for
+        // the lidar-backed confirmation
+        let g = wall_map();
+        let lp = LocateParams { range_ratio_gate: 1.5, ..LocateParams::default() };
+        let mut t = Tracker::new(TrackParams { depth_agree: 0.15, ..TrackParams::default() });
+        let mut rays = 0;
+        for k in 0..8 {
+            let cam = (0.0, -1.2 + 0.3 * k as f64);
+            let (dx, dy): (f64, f64) = (3.0 - cam.0, 0.0 - cam.1);
+            let r = dx.hypot(dy);
+            let o = Observation { quality: 1.0, id: 7, camera: (cam.0, cam.1, 0.25), bearing: (dx / r, dy / r, 0.0),
+                pnp_range: r, depth_range: r };
+            if t.observe(Some(&g), &o, &lp).is_some_and(|e| e.source == Source::Raycast) {
+                rays += 1;
+            }
+        }
+        assert_eq!(rays, 8, "{:?}", t.sources(7));
     }
 
     #[test]
@@ -1748,7 +1840,7 @@ mod tests {
         assert!(mid.pending(1023).iter().any(|r| r.starts_with("confidence")), "{:?}", mid.pending(1023));
         // a false 1023 (quality 0.05): observe drops it before it becomes a view
         let mut low = Tracker::new(p.clone());
-        let o = Observation { quality: 0.05, id: 1023, camera: (0.0, 0.0, 0.25), bearing: (1.0, 0.0, 0.0), pnp_range: 1.5 };
+        let o = Observation { quality: 0.05, id: 1023, camera: (0.0, 0.0, 0.25), bearing: (1.0, 0.0, 0.0), pnp_range: 1.5, depth_range: 0.0 };
         assert!(low.observe(None, &o, &LocateParams::default()).is_none());
         assert_eq!((low.low_quality(1023), low.estimates(1023).len()), (1, 0));
         // unknown quality (older detector): no evidence, the share rule decides as before
@@ -1791,7 +1883,7 @@ explorer:
             let (dx, dy): (f64, f64) = (m.0, m.1 - cy);
             let r = dx.hypot(dy);
             // marker is 2x the configured size: pnp says half the range, consistently
-            t.observe(Some(&g), &Observation { quality: 1.0, id: 0, camera: (0.0, cy, 0.25), bearing: (dx / r, dy / r, 0.0), pnp_range: r * 0.5 }, &p);
+            t.observe(Some(&g), &Observation { quality: 1.0, id: 0, camera: (0.0, cy, 0.25), bearing: (dx / r, dy / r, 0.0), pnp_range: r * 0.5, depth_range: 0.0 }, &p);
         }
         assert!(t.scale(0).is_some(), "size learned from clean wall hits");
         let tg = t.target(0).unwrap();
@@ -1919,7 +2011,7 @@ explorer:
         g.set(c, 100);
         let mut t = Tracker::new(TrackParams::default());
         let p = LocateParams::default();
-        let o = Observation { quality: 1.0, id: 3, camera: (0.0, 0.45, 0.25), bearing: (1.0, 0.0, 0.0), pnp_range: 3.0 };
+        let o = Observation { quality: 1.0, id: 3, camera: (0.0, 0.45, 0.25), bearing: (1.0, 0.0, 0.0), pnp_range: 3.0, depth_range: 0.0 };
         let e = t.observe(Some(&g), &o, &p).unwrap();
         assert!(e.x > 1.0, "not placed at the robot: {e:?}");
         // a pattern held 0.2 m from the camera gives nothing at all
@@ -1976,7 +2068,7 @@ explorer:
         let view = |cy: f64| {
             let (dx, dy): (f64, f64) = (3.0, 0.45 - cy);
             let r = dx.hypot(dy);
-            Observation { quality: 1.0, id: 9, camera: (0.0, cy, 0.25), bearing: (dx / r, dy / r, 0.0), pnp_range: r * 0.5 }
+            Observation { quality: 1.0, id: 9, camera: (0.0, cy, 0.25), bearing: (dx / r, dy / r, 0.0), pnp_range: r * 0.5, depth_range: 0.0 }
         };
         for cy in [-1.0, -0.8, -0.6, -0.4, 1.2, 1.4] {
             assert_eq!(t.observe(Some(&g), &view(cy), &p).unwrap().source, Source::Raycast);
@@ -2112,7 +2204,7 @@ explorer:
     fn view_of(y: f64, pnp_scale: f64, cam_y: f64) -> Observation {
         let (dx, dy) = (1.8f64, y - cam_y);
         let r = dx.hypot(dy);
-        Observation { quality: 1.0, id: 3, camera: (0.0, cam_y, 0.25), bearing: (dx / r, dy / r, 0.0), pnp_range: r * pnp_scale }
+        Observation { quality: 1.0, id: 3, camera: (0.0, cam_y, 0.25), bearing: (dx / r, dy / r, 0.0), pnp_range: r * pnp_scale, depth_range: 0.0 }
     }
 
     #[test]

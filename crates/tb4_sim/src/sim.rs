@@ -680,7 +680,7 @@ impl Sim {
                 rec.first_confirmed = Some(t);
                 rec.err_confirmed = Some(err);
                 let kind = if i < n { "target" } else { "DECOY" };
-                let [ray, pnp, scaled] = self.tracker.sources(tg.id);
+                let [ray, pnp, scaled, _] = self.tracker.sources(tg.id);
                 notes.push(format!(
                     "tracker: CONFIRMED {kind} id={} from {} views (ray {ray} pnp {pnp} scaled {scaled}, scale {:.2}), error {:.0} cm",
                     mk.id,

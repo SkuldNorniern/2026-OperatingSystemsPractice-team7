@@ -58,7 +58,7 @@ fn main() {
         .filter_map(|l| {
             let v: Vec<f64> = l.split(',').map(|x| x.parse().ok()).collect::<Option<_>>()?;
             // 10th column: detection quality (newer recordings); older ones: unknown
-            Some(Observation { quality: v.get(9).copied().unwrap_or(f64::NAN), id: v[1] as i64, camera: (v[2], v[3], v[4]), bearing: (v[5], v[6], v[7]), pnp_range: v[8] })
+            Some(Observation { quality: v.get(9).copied().unwrap_or(f64::NAN), id: v[1] as i64, camera: (v[2], v[3], v[4]), bearing: (v[5], v[6], v[7]), pnp_range: v[8], depth_range: v.get(10).copied().unwrap_or(0.0) })
         })
         .collect();
     let mut lp = LocateParams::default();
@@ -156,10 +156,10 @@ fn main() {
         println!("placed {name}: {n} views, {free} in mapped free space, {near} within 0.6 m of the camera");
     }
     for t in tr.targets() {
-        let [r, n, k] = tr.sources(t.id);
+        let [r, n, k, d] = tr.sources(t.id);
         let est = tr.estimates(t.id);
         let f = fuse(est);
-        println!("id {:3}: ({:.3}, {:.3}) {} views of {} obs (ray {r} pnp {n} scaled {k}) scale {:?} sigma {:.3} consistency {:.2} confirmed {} first at obs {:?}",
+        println!("id {:3}: ({:.3}, {:.3}) {} views of {} obs (ray {r} pnp {n} scaled {k} depth {d}) scale {:?} sigma {:.3} consistency {:.2} confirmed {} first at obs {:?}",
             t.id, t.x, t.y, t.views, per_id[&t.id], tr.scale(t.id).map(|s| (s * 1000.0).round() / 1000.0), f.sigma, f.consistency, t.confirmed, first_confirm.get(&t.id));
         if !t.confirmed {
             println!("         still failing: {}", tr.pending(t.id).join(", "));

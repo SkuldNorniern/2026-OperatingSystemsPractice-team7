@@ -75,6 +75,10 @@ marker_mapper:
     slow_percent: 75.0
     slow_hold: 2.5
     image_time_offset: 0.0    # s, add to image stamp if camera stamps are late/early
+    depth_agree: 0.15         # with aruco_detector depth_topic set: a lidar hit counts only within 15 % of the depth range on
+                              # the marker face (through glass / past a low box it hits farther), and the depth range
+                              # teaches the marker's size. Does nothing while depth_topic is empty. 0 = ignore depth
+    depth_sigma: 0.03         # depth range error, fraction (OAK-D: < 2 % below 4 m per Luxonis, plus alignment)
 
 explorer:
   ros__parameters:
@@ -302,3 +306,7 @@ aruco_detector:
     max_stripe_flips: -1      # barcode filter (rejects ids 0, 341, 682, 1023) OFF: a real id 0 is 16-80 px, chair
                               # labels 8-50 px, so it would hide a real target. marker_mapper wall views stop the labels
     debug_every: 3
+    depth_topic: ''           # depth aligned to the RGB camera (16UC1 mm / 32FC1 m, frame = camera_info's), e.g.
+                              # /oakd/stereo/image_raw with depth aligned on the robot: each marker's range read on its face
+                              # goes to marker_mapper. Empty = off (raw depth adds wifi load). Not yet checked on the robot
+    depth_max_skew: 0.08      # s, a depth image this close in time to the RGB frame is used

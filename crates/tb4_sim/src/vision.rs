@@ -92,7 +92,7 @@ pub fn detect(
     let range3 = v.range.hypot(dz);
     let pnp_range = range3 * vp.assumed_size / mk.size * (1.0 + vp.pnp_sigma * rng.normal());
     let camera = (est.x + cam.offset_x * est.yaw.cos(), est.y + cam.offset_x * est.yaw.sin(), cam.height);
-    Some((v, Observation { quality: 1.0, id: mk.id as i64, camera, bearing, pnp_range: pnp_range.max(1e-3) }))
+    Some((v, Observation { quality: 1.0, id: mk.id as i64, camera, bearing, pnp_range: pnp_range.max(1e-3), depth_range: 0.0 }))
 }
 
 #[cfg(test)]

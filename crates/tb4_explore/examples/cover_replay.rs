@@ -1,5 +1,5 @@
 // camera coverage along recorded poses, then the views left: run dir, poses csv (x,y,yaw)
-use tb4_core::{Grid, GridMeta};
+use tb4_core::{Cell, Grid, GridMeta};
 use tb4_explore::{Coverage, CoverageParams};
 
 fn load_map(dir: &str, name: &str, shift: f64) -> Grid {
@@ -80,5 +80,21 @@ fn main() {
     println!("{} views, {} object faces", views.len(), obj.len());
     for v in obj {
         println!("left {:.2} {:.2} {:.2} {:.2}", v.x, v.y, v.target.0, v.target.1);
+    }
+    // plain wall views still open
+    for v in views.iter().filter(|v| !v.object) {
+        println!("wall {:.2} {:.2} {:.2} {:.2}", v.x, v.y, v.target.0, v.target.1);
+    }
+    // wall cells seen, for a picture: SEEN=file
+    if let Ok(path) = std::env::var("SEEN") {
+        let mut out = String::new();
+        for i in 0..g.data.len() {
+            let c = Cell { x: (i % g.meta.width as usize) as u32, y: (i / g.meta.width as usize) as u32 };
+            if g.get(c) >= 65 && cov.is_seen(&g, c) {
+                let (x, y) = g.cell_to_world(c);
+                out += &format!("{x:.2} {y:.2}\n");
+            }
+        }
+        std::fs::write(path, out).unwrap();
     }
 }

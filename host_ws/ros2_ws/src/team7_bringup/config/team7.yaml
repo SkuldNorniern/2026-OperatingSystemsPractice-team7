@@ -20,6 +20,10 @@ marker_mapper:
     min_wall_views: 3         # views whose ray hits a lidar surface; targets are on faces that reach the floor
     min_wall_fraction: 0.25   # and this share of all views (chair label in 184838: 3 of 39)
     min_triangulation_spread: 0.2   # rad; views must spread this far before confirming, and their bearings'
+    strong_wall_views: 8      # lidar first: 8+ wall views in the group and the bearing checks (angle, rays disagree) no
+                              # longer veto. Real 12-11 195308: 817 (a 21 cm print on a box) had 36 wall views within 1 cm,
+                              # all from driving straight at it, and never confirmed. Replays of all 12-11 runs: 817 confirms,
+                              # 920 of 183056 moves onto the wall, nothing else confirms
     max_triangulation_gap: 0.3      # m intersection must agree with the fused position (labels in front of a wall fail)
     min_range: 0.3            # m, ignore hits / pnp ranges closer to the camera (robot's own cells)
     strict_ids: []           # empty: computed from the dictionary's barcode-like ids (barcode_max_flips)

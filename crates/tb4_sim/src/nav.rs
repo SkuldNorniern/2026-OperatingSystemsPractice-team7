@@ -11,6 +11,9 @@ pub struct NavParams {
     pub replan_period: f64,
     pub obstacle_period: f64,
     pub goal_timeout: f64,
+    /// s more per m from the robot to the goal when it starts: 60 s did not cover an 11 m trip (real run 12-11
+    /// 213520: the visit to 42 timed out and was given up); 0 = goal_timeout for every goal
+    pub timeout_per_m: f64,
     pub cs: CSpaceParams,
     pub pp: PlannerParams,
     pub smooth_iterations: usize,
@@ -39,6 +42,7 @@ impl NavParams {
             replan_period: p.f64("replan_period", 2.0),
             obstacle_period: p.f64("obstacle_period", 0.2),
             goal_timeout: p.f64("goal_timeout", 90.0),
+            timeout_per_m: p.f64("timeout_per_m", 0.0),
             cs: CSpaceParams::from_params(&p),
             pp: PlannerParams::from_params(&p),
             smooth_iterations: p.i64("smooth_iterations", 2) as usize,
@@ -97,6 +101,8 @@ pub struct Goal {
     pub yaw: Option<f64>,
     pub started: f64,
     pub cancel: bool,
+    /// s this goal may take: goal_timeout + timeout_per_m * its distance, set on the first tick with a pose
+    pub limit: Option<f64>,
 }
 
 /// terminal result of a goal
@@ -232,7 +238,7 @@ impl Navigator {
     /// new NavigateToPose goal; the old one is aborted (returned) and the MPPI warm start kept
     pub fn set_goal(&mut self, x: f64, y: f64, yaw: Option<f64>, now: f64) -> Option<Finished> {
         let old = self.goal.take().map(|g| Finished { goal: (g.x, g.y), status: NavStatus::Aborted, why: "replaced".into() });
-        self.goal = Some(Goal { x, y, yaw, started: now, cancel: false });
+        self.goal = Some(Goal { x, y, yaw, started: now, cancel: false, limit: None });
         self.path.clear();
         self.held = false;
         old
@@ -323,7 +329,12 @@ impl Navigator {
             self.stop(&mut out);
             return out;
         }
-        if now - started > self.p.goal_timeout {
+        let (timeout, per_m) = (self.p.goal_timeout, self.p.timeout_per_m);
+        let limit = match self.goal.as_mut() {
+            Some(g) => *g.limit.get_or_insert_with(|| timeout + robot.map_or(0.0, |r| per_m * (gx - r.x).hypot(gy - r.y))),
+            None => timeout,
+        };
+        if now - started > limit {
             out.finished = self.finish(false, "aborted: timeout (timeout)");
             self.stop(&mut out);
             return out;

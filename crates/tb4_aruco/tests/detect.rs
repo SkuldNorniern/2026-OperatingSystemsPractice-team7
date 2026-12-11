@@ -305,6 +305,19 @@ fn barcode_stripes_rejected() {
     assert_eq!(Detector::new(no_stripe_filter()).detect(&scene(250, 250, &ms, 0.0, 0, 0), &dict).len(), 3);
 }
 
+// stripe_min_side_px: a small 1023 (logo letters, 041244) is dropped, a big one and a small 42 still read
+#[test]
+fn small_barcode_ids_dropped() {
+    let dict = Dictionary::aruco_original();
+    let ms = [(1023, square_corners(40.0, 40.0, 20.0, 0.0)), (42, square_corners(120.0, 40.0, 20.0, 0.0)), (1023, square_corners(80.0, 140.0, 60.0, 0.0))];
+    let img = scene(200, 200, &ms, 0.0, 0, 0);
+    let p = DetectorParams { stripe_min_side_px: 30.0, ..DetectorParams::field() };
+    let mut got: Vec<(u32, bool)> = Detector::new(p).detect(&img, &dict).iter().map(|m| (m.id, m.corners[0][1] > 100.0)).collect();
+    got.sort();
+    assert_eq!(got, vec![(42, false), (1023, true)]);
+    assert_eq!(Detector::new(DetectorParams::field()).detect(&img, &dict).len(), 3);
+}
+
 // DetectorParams::field(): a printed id 0 (barcode-like code) reads, which the default's barcode filter
 // drops, and a quad three times longer than wide (the chair-back label read as id 0 was 3.2-3.75 long)
 // is dropped by the quality gate

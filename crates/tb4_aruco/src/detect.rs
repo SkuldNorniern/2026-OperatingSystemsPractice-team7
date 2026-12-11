@@ -44,6 +44,9 @@ pub struct DetectorParams {
     // id 0 after one corrected bit (field 184838: seat underside, 3 frames, all hamming 1); the
     // printed id 0 on the bench sheet read exactly in 624 of 624 frames.
     pub exact_stripe_ids: bool,
+    /// px: barcode-like ids (0, 341, 682, 1023) shorter a side than this are dropped. The false 1023s were
+    /// ~16-20 px logo letters and edges (041244), a printed 20 cm one is 30+ px to 5 m. 0 = off
+    pub stripe_min_side_px: f64,
     /// run each threshold window on its own thread (same markers as one thread, about half the time)
     pub parallel_windows: bool,
     /// drop markers whose detection quality (`quality::quality`) is below this. 0 = off
@@ -93,6 +96,7 @@ impl Default for DetectorParams {
             exact_stripe_ids: true,
             parallel_windows: true,
             min_quality: 0.0,
+            stripe_min_side_px: 0.0,
         }
     }
 }
@@ -552,7 +556,11 @@ impl Detector {
             self.weights.push(((v - thr).abs() / contrast).min(1.0));
         }
         let (id, s, hamming) = soft_identify(&self.rot_codes, code, &self.weights, p.max_hamming.min(dict.max_correction), p.min_decode_margin)?;
-        if p.exact_stripe_ids && hamming > 0 && stripe_flips(dict.codes[id as usize], nb) == 0 {
+        let barcode = stripe_flips(dict.codes[id as usize], nb) == 0;
+        if p.exact_stripe_ids && hamming > 0 && barcode {
+            return None;
+        }
+        if barcode && p.stripe_min_side_px > 0.0 && (0..4).any(|k| dist(quad[k], quad[(k + 1) % 4]) < p.stripe_min_side_px) {
             return None;
         }
         let corners = [0, 1, 2, 3].map(|k| quad[(k + s) % 4]);

@@ -22,7 +22,76 @@ impl std::hash::Hasher for CellHasher {
 }
 
 type CellHash = std::hash::BuildHasherDefault<CellHasher>;
-type CellSet = std::collections::HashSet<(i64, i64), CellHash>;
+type CellSet = CellBits;
+
+/// set of world cell keys as a bitmap that grows to fit: insert and contains are a bit operation, where a hash set
+/// took most of the explorer's time (a camera update inserts ~25k floor cells, mostly already in)
+#[derive(Debug, Default, Clone)]
+struct CellBits {
+    x0: i64,
+    y0: i64,
+    w: i64,
+    h: i64,
+    words: Vec<u64>,
+    len: usize,
+}
+
+impl CellBits {
+    /// cells added round the needed area when the bitmap grows, so a map growing cell by cell does not copy each time
+    const MARGIN: i64 = 64;
+
+    fn index(&self, (x, y): (i64, i64)) -> Option<usize> {
+        let (dx, dy) = (x - self.x0, y - self.y0);
+        (dx >= 0 && dy >= 0 && dx < self.w && dy < self.h).then(|| (dy * self.w + dx) as usize)
+    }
+
+    fn grow(&mut self, (x, y): (i64, i64)) {
+        let (nx0, ny0, nx1, ny1) = if self.w == 0 {
+            (x - Self::MARGIN, y - Self::MARGIN, x + Self::MARGIN, y + Self::MARGIN)
+        } else {
+            (
+                self.x0.min(x - Self::MARGIN),
+                self.y0.min(y - Self::MARGIN),
+                (self.x0 + self.w).max(x + Self::MARGIN),
+                (self.y0 + self.h).max(y + Self::MARGIN),
+            )
+        };
+        let mut next = CellBits { x0: nx0, y0: ny0, w: nx1 - nx0, h: ny1 - ny0, words: Vec::new(), len: self.len };
+        next.words = vec![0; ((next.w * next.h) as usize).div_ceil(64)];
+        for i in 0..(self.w * self.h) as usize {
+            if self.words[i / 64] >> (i % 64) & 1 == 1 {
+                let (cx, cy) = (self.x0 + i as i64 % self.w, self.y0 + i as i64 / self.w);
+                let j = next.index((cx, cy)).expect("inside the grown bitmap");
+                next.words[j / 64] |= 1 << (j % 64);
+            }
+        }
+        *self = next;
+    }
+
+    /// true when the cell was not in yet
+    fn insert(&mut self, k: (i64, i64)) -> bool {
+        let i = match self.index(k) {
+            Some(i) => i,
+            None => {
+                self.grow(k);
+                self.index(k).expect("grown to fit")
+            }
+        };
+        let (word, bit) = (&mut self.words[i / 64], 1u64 << (i % 64));
+        let new = *word & bit == 0;
+        *word |= bit;
+        self.len += new as usize;
+        new
+    }
+
+    fn contains(&self, k: &(i64, i64)) -> bool {
+        self.index(*k).is_some_and(|i| self.words[i / 64] >> (i % 64) & 1 == 1)
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+}
 
 use tb4_core::grid::{Cell, Grid, GridMeta};
 
@@ -832,6 +901,26 @@ impl CoverageParams {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cell_bits_match_a_hash_set() {
+        let mut bits = CellBits::default();
+        let mut set = std::collections::HashSet::new();
+        // a walk that grows the bitmap in every direction, with repeats
+        let mut k = (0i64, 0i64);
+        for i in 0..5000i64 {
+            k = (k.0 + (i * 7919 % 5) - 2, k.1 + (i * 104729 % 7) - 3);
+            assert_eq!(bits.insert(k), set.insert(k), "insert {k:?}");
+            assert!(bits.contains(&k));
+        }
+        assert_eq!(bits.len(), set.len());
+        for x in -400..400 {
+            for y in (-400..400).step_by(7) {
+                assert_eq!(bits.contains(&(x, y)), set.contains(&(x, y)), "contains {x},{y}");
+            }
+        }
+        assert!(!CellBits::default().contains(&(0, 0)));
+    }
 
     /// 6 x 4 m room, walls 1 cell thick, all known
     fn room() -> Grid {

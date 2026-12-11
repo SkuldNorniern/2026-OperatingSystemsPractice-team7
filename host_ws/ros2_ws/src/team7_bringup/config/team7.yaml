@@ -156,6 +156,8 @@ explorer:
     plain_wall_length: 2.0    # m: plain wall from this long, a glance does. pillars and boxes face by face (011215: east half missed)
     glance_range: 4.0         # m, glance reach (20 cm markers: 920 read from 6 m)
     glance_incidence: 1.2     # rad off the wall normal a glance still counts
+    object_axis: 0.15         # rad: a box or pillar face counts only within 9 deg of the camera axis, so it gets turned to
+                              # (sim 6 seeds: 52 vs 47 found)
     floor_view_square: 1.5    # m, floor squares the camera never swept get a camera view (markers on low boxes are not in the
                               # lidar map; live 20261209_174713 never looked into the desk area mid-room). 0 = off
     floor_view_min_cells: 400 # unswept free cells a square needs (0.64 m2 at 0.04 m cells)

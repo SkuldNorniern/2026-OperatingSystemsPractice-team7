@@ -11,7 +11,7 @@ marker_mapper:
     map_topic: /map
     map_frame: map
     csv_name: targets.csv
-    max_range: 8.0            # m of lidar per marker ray (was 4): far wall hits teach the size, 42 of 213520 learned 0.99 from near hits only
+    max_range: 10.0           # m of lidar per marker ray (was 8): 3 in 051022 was only seen 8.8 m off
     occupied_threshold: 65
     range_ratio_gate: 3.0        # 1.5 -> 3.0, lidar first: markers here are printed 10-25 cm (723 learned 2.5x, 817 2.06x) and 1.5
                                  # threw their wall hits away. Replays of all 12-11 runs: at 3.0 every confirmed marker lies on a

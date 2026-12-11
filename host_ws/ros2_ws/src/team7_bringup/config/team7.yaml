@@ -161,9 +161,11 @@ explorer:
                               # lab_plus 29 -> 37 of 80, lab 5 -> 5 of 12 (80 cells: no change)
     trail_skip_size: 1.5      # m, a frontier smaller than this next to where the robot was 10+ s ago is skipped (glass,
                               # dark surface; live 20261209_181052 was sent 23.5 m back for a 1.2 m one it had passed). 0 = off
-    look_turn_min: 100        # before the next goal, turn on the spot when a camera-wide window (~33 rays) in reach has
+    look_turn_min: 200        # (was 100) before the next goal, turn on the spot when a camera-wide window (~33 rays) in reach has
                               # score 100+: an unseen wall hit is 6 a ray, unswept floor 1 per 0.2 m; 2 turns per 0.75 m. Live 184346: 4-5 detour drives in a row for
                               # pieces a turn would show. 0 = off
+                              # 200 since real run 12-11 205026: 6 look turns in 93 s, half the time turning in place. Sim lab +
+                              # lab_plus seeds 1-4, 300 s: 28 -> 33 of 92 confirmed, 10 s less turning
     preempt_distance: 0.5     # m, a frontier goal this close is replaced by the next one once its frontier starts to go
     switch_cooldown: 20.0     # s, a goal switched away from is not picked again (sim studio: 2 goals swapped for 8 min)
     switch_max_turn: 1.57     # rad, a mid-drive switch only takes a frontier within 90 deg of the heading; otherwise the
@@ -181,6 +183,7 @@ explorer:
     min_free_fraction: 0.5    # skip frontiers whose free side is a thin spike (lidar beams through chair legs);
                               # sim 3 seeds x 2 worlds: all 3 targets confirmed 6/6 vs 4/6 without
     look_around_turns: 3      # 120 deg in-place turns when nothing is left to explore (start deadlock), 0 = off
+    spin_grace: 3.0           # s of waiting for the first map before those turns (they started at 4 s, before SLAM had a pose)
     retry_delay: 1.0          # s, wait after a failed goal (live 2026-11-25: 5 s stops after every NoPath abort; the abort ban zone
                               # keeps the next goal away from the bad area, so no need to wait for the map)
     # approach on sight: a marker marker_mapper holds but has not confirmed (/team7/marker_approach) is looked at
@@ -295,7 +298,7 @@ navigator:
     wz_max: 0.7
     goal_tolerance_xy: 0.15
     goal_tolerance_yaw: 0.3
-    turn_step: 0.9             # rad (52 deg, under the 1056 px camera's 64 deg view; was 0.6 for the 54 deg preview): the final heading turn (look turns, view arrivals)
+    turn_step: 0.8             # rad (46 deg, under the 1056 px camera's 64 deg view; was 0.6 for the 54 deg preview): the final heading turn (look turns, view arrivals)
                                # goes in steps with the robot still in between; marker_mapper drops frames turning > 0.3 rad/s,
                                # so a smooth turn read nothing on the way round. 0 = one smooth turn
     turn_hold: 0.25            # s still after each step (was 0.5 for the 6-9 Hz preview; the camera's own jpeg comes at 30 Hz, 50 ms old)

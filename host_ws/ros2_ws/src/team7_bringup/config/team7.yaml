@@ -185,6 +185,9 @@ explorer:
                               # sim 3 seeds x 2 worlds: all 3 targets confirmed 6/6 vs 4/6 without
     look_around_turns: 3      # 120 deg in-place turns when nothing is left to explore (start deadlock), 0 = off
     spin_grace: 3.0           # s of waiting for the first map before those turns (they started at 4 s, before SLAM had a pose)
+    coverage_after: 120.0     # s: then unseen walls come before frontiers (real 12-11 211947: clutter frontiers kept the robot in the
+                              # east half until 235 s, 723 in the west missed). Sim lab + lab_plus seeds 1-4, 300 s: 35 -> 41 of 92
+                              # confirmed; 60 and 90 s cut the mapping short (22, 35)
     retry_delay: 1.0          # s, wait after a failed goal (live 2026-11-25: 5 s stops after every NoPath abort; the abort ban zone
                               # keeps the next goal away from the bad area, so no need to wait for the map)
     # approach on sight: a marker marker_mapper holds but has not confirmed (/team7/marker_approach) is looked at

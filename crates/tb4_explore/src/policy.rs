@@ -126,6 +126,10 @@ pub struct ExplorerParams {
     pub look_turn_max_extra: f64,
     /// in-place turns (120 deg each) when nothing is left to explore, so SLAM gets new keyframes
     pub look_around_turns: u32,
+    /// s from the first decision before a "nothing to explore" turn: the map is still empty for a moment at the
+    /// start, SLAM has no pose yet, and the turn cost 5 s for nothing (real run 12-11 205026: turned at 4.1 s,
+    /// pose came at 5 s, frontiers right after); 0 = turn at once
+    pub spin_grace: f64,
     /// a frontier goal this close whose frontier has started to disappear is replaced by the next
     /// one, so the robot does not stop at it. With the frontier still open the goal is finished:
     /// switching then made two goals swap for 8 min in the sim studio.
@@ -222,6 +226,7 @@ impl Default for ExplorerParams {
             look_turn_min: 0,
             look_turn_max_extra: std::f64::consts::TAU,
             look_around_turns: 3,
+            spin_grace: 0.0,
             preempt_distance: 0.5,
             switch_cooldown: 20.0,
             switch_max_turn: std::f64::consts::PI,
@@ -414,6 +419,8 @@ pub struct ExplorerPolicy {
     finished_exploring: bool,
     /// look-around turns left before waiting for the map (reset when a real goal is found)
     spins_left: u32,
+    /// time of the first decision (spin_grace)
+    first_decide: Option<f64>,
     /// start_turns still to do
     start_left: u32,
     frontiers: Vec<Frontier>,
@@ -462,6 +469,7 @@ impl ExplorerPolicy {
             costmap_stale: false,
             finished_exploring: false,
             spins_left: p.look_around_turns,
+            first_decide: None,
             start_left: p.start_turns,
             frontiers: Vec::new(),
             views: Vec::new(),
@@ -1472,6 +1480,10 @@ impl ExplorerPolicy {
                     f.goal.0, f.goal.1, f.size_m, f.distance
                 )));
                 (f.goal, yaw, None, GoalKind::Frontier)
+            } else if self.spins_left > 0 && now - *self.first_decide.get_or_insert(now) < p.spin_grace {
+                // the map is still coming in: wait for it before turning
+                self.set_viz(frontiers, views);
+                return;
             } else if self.spins_left > 0 {
                 // Standing still, SLAM adds no keyframes and the map never grows, so the explorer would wait
                 // forever (field run 20261118_184838 sat 75 s at the start). Turn in place to see more.
@@ -2891,6 +2903,7 @@ impl ExplorerParams {
             look_turn_min: p.i64("look_turn_min", 0) as usize,
             look_turn_max_extra: p.f64("look_turn_max_extra", std::f64::consts::TAU),
             look_around_turns: p.i64("look_around_turns", 3).max(0) as u32,
+            spin_grace: p.f64("spin_grace", 0.0),
             preempt_distance: p.f64("preempt_distance", 0.5),
             switch_cooldown: p.f64("switch_cooldown", 20.0),
             // rad: a mid-drive switch only takes a goal this close to the heading; PI = off

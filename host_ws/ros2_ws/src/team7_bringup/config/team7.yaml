@@ -30,6 +30,7 @@ marker_mapper:
     min_range: 0.3            # m, ignore hits / pnp ranges closer to the camera (robot's own cells)
     strict_ids: []           # empty: computed from the dictionary's barcode-like ids (barcode_max_flips)
     barcode_max_flips: 1     # stripe flips at most this -> barcode-like (ARUCO_ORIGINAL: 0, 341, 682, 1023)
+    visit_radius: 0.85        # m, a confirmed marker stays an approach hint until the camera came this close (scored within 1 m)
     approach_min_views: 2     # views before a marker goes to the explorer for approach (node default 5). Live 20261209_175836:
                               # real id 16 seen 0.8 s driving past, 4 views, never approached, never confirmed
     require_scale_all: true   # every id needs a consistent learned size (wall range vs pnp agree across views). Sim
@@ -189,8 +190,8 @@ explorer:
     approach_markers: true    # sim studio + studio_glass, seeds 1-3, two batches: all 3 targets confirmed in 10/12
                               # runs (off: 2/12); one decoy confirmed in 30 approach-on runs (sticker in mid-air)
     approach_topic: /team7/marker_approach
-    approach_standoff: 1.3    # m from the marker (inside the 2 m scoring radius)
-    approach_max_standoff: 1.9  # m, never further when the standoff point is blocked
+    approach_standoff: 0.8    # m from the marker: a marker scores only when the robot came within 1 m (was 1.3, for 2 m)
+    approach_max_standoff: 0.95 # m, never further when the standoff point is blocked (was 1.9)
     approach_spread: 0.52     # rad, views at 0 and +-30 deg off the face normal (triangulation wants >= 0.2 rad)
     approach_timeout: 180.0   # s from the first approach goal: three viewpoints x goal_timeout 60 s (was 90, so one slow view used it all)
     approach_max_failures: 3  # failed viewpoints before giving up: all three approach views get tried (was 2)
@@ -206,6 +207,7 @@ velocity_guard:
 
 mission:
   ros__parameters:
+    require_visit: true       # done only when every target is confirmed and visited within 1 m (marker_mapper visit_radius)
     autosave_period: 60.0
     map_name: map
     map_topic: /map

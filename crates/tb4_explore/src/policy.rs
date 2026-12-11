@@ -140,6 +140,9 @@ pub struct ExplorerParams {
     pub coverage_after: f64,
     /// m: after coverage_after a frontier this wide still comes before the tour; 0 = off
     pub tour_frontier_size: f64,
+    /// unseen floor squares join the wall tour's round (not only once every wall is done): one planned route over
+    /// box faces and floor (real 12-12 024254: the south-west half waited behind wall pieces)
+    pub tour_with_floor: bool,
     /// s a planned tour is followed in its order before it is planned again; 0 = plan after every stop
     pub tour_replan: f64,
     /// wall views under this many unseen cells wait until no bigger one is left; 0 = all toured together
@@ -257,6 +260,7 @@ impl Default for ExplorerParams {
             spin_grace: 0.0,
             coverage_after: 0.0,
             tour_frontier_size: 0.0,
+            tour_with_floor: false,
             tour_replan: 0.0,
             tour_min_cells: 0,
             tour_keep: 0.0,
@@ -1539,7 +1543,17 @@ impl ExplorerPolicy {
                 let walls: Vec<View> = views.iter().filter(|v| !v.floor).cloned().collect();
                 // slivers last: 6-cell views had the robot crawl the walls a metre a stop (real 12-11 224112)
                 let big: Vec<View> = walls.iter().filter(|v| v.cells >= p.tour_min_cells || v.object).cloned().collect();
-                let round = if !big.is_empty() { big } else if walls.is_empty() { views.clone() } else { walls };
+                let round = if p.tour_with_floor {
+                    let mut r = if big.is_empty() { walls.clone() } else { big };
+                    r.extend(views.iter().filter(|v| v.floor).cloned());
+                    r
+                } else if !big.is_empty() {
+                    big
+                } else if walls.is_empty() {
+                    views.clone()
+                } else {
+                    walls
+                };
                 // keep to the plan: planned again at every stop its first stop flipped side to side (224112, 500-570 s)
                 let planned = (p.tour_replan > 0.0 && now - self.tour_planned_at < p.tour_replan)
                     .then(|| {
@@ -3072,6 +3086,7 @@ impl ExplorerParams {
             spin_grace: p.f64("spin_grace", 0.0),
             coverage_after: p.f64("coverage_after", 0.0),
             tour_frontier_size: p.f64("tour_frontier_size", 0.0),
+            tour_with_floor: p.bool("tour_with_floor", false),
             tour_replan: p.f64("tour_replan", 0.0),
             tour_min_cells: p.i64("tour_min_cells", 0).max(0) as usize,
             tour_keep: p.f64("tour_keep", 0.0),

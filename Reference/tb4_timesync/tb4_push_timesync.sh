@@ -21,8 +21,8 @@
 #     ./tb4_push_timesync.sh status               only the RPi/Create3 check
 #     ./tb4_push_timesync.sh create3-domain       only step 6 (Create3 domain)
 #
-#  Passwords are not stored here. ssh/scp/sudo ask for them in the terminal
-#  (run this from an interactive shell). Set up SSH keys to skip the prompt.
+#  Robot password: TB4_PW, default turtlebot4 (vendor default), used for ssh/scp
+#  and sudo on the RPi. The laptop's own sudo (step 1) still asks.
 # =====================================================================
 set -euo pipefail
 
@@ -34,8 +34,21 @@ REMOTE_DIR="/home/$TB4_USER"
 SSH_OPTS=(-o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new)
 TB4_DOMAIN="${TB4_DOMAIN:-7}"
 MODE="${1:-push}"
+export TB4_PW="${TB4_PW:-turtlebot4}"
 
 die() { echo "error: $*" >&2; exit 1; }
+
+# ssh/scp read the password from an askpass helper, removed on exit
+ASKPASS="$(mktemp)"
+trap 'rm -f "$ASKPASS"' EXIT
+printf '#!/bin/sh\nprintf "%%s\\n" "$TB4_PW"\n' > "$ASKPASS"
+chmod 700 "$ASKPASS"
+export SSH_ASKPASS="$ASKPASS" SSH_ASKPASS_REQUIRE=force
+
+# run the script on stdin as root on the RPi; sudo reads the password from the first line
+rsudo() {
+  { printf '%s\n' "$TB4_PW"; cat; } | ssh "${SSH_OPTS[@]}" "$TB4_USER@$TB4_HOST" "sudo -S -p '' bash -s -- $*"
+}
 
 host_side() {
   local conf=/etc/chrony/conf.d/50-tb4-server.conf
@@ -67,14 +80,18 @@ push() {
   scp "${SSH_OPTS[@]}" "$HERE/tb4_rpi_timesync.sh" "$TB4_USER@$TB4_HOST:$REMOTE_DIR/"
 
   echo "[4] setting up the RPi to follow $ip"
-  ssh -t "${SSH_OPTS[@]}" "$TB4_USER@$TB4_HOST" \
-    "sed -i 's/\r\$//' $REMOTE_DIR/tb4_rpi_timesync.sh && chmod +x $REMOTE_DIR/tb4_rpi_timesync.sh && sudo $REMOTE_DIR/tb4_rpi_timesync.sh setup $ip"
+  ssh "${SSH_OPTS[@]}" "$TB4_USER@$TB4_HOST" \
+    "sed -i 's/\r\$//' $REMOTE_DIR/tb4_rpi_timesync.sh && chmod +x $REMOTE_DIR/tb4_rpi_timesync.sh"
+  echo "$REMOTE_DIR/tb4_rpi_timesync.sh setup $ip" | rsudo
 
   echo "[5] setting the RPi's ROS_DOMAIN_ID to $TB4_DOMAIN (the team domain; the factory value is 0)"
   case "$TB4_DOMAIN" in ''|*[!0-9]*) die "TB4_DOMAIN must be a number, got '$TB4_DOMAIN'" ;; esac
-  ssh -t "${SSH_OPTS[@]}" "$TB4_USER@$TB4_HOST" \
-    "sudo cp -n /etc/turtlebot4/setup.bash /etc/turtlebot4/setup.bash.orig; if grep -q '^export ROS_DOMAIN_ID=' /etc/turtlebot4/setup.bash; then sudo sed -i 's/^export ROS_DOMAIN_ID=.*/export ROS_DOMAIN_ID=$TB4_DOMAIN/' /etc/turtlebot4/setup.bash; else echo 'export ROS_DOMAIN_ID=$TB4_DOMAIN' | sudo tee -a /etc/turtlebot4/setup.bash >/dev/null; fi; grep ROS_DOMAIN_ID /etc/turtlebot4/setup.bash" \
-    || echo "warning: could not set ROS_DOMAIN_ID on the RPi; set it by hand in /etc/turtlebot4/setup.bash"
+  rsudo "$TB4_DOMAIN" <<'EOF' || echo "warning: could not set ROS_DOMAIN_ID on the RPi; set it by hand in /etc/turtlebot4/setup.bash"
+f=/etc/turtlebot4/setup.bash
+cp -n "$f" "$f.orig"
+if grep -q '^export ROS_DOMAIN_ID=' "$f"; then sed -i "s/^export ROS_DOMAIN_ID=.*/export ROS_DOMAIN_ID=$1/" "$f"; else echo "export ROS_DOMAIN_ID=$1" >> "$f"; fi
+grep ROS_DOMAIN_ID "$f"
+EOF
 
   echo "[6] setting the Create3's ROS 2 domain to $TB4_DOMAIN"
   create3_domain \
@@ -114,8 +131,7 @@ EOF
 }
 
 check() {
-  ssh -t "${SSH_OPTS[@]}" "$TB4_USER@$TB4_HOST" \
-    "sudo $REMOTE_DIR/tb4_rpi_timesync.sh status" || echo "warning: status check failed"
+  echo "$REMOTE_DIR/tb4_rpi_timesync.sh status" | rsudo || echo "warning: status check failed"
 }
 
 case "$MODE" in

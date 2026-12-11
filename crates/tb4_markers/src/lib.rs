@@ -1330,6 +1330,22 @@ pub fn to_csv(targets: &[Target]) -> String {
 }
 
 /// marker_mapper's `key: value` lines (scalars and [lists]) from a yaml's marker_mapper section
+/// marker_mapper's section of a team7.yaml as ROS parameters, so LocateParams::from_params reads the lidar settings
+/// the robot ran with (the replay used the code defaults: a 3.0 range_ratio_gate while the robot ran 1.5)
+pub struct MapperYaml(pub std::collections::BTreeMap<String, String>);
+
+impl tb4_core::ParamGet for MapperYaml {
+    fn get_f64(&self, name: &str) -> Option<f64> {
+        self.0.get(name)?.parse().ok()
+    }
+    fn get_i64(&self, name: &str) -> Option<i64> {
+        self.0.get(name)?.parse().ok()
+    }
+    fn get_bool(&self, name: &str) -> Option<bool> {
+        self.0.get(name).map(|v| v == "true")
+    }
+}
+
 pub fn mapper_section(yaml: &str) -> std::collections::BTreeMap<String, String> {
     let mut out = std::collections::BTreeMap::new();
     let mut inside = false;

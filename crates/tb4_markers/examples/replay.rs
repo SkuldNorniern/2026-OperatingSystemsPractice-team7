@@ -61,9 +61,20 @@ fn main() {
             Some(Observation { quality: v.get(9).copied().unwrap_or(f64::NAN), id: v[1] as i64, camera: (v[2], v[3], v[4]), bearing: (v[5], v[6], v[7]), pnp_range: v[8], depth_range: v.get(10).copied().unwrap_or(0.0) })
         })
         .collect();
-    let mut lp = LocateParams::default();
+    // the lidar settings of the same yaml as TRACK (below), else the code defaults
+    let mut lp = match std::env::var("TRACK").ok() {
+        Some(t) => {
+            let path = if t == "robot" { "host_ws/ros2_ws/src/team7_bringup/config/team7.yaml".to_owned() } else { t };
+            let yaml = std::fs::read_to_string(&path).expect("TRACK yaml");
+            LocateParams::from_params(&tb4_markers::MapperYaml(tb4_markers::mapper_section(&yaml)))
+        }
+        None => LocateParams::default(),
+    };
     if let Some(v) = std::env::var("LP_range_ratio_gate").ok().and_then(|v| v.parse().ok()) {
         lp.range_ratio_gate = v;
+    }
+    if let Some(v) = std::env::var("LP_max_range").ok().and_then(|v| v.parse().ok()) {
+        lp.max_range = v;
     }
     // DEBUG=n: raycast details of first n observations per id
     let dbg: usize = std::env::var("DEBUG").ok().and_then(|v| v.parse().ok()).unwrap_or(0);

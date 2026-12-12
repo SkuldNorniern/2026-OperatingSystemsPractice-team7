@@ -13,7 +13,7 @@ use team7_nodes::{Params, grid_from_msg, pose_msg, spawn_tf_listener, topic, viz
 use tb4_core::{Grid, Pose2, Stamp, TfBuffer};
 use tb4_explore::{
     CameraScale,
-    Action, ExplorerParams, ExplorerPolicy, Frontier, MarkerHint, NavStatus, TickInput,
+    Action, ExplorerParams, ExplorerPolicy, Frontier, MarkerHint, NavStatus, Place, TickInput,
     View,
 };
 
@@ -360,7 +360,9 @@ fn tick(io: &Io, state: &Rc<RefCell<State>>, tf: &TfBuffer) {
     let unseen = s.map.as_ref().map_or_else(Vec::new, |m| s.policy.unseen_floor_dots(m, 0.5, 65));
     s.viz_seq = seq;
     let chained = s.policy.next_goal();
-    let _ = io.pubs.frontiers.publish(&frontier_markers(io.map_frame, frontiers, views, &unseen, chained));
+    let mut fm = frontier_markers(io.map_frame, frontiers, views, &unseen, chained);
+    fm.markers.extend(place_markers(io.map_frame, s.policy.places()));
+    let _ = io.pubs.frontiers.publish(&fm);
     let mut send = None;
     for a in actions {
         match a {
@@ -432,6 +434,27 @@ fn tick(io: &Io, state: &Rc<RefCell<State>>, tf: &TfBuffer) {
 }
 
 /// banned areas on the map grid: 100 inside a navigator abort zone, 60 inside a failed spot, else 0
+/// quadtree places as square outlines: dim for the ones with work, yellow for the held one
+fn place_markers(frame: &str, places: &[Place]) -> [r2r::visualization_msgs::msg::Marker; 2] {
+    let mut all = viz::base(frame, "places", 0, viz::LINE_LIST);
+    all.scale.x = 0.03;
+    all.color = viz::color(0.4, 0.8, 1.0, 0.5);
+    let mut held = viz::base(frame, "place_held", 0, viz::LINE_LIST);
+    held.scale.x = 0.06;
+    held.color = viz::color(1.0, 0.9, 0.1, 0.9);
+    for pl in places {
+        let (x0, y0, x1, y1) = (pl.min.0, pl.min.1, pl.min.0 + pl.side, pl.min.1 + pl.side);
+        let c = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
+        let m = if pl.held { &mut held } else { &mut all };
+        for k in 0..4 {
+            let (a, b) = (c[k], c[(k + 1) % 4]);
+            m.points.push(r2r::geometry_msgs::msg::Point { x: a.0, y: a.1, z: 0.02 });
+            m.points.push(r2r::geometry_msgs::msg::Point { x: b.0, y: b.1, z: 0.02 });
+        }
+    }
+    [all, held]
+}
+
 fn frontier_markers(frame: &str, frontiers: &[Frontier], _views: &[View], unseen: &[(f64, f64)], chained: Option<(f64, f64)>) -> MarkerArray {
     // the lookahead goal (picked during the current goal, sent after it): a green sphere
     let mut next = viz::base(frame, "chained_goal", 0, viz::SPHERE);

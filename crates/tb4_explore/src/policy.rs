@@ -1537,7 +1537,12 @@ impl ExplorerPolicy {
             // approaches work everywhere. Hiding everything else stopped the look turns while the place had no
             // frontier (sim lab_plus: 49 -> 27 of 120 confirmed)
             let (pviews, ppickable) = if p.region_join > 0.0 {
-                self.hold_region(views.clone(), pickable.clone(), &p, out)
+                // only frontiers the picker takes: a place of blacklisted frontiers had no goal and the robot turned
+                // on the spot for 50 s (150819, 347-400 s)
+                let takes = |f: &&Frontier| {
+                    f.distance >= p.explore.min_goal_distance && blacklist.iter().all(|b| dist(*b, f.goal) > p.explore.blacklist_radius)
+                };
+                self.hold_region(views.clone(), pickable.iter().filter(takes).cloned().collect(), &p, out)
             } else {
                 (views.clone(), pickable.clone())
             };

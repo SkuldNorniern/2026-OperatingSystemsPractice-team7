@@ -211,8 +211,11 @@ def setup(context):
                               parameters=[cfg('explore_lite.yaml')], output='screen'))
     if explorers:
         # Nav2 needs its lifecycle bringup first. The team7 explorer waits for its action server and map itself, so
-        # 10 s there was the robot standing still on the mission clock (live 20261209_193536)
-        actions.append(TimerAction(period=10.0 if use_nav2 else 2.0, actions=explorers))
+        # 10 s there was the robot standing still on the mission clock (live 20261209_193536), and so was 2 s
+        if use_nav2:
+            actions.append(TimerAction(period=10.0, actions=explorers))
+        else:
+            actions.extend(explorers)
 
     # Ubuntu RViz/Ogre uses GLX. Inherited Nix graphics libraries can prevent
     # it from creating a window under XWayland; keep the ROS library paths.

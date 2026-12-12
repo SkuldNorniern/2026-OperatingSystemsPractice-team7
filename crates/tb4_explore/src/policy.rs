@@ -483,6 +483,8 @@ pub struct ExplorerPolicy {
     tour_planned_at: f64,
     /// the place being worked on: its centre and its work when picked (`ExplorerParams::region_join`)
     region: Option<((f64, f64), f64)>,
+    /// goals the robot drove toward without getting closer, the rest of the run: no frontier or view this close
+    unreachable: Vec<((f64, f64), f64)>,
     /// places with work for the display, the held one marked
     places: Vec<Place>,
     /// start_turns still to do
@@ -537,6 +539,7 @@ impl ExplorerPolicy {
             tour_plan: Vec::new(),
             tour_planned_at: f64::NEG_INFINITY,
             region: None,
+            unreachable: Vec::new(),
             places: Vec::new(),
             start_left: p.start_turns,
             frontiers: Vec::new(),
@@ -1246,7 +1249,11 @@ impl ExplorerPolicy {
         self.recent.retain(|(_, at)| now - at < p.switch_cooldown);
         // goals switched away from lately are skipped like blacklisted ones (no ping-pong)
         let blacklist: Vec<_> = self.blacklist.iter().chain(&self.recent).map(|(goal, _)| *goal).collect();
-        let in_zone = |pt: (f64, f64)| self.zones.iter().any(|(z, r, _)| dist(*z, pt) <= *r) || self.in_region(pt);
+        let in_zone = |pt: (f64, f64)| {
+            self.zones.iter().any(|(z, r, _)| dist(*z, pt) <= *r)
+                || self.unreachable.iter().any(|(z, r)| dist(*z, pt) <= *r)
+                || self.in_region(pt)
+        };
         let pickable: Vec<Frontier> = frontiers.iter().filter(|f| !in_zone(f.goal)).cloned().collect();
         let deferred: Vec<Frontier> = deferred.into_iter().filter(|f| !in_zone(f.goal)).collect();
         // ban audit: how many frontiers the ban zones are removing right now, logged when the number changes,
@@ -1309,6 +1316,7 @@ impl ExplorerPolicy {
                 })
                 .filter(|v| v.distance >= p.view_min_distance || v.cells >= p.view_min_cells || v.object)
                 .filter(|v| blacklist.iter().all(|b| dist(*b, (v.x, v.y)) > p.explore.blacklist_radius))
+                .filter(|v| self.unreachable.iter().all(|(z, r)| dist(*z, (v.x, v.y)) > *r))
                 // abort zones are for frontiers past glass / gaps; camera views stand inside the room
                 .collect(),
             _ => Vec::new(),
@@ -1352,6 +1360,7 @@ impl ExplorerPolicy {
             self.next_goal_after = now + p.retry_delay;
         }
         let mut abandon = None;
+        let mut away = false;
         if let Some(a) = self.active.as_mut() {
             // Moving around a wall can increase distance to the goal. Measure real
             // displacement instead of treating a valid detour as lack of progress.
@@ -1388,6 +1397,7 @@ impl ExplorerPolicy {
                     abandon = Some((a.goal, CancelReason::Timeout, !turn));
                 } else if now - a.last_progress > p.progress_timeout || closing_stalled {
                     abandon = Some((a.goal, CancelReason::NoProgress, !turn));
+                    away = closing_stalled && !turn;
                 // a frontier the bumper keeps finding something on the way to is behind glass or a low obstacle:
                 // each bump marks one cell, and the robot slid along the pane re-planning past each mark (lab sim:
                 // 4 bumps in 50 s on the glass before "no progress")
@@ -1408,6 +1418,16 @@ impl ExplorerPolicy {
                     abandon = Some((a.goal, CancelReason::WallSeen, false));
                 }
             }
+        }
+        if away && let Some((goal, _, _)) = abandon {
+            // moving all the time and never closer: the planner's way there is not the one the explorer priced
+            // (155851: 3.6 m by the explorer, 33 m round the room by the planner past a gap it will not take, and
+            // three goals in that pocket at 30 s each)
+            self.unreachable.push((goal, UNREACHABLE_RADIUS));
+            out.push(Action::Info(format!(
+                "({:.2}, {:.2}) never came closer: no goals within {UNREACHABLE_RADIUS:.1} m for the rest of the run",
+                goal.0, goal.1
+            )));
         }
         if let Some((goal, why, bad)) = abandon {
             let text = match why {
@@ -2034,6 +2054,8 @@ fn gain_first(
 /// m: an approach_once look counts done only when it ended this near the marker's estimate (the 1 m visit rule)
 const ONCE_NEAR: f64 = 1.5;
 /// a frontier cell counts as this many cells of work: the unknown behind it is more than its edge
+/// m around a goal the robot never came closer to
+const UNREACHABLE_RADIUS: f64 = 1.5;
 const REGION_FRONTIER_WEIGHT: f64 = 3.0;
 /// an unswept floor cell counts this much: walls first, as the tour takes them
 const REGION_FLOOR_WEIGHT: f64 = 0.1;
@@ -2517,6 +2539,8 @@ mod tests {
             }
         }
         assert!(cancelled.is_some_and(|k| (30..=32).contains(&k)), "{cancelled:?}");
+        // and nothing near that goal is picked again for the run
+        assert!(e.unreachable.iter().any(|(z, r)| dist(*z, (goal.x, goal.y)) < 1e-9 && *r == UNREACHABLE_RADIUS));
         // driving at the goal steadily is never cut off
         let mut e = ExplorerPolicy::new(params(), 0.0);
         let goal = sent(&e.tick(0.0, input(&g, start, None, 0.0))).unwrap();

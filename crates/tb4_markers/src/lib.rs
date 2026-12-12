@@ -268,8 +268,9 @@ enum Hit {
     Edge,
 }
 
-/// a candidate this close to a confirmed target of another id is a misread of it (m)
-pub const MISREAD_RADIUS: f64 = 0.3;
+/// a candidate this close to a confirmed target of another id is a misread of it or its box (m); 975 sat 0.6 m
+/// off marker 1 on the same box (155851)
+pub const MISREAD_RADIUS: f64 = 0.8;
 
 /// `t` sits on a confirmed target of another id and has fewer than `min_views`: likely that marker misread.
 /// 975 came from 3 views 0.1 m off confirmed 1 and cost an approach trip (live 150819)
@@ -1516,7 +1517,7 @@ mod tests {
     #[test]
     fn a_few_views_on_a_confirmed_marker_are_a_misread() {
         let tg = |id, x, views, confirmed| Target { id, x, y: 0.0, views, spread: 0.0, confirmed, confidence: f64::NAN };
-        let all = [tg(1, 6.83, 40, true), tg(975, 6.91, 3, false), tg(42, 7.5, 3, false)];
+        let all = [tg(1, 6.83, 40, true), tg(975, 6.91, 3, false), tg(42, 7.8, 3, false)];
         assert!(misread_of_confirmed(&all[1], &all, 5));
         assert!(!misread_of_confirmed(&all[2], &all, 5));
         assert!(!misread_of_confirmed(&tg(975, 6.91, 5, false), &all, 5));

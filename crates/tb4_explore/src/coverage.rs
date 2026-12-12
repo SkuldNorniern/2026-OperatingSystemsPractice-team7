@@ -287,18 +287,31 @@ pub(crate) fn bumps(g: &Grid, plain: &[bool], p: &CoverageParams) -> Vec<(Vec<us
     let r = (p.bump_window / g.meta.resolution).ceil() as i64;
     let mut depth = vec![0.0f64; w * h];
     let mut normal = vec![(0.0f64, 0.0f64); w * h];
+    // edge cells in r-sized buckets: a 51x51 window scan per cell was the explorer's top cost
+    let b = r.max(1) as usize;
+    let (bw, bh) = (w / b + 1, h / b + 1);
+    let mut buckets: Vec<Vec<u32>> = vec![Vec::new(); bw * bh];
+    for (i, e) in edge.iter().enumerate() {
+        if e.is_some() {
+            buckets[(i / w / b) * bw + (i % w) / b].push(i as u32);
+        }
+    }
+    let mut pts = Vec::new();
     for i in 0..w * h {
         let Some(own) = edge[i] else { continue };
         let (x, y) = ((i % w) as i64, (i / w) as i64);
-        let mut pts = Vec::new();
+        pts.clear();
         let (mut nx, mut ny) = own;
-        for dy in -r..=r {
-            for dx in -r..=r {
-                if dx * dx + dy * dy > r * r || x + dx < 0 || y + dy < 0 || x + dx >= w as i64 || y + dy >= h as i64 {
-                    continue;
-                }
-                let j = (y + dy) as usize * w + (x + dx) as usize;
-                if let Some(n) = edge[j] {
+        let (cx, cy) = ((i % w) / b, (i / w) / b);
+        for by in cy.saturating_sub(1)..=(cy + 1).min(bh - 1) {
+            for bx in cx.saturating_sub(1)..=(cx + 1).min(bw - 1) {
+                for &j in &buckets[by * bw + bx] {
+                    let j = j as usize;
+                    let (dx, dy) = ((j % w) as i64 - x, (j / w) as i64 - y);
+                    if dx * dx + dy * dy > r * r {
+                        continue;
+                    }
+                    let n = edge[j].unwrap_or_default();
                     pts.push((dx as f64, dy as f64));
                     nx += n.0;
                     ny += n.1;

@@ -1990,19 +1990,32 @@ fn tour_order(views: &[View], robot: (f64, f64, f64), turn_weight: f64, paths: O
         at = left.swap_remove(k);
         order.push(at);
     }
-    let cost = |o: &[usize]| leg(n, o[0]) + o.windows(2).map(|w| leg(w[0], w[1])).sum::<f64>();
-    let mut best = cost(&order);
+    // 2-opt, each reversal priced from prefix sums of the legs both ways: the whole route summed per try was
+    // n^3 and the slowest part of a decision on a big map
+    let sums = |o: &[usize]| {
+        let (mut fwd, mut bwd) = (vec![0.0; n], vec![0.0; n]);
+        for k in 1..n {
+            fwd[k] = fwd[k - 1] + leg(o[k - 1], o[k]);
+            bwd[k] = bwd[k - 1] + leg(o[k], o[k - 1]);
+        }
+        (fwd, bwd)
+    };
+    let (mut fwd, mut bwd) = sums(&order);
     for _ in 0..10 {
         let mut improved = false;
         for i in 0..n - 1 {
             for j in i + 1..n {
-                order[i..=j].reverse();
-                let c = cost(&order);
-                if c + 1e-9 < best {
-                    best = c;
-                    improved = true;
-                } else {
+                let prev = if i == 0 { n } else { order[i - 1] };
+                let (a, b) = (order[i], order[j]);
+                let mut delta = leg(prev, b) - leg(prev, a) + (bwd[j] - bwd[i]) - (fwd[j] - fwd[i]);
+                if j + 1 < n {
+                    let next = order[j + 1];
+                    delta += leg(a, next) - leg(b, next);
+                }
+                if delta < -1e-9 {
                     order[i..=j].reverse();
+                    (fwd, bwd) = sums(&order);
+                    improved = true;
                 }
             }
         }

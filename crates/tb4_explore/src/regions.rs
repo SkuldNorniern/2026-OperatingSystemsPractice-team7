@@ -19,6 +19,8 @@ pub struct Region {
     pub members: Vec<usize>,
     /// path distance from the robot to its nearest member (m)
     pub distance: f64,
+    /// the quadtree square (min corner, side) for `squares`, None for `regions`
+    pub square: Option<((f64, f64), f64)>,
 }
 
 #[derive(Debug, Clone)]
@@ -139,7 +141,7 @@ impl QuadTree {
                 _ => {
                     let members = self.under(n);
                     if !members.is_empty() {
-                        out.push(self.region_of(members));
+                        out.push(Region { square: Some((nd.min, nd.size)), ..self.region_of(members) });
                     }
                 }
             }
@@ -165,7 +167,7 @@ impl QuadTree {
         let (sx, sy) = members.iter().fold((0.0, 0.0), |a, &i| (a.0 + self.work[i].at.0 * self.work[i].mass, a.1 + self.work[i].at.1 * self.work[i].mass));
         let center = if mass > 0.0 { (sx / mass, sy / mass) } else { self.work[members[0]].at };
         let distance = members.iter().map(|&i| self.work[i].distance).fold(f64::INFINITY, f64::min);
-        Region { center, mass, members, distance }
+        Region { center, mass, members, distance, square: None }
     }
 
     /// points chained within `join` m of each other, as regions

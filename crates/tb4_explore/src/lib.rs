@@ -6,7 +6,7 @@ pub use approach::{ApproachParams, MarkerHint, Viewpoint};
 pub use coverage::{Coverage, CoverageParams, View};
 pub use policy::{
     CameraScale,
-    Action, ActiveGoal, CancelReason, ExplorerParams, ExplorerPolicy, ExplorerStats, GoalKind, GoalRequest, NavStatus, TickInput,
+    Action, ActiveGoal, CancelReason, ExplorerParams, ExplorerPolicy, ExplorerStats, GoalKind, GoalRequest, NavStatus, Place, TickInput,
 };
 
 use std::collections::{BTreeMap, VecDeque};

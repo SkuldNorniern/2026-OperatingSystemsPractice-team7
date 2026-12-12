@@ -421,6 +421,15 @@ pub struct ActiveGoal {
     pub started: f64,
 }
 
+/// one quadtree place with work: its square and cells of work; `held` is the one the robot works in
+#[derive(Debug, Clone, Copy)]
+pub struct Place {
+    pub min: (f64, f64),
+    pub side: f64,
+    pub mass: f64,
+    pub held: bool,
+}
+
 pub struct ExplorerPolicy {
     p: ExplorerParams,
     /// bumper marks from the navigator (glass, low obstacles the lidar misses): walls in every grid the
@@ -474,6 +483,8 @@ pub struct ExplorerPolicy {
     tour_planned_at: f64,
     /// the place being worked on: its centre and its work when picked (`ExplorerParams::region_join`)
     region: Option<((f64, f64), f64)>,
+    /// places with work for the display, the held one marked
+    places: Vec<Place>,
     /// start_turns still to do
     start_left: u32,
     frontiers: Vec<Frontier>,
@@ -526,6 +537,7 @@ impl ExplorerPolicy {
             tour_plan: Vec::new(),
             tour_planned_at: f64::NEG_INFINITY,
             region: None,
+            places: Vec::new(),
             start_left: p.start_turns,
             frontiers: Vec::new(),
             views: Vec::new(),
@@ -579,6 +591,11 @@ impl ExplorerPolicy {
     }
 
     /// frontiers and camera views of the last tick that got that far, and a counter that changes with them
+    /// quadtree places with work, for the display (empty when region_join is 0)
+    pub fn places(&self) -> &[Place] {
+        &self.places
+    }
+
     pub fn viz(&self) -> (&[Frontier], &[View], u64) {
         (&self.frontiers, &self.views, self.viz_seq)
     }
@@ -804,6 +821,7 @@ impl ExplorerPolicy {
             .collect();
         let nv = work.len();
         work.extend(frontiers.iter().map(|f| Work { at: f.centroid, mass: f.cells as f64 * REGION_FRONTIER_WEIGHT, distance: f.distance }));
+        self.places.clear();
         if work.is_empty() {
             self.region = None;
             return (views, frontiers);
@@ -836,6 +854,10 @@ impl ExplorerPolicy {
             }
         };
         self.region = Some((r.center, m0));
+        self.places = regions
+            .iter()
+            .filter_map(|q| q.square.map(|(min, side)| Place { min, side, mass: q.mass, held: std::ptr::eq(q, r) }))
+            .collect();
         let keep: std::collections::HashSet<usize> = r.members.iter().copied().collect();
         let v = views.into_iter().enumerate().filter(|(i, _)| keep.contains(i)).map(|(_, v)| v).collect();
         let f = frontiers.into_iter().enumerate().filter(|(i, _)| keep.contains(&(nv + i))).map(|(_, f)| f).collect();

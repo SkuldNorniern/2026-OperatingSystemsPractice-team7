@@ -84,7 +84,7 @@ marker_mapper:
     slow_percent: 75.0
     slow_turn_percent: 40.0   # new id seen only mid-turn: 0.7 rad/s -> 0.28, under max_turn_rate (3 in 072831)
     slow_hold: 2.5
-    image_time_offset: 0.0    # s, add to image stamp if camera stamps are late/early
+    image_time_offset: 0.06   # s: bearings lagged turns by 0.05-0.08 s x rad/s in 3 bags (051022, 071551, 080106), 0.014 after
     depth_agree: 0.15         # with aruco_detector depth_topic set: a lidar hit counts only within 15 % of the depth range on
                               # the marker face (through glass / past a low box it hits farther), and the depth range
                               # teaches the marker's size. Does nothing while depth_topic is empty. 0 = ignore depth

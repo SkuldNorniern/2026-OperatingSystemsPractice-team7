@@ -1511,12 +1511,15 @@ impl ExplorerPolicy {
                 self.set_viz(frontiers, views);
                 return;
             }
-            let (views, pickable) = if p.region_join > 0.0 {
-                self.hold_region(views.clone(), pickable, &p, out)
+            // the place steers the long trips only (frontier, big wall, tour): look-round turns, near detours and
+            // approaches work everywhere. Hiding everything else stopped the look turns while the place had no
+            // frontier (sim lab_plus: 49 -> 27 of 120 confirmed)
+            let (pviews, ppickable) = if p.region_join > 0.0 {
+                self.hold_region(views.clone(), pickable.clone(), &p, out)
             } else {
-                (views.clone(), pickable)
+                (views.clone(), pickable.clone())
             };
-            let pick = || select_goal_with_heading(&pickable, &blacklist, &p.explore, (robot.x, robot.y), robot.yaw, p.turn_weight);
+            let ppick = || select_goal_with_heading(&ppickable, &blacklist, &p.explore, (robot.x, robot.y), robot.yaw, p.turn_weight);
             let start_turn = self.start_left > 0;
             // detours and look-round turns are for the mapping phase, while frontiers remain: after it, checked before
             // the tour, they crawled the walls ~1 m per stop with one or two turns between (lab sim, 600 px camera:
@@ -1560,7 +1563,7 @@ impl ExplorerPolicy {
                 !v.floor && v.distance <= p.view_detour && (v.cells >= p.view_detour_min_cells || in_section(i))
             };
             // a big unseen wall nearer by path than the next frontier; the straight line first, it is never longer
-            let big_walls: Vec<&View> = views
+            let big_walls: Vec<&View> = pviews
                 .iter()
                 .enumerate()
                 .filter(|&(i, v)| {
@@ -1619,7 +1622,7 @@ impl ExplorerPolicy {
                     v.x, v.y, v.cells, v.distance
                 )));
                 ((v.x, v.y), v.yaw, Some(v.target), GoalKind::View)
-            } else if let Some(f) = (!tour_time).then(pick).flatten() {
+            } else if let Some(f) = (!tour_time).then(ppick).flatten() {
                 let yaw = (f.centroid.1 - f.goal.1).atan2(f.centroid.0 - f.goal.0);
                 out.push(Action::Info(format!(
                     "new goal ({:.2}, {:.2}) yaw={yaw:.2}, frontier {:.1} m, free-space path {:.1} m, score {:.2}",
@@ -1630,17 +1633,17 @@ impl ExplorerPolicy {
                 // walls first, floor once no wall view is left: a marker hangs on something the lidar maps, and
                 // a wall view covers that. Toured together, floor squares filled the round (lab sim: 300 s of
                 // floor views across the desks after mapping, the alcove marker never visited)
-                let walls: Vec<View> = views.iter().filter(|v| !v.floor).cloned().collect();
+                let walls: Vec<View> = pviews.iter().filter(|v| !v.floor).cloned().collect();
                 // slivers last: 6-cell views had the robot crawl the walls a metre a stop (real 12-11 224112)
                 let big: Vec<View> = walls.iter().filter(|v| v.cells >= p.tour_min_cells || v.object).cloned().collect();
                 let round = if p.tour_with_floor {
                     let mut r = if big.is_empty() { walls.clone() } else { big };
-                    r.extend(views.iter().filter(|v| v.floor).cloned());
+                    r.extend(pviews.iter().filter(|v| v.floor).cloned());
                     r
                 } else if !big.is_empty() {
                     big
                 } else if walls.is_empty() {
-                    views.clone()
+                    pviews.clone()
                 } else {
                     walls
                 };
@@ -1656,7 +1659,7 @@ impl ExplorerPolicy {
                     .then(|| {
                         let paths = input.map.map(|m| CoarsePaths::new(m, p.explore.free_threshold, TOUR_CELLS));
                         let pose = (robot.x, robot.y, robot.yaw);
-                        let pool = if p.tour_floor_weight > 0.0 { &views } else { &round };
+                        let pool = if p.tour_floor_weight > 0.0 { &pviews } else { &round };
                         gain_first(pool, pose, p.turn_weight, paths.as_ref(), p.tour_gain_radius, p.tour_gain_cost, p.tour_floor_weight)
                             .map(|i| pool[i].clone())
                     })

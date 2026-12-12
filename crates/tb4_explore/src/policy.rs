@@ -806,16 +806,15 @@ impl ExplorerPolicy {
             a.tried[slot] = true;
             // once means once near where it is now: an early estimate 5 m off was "looked at", the marker never
             // visited (051022: 42, 920)
-            if once && dist(at, a.pos) <= ONCE_NEAR {
+            // one second look at most: a box marker's estimate jumped 1.2 m between faces and 817 was driven to
+            // 4 times (141551)
+            if once && (dist(at, a.pos) <= ONCE_NEAR || a.relooked) {
                 a.ignore_until = f64::INFINITY;
-                out.push(Action::Info(format!("approach: looked at {} once, done", a.label())));
+                out.push(Action::Info(format!("approach: looked at {}, done", a.label())));
             } else if once {
                 a.tried = [false; 4];
-                a.failures += 1;
-                out.push(Action::Info(format!("approach: {} moved {:.1} m since, looking again", a.label(), dist(at, a.pos))));
-                if a.failures >= max_failures {
-                    self.give_up(serial, now, "it kept moving", out);
-                }
+                a.relooked = true;
+                out.push(Action::Info(format!("approach: {} moved {:.1} m since, looking once more", a.label(), dist(at, a.pos))));
             }
         } else if !cancel_ok {
             a.tried[slot] = true;
@@ -1936,7 +1935,7 @@ fn gain_first(
 }
 
 /// m: an approach_once look counts done only when it ended this near the marker's estimate (the 1 m visit rule)
-const ONCE_NEAR: f64 = 1.0;
+const ONCE_NEAR: f64 = 1.5;
 
 /// m: a view whose wall target is this close to a planned stop is that stop (targets move a little as the map grows)
 const TOUR_SAME: f64 = 0.3;

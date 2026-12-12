@@ -81,6 +81,8 @@ pub(crate) struct Approach {
     /// robot position when the marker first showed up: the camera saw it from there, whatever its range said
     pub seen_from: Option<(f64, f64)>,
     pub failures: u32,
+    /// approach_once looked a second time after the marker moved
+    pub relooked: bool,
     /// given up until this time
     pub ignore_until: f64,
 }
@@ -154,6 +156,7 @@ pub(crate) fn sync(list: &mut Vec<Approach>, hints: &[MarkerHint], p: &ApproachP
                 tried: [false; 4],
                 seen_from: Some(robot),
                 failures: 0,
+                relooked: false,
                 ignore_until: f64::NEG_INFINITY,
             }),
         }
@@ -280,6 +283,7 @@ mod tests {
             tried: [false; 4],
             seen_from: None,
             failures: 0,
+            relooked: false,
             ignore_until: 0.0,
         };
         let strict = ApproachParams { tight_clearance: 0.0, ..ApproachParams::default() };
@@ -310,6 +314,7 @@ mod tests {
             tried: [false; 4],
             seen_from: None,
             failures: 0,
+            relooked: false,
             ignore_until: 0.0,
         };
         let vps = viewpoints(&a, &g, &clearance, &p);
@@ -346,6 +351,7 @@ mod tests {
             tried: [false; 4],
             seen_from: Some((0.6, 1.0)),
             failures: 0,
+            relooked: false,
             ignore_until: 0.0,
         };
         assert!(viewpoints(&a, &g, &clearance, &p).iter().all(|v| v.slot != SEEN_SLOT));

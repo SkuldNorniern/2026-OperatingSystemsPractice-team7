@@ -425,6 +425,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let unvisited = s.visit_radius > 0.0 && s.closest.get(&t.id).is_none_or(|d| *d > s.visit_radius);
                     (!t.confirmed || unvisited)
                         && t.views >= s.approach_min_views
+                        && !tb4_markers::misread_of_confirmed(t, &targets, s.tracker.params.min_views)
                         && !s.approach_ignore.contains(&t.id)
                         && !s.barcode_ids.contains(&t.id)
                         // no approach to open floor: an unknown size put 42 3.5x too near (12-11 224112, 213520)

@@ -1,6 +1,7 @@
 mod approach;
 mod coverage;
 mod policy;
+pub mod regions;
 pub use approach::{ApproachParams, MarkerHint, Viewpoint};
 pub use coverage::{Coverage, CoverageParams, View};
 pub use policy::{

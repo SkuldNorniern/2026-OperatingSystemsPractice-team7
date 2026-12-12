@@ -5,6 +5,7 @@ use tb4_core::grid::Cell;
 use tb4_core::{DistanceField, Grid, Pose2};
 
 use crate::approach::{self, Approach, ApproachParams, MarkerHint, Viewpoint};
+use crate::regions::{QuadTree, Region, Work};
 use crate::{Coverage, CoverageParams, ExploreParams, Frontier, View, find_frontiers, select_goal_with_heading};
 
 /// a lookahead pick still counts when a frontier this close to it is open when its goal succeeds (m)
@@ -103,6 +104,12 @@ pub struct ExplorerParams {
     /// m, and such a big wall at most this far off (straight line): at 7.9 m it took the robot back across the
     /// arena away from the frontier it was working on (real run 12-11 191412, 127 s); 0 = no cap
     pub view_over_frontier_max: f64,
+    /// m: work (unseen wall views, frontiers) in a quadtree square this wide or less makes one place, and the robot
+    /// stays with a place until region_done of its work is left (`regions`). Live 141551 flipped 4 m between two
+    /// walls for 100 s and went to 3 frontiers in 373 s. 0 = off
+    pub region_join: f64,
+    /// share of a place's work at the pick below which the next place is chosen
+    pub region_done: f64,
     /// m, wall views this close make one section (0 = off)
     pub view_region_radius: f64,
     /// a section with this many unseen wall cells counts as big and near even when each piece is small
@@ -246,6 +253,8 @@ impl Default for ExplorerParams {
             view_detour_min_cells: 0,
             view_over_frontier_cells: 0,
             view_over_frontier_max: 0.0,
+            region_join: 0.0,
+            region_done: 0.2,
             view_region_radius: 0.0,
             view_region_cells: 0,
             look_turns_per_spot: LOOK_TURNS,
@@ -463,6 +472,8 @@ pub struct ExplorerPolicy {
     /// the planned tour: wall targets in order, and when it was planned
     tour_plan: Vec<(f64, f64)>,
     tour_planned_at: f64,
+    /// the place being worked on: its centre and its work when picked (`ExplorerParams::region_join`)
+    region: Option<((f64, f64), f64)>,
     /// start_turns still to do
     start_left: u32,
     frontiers: Vec<Frontier>,
@@ -514,6 +525,7 @@ impl ExplorerPolicy {
             first_decide: None,
             tour_plan: Vec::new(),
             tour_planned_at: f64::NEG_INFINITY,
+            region: None,
             start_left: p.start_turns,
             frontiers: Vec::new(),
             views: Vec::new(),
@@ -781,6 +793,53 @@ impl ExplorerPolicy {
 
     fn approach_entry(&mut self, serial: u64) -> Option<&mut Approach> {
         self.approaches.iter_mut().find(|a| a.serial == serial)
+    }
+
+    /// keep only the views and frontiers of the place being worked on: the held one while region_done of its work is
+    /// left, else the one with the most work for its path distance (its own work plus the Barnes-Hut pull of the rest)
+    fn hold_region(&mut self, views: Vec<View>, frontiers: Vec<Frontier>, p: &ExplorerParams, out: &mut Vec<Action>) -> (Vec<View>, Vec<Frontier>) {
+        let mut work: Vec<Work> = views
+            .iter()
+            .map(|v| Work { at: v.target, mass: v.cells as f64 * if v.floor { REGION_FLOOR_WEIGHT } else { 1.0 }, distance: v.distance })
+            .collect();
+        let nv = work.len();
+        work.extend(frontiers.iter().map(|f| Work { at: f.centroid, mass: f.cells as f64 * REGION_FRONTIER_WEIGHT, distance: f.distance }));
+        if work.is_empty() {
+            self.region = None;
+            return (views, frontiers);
+        }
+        let tree = QuadTree::new(&work);
+        let regions = tree.squares(p.region_join);
+        let held = self.region.and_then(|(c, m0)| {
+            regions
+                .iter()
+                .filter(|r| dist(r.center, c) <= p.region_join && r.mass >= p.region_done * m0)
+                .min_by(|a, b| dist(a.center, c).total_cmp(&dist(b.center, c)))
+                .map(|r| (r, m0))
+        });
+        let (r, m0) = match held {
+            Some(h) => h,
+            None => {
+                let score = |r: &Region| (r.mass + tree.pull(r.center, 0.5)) / (1.0 + r.distance);
+                let Some(r) = regions.iter().max_by(|a, b| score(a).total_cmp(&score(b))) else {
+                    return (views, frontiers);
+                };
+                out.push(Action::Info(format!(
+                    "place ({:.1}, {:.1}): {:.0} cells of work, {:.1} m away, {} places with work",
+                    r.center.0,
+                    r.center.1,
+                    r.mass,
+                    r.distance,
+                    regions.len()
+                )));
+                (r, r.mass)
+            }
+        };
+        self.region = Some((r.center, m0));
+        let keep: std::collections::HashSet<usize> = r.members.iter().copied().collect();
+        let v = views.into_iter().enumerate().filter(|(i, _)| keep.contains(i)).map(|(_, v)| v).collect();
+        let f = frontiers.into_iter().enumerate().filter(|(i, _)| keep.contains(&(nv + i))).map(|(_, f)| f).collect();
+        (v, f)
     }
 
     fn give_up(&mut self, serial: u64, now: f64, why: &str, out: &mut Vec<Action>) {
@@ -1452,6 +1511,12 @@ impl ExplorerPolicy {
                 self.set_viz(frontiers, views);
                 return;
             }
+            let (views, pickable) = if p.region_join > 0.0 {
+                self.hold_region(views.clone(), pickable, &p, out)
+            } else {
+                (views.clone(), pickable)
+            };
+            let pick = || select_goal_with_heading(&pickable, &blacklist, &p.explore, (robot.x, robot.y), robot.yaw, p.turn_weight);
             let start_turn = self.start_left > 0;
             // detours and look-round turns are for the mapping phase, while frontiers remain: after it, checked before
             // the tour, they crawled the walls ~1 m per stop with one or two turns between (lab sim, 600 px camera:
@@ -1936,6 +2001,10 @@ fn gain_first(
 
 /// m: an approach_once look counts done only when it ended this near the marker's estimate (the 1 m visit rule)
 const ONCE_NEAR: f64 = 1.5;
+/// a frontier cell counts as this many cells of work: the unknown behind it is more than its edge
+const REGION_FRONTIER_WEIGHT: f64 = 3.0;
+/// an unswept floor cell counts this much: walls first, as the tour takes them
+const REGION_FLOOR_WEIGHT: f64 = 0.1;
 
 /// m: a view whose wall target is this close to a planned stop is that stop (targets move a little as the map grows)
 const TOUR_SAME: f64 = 0.3;
@@ -3114,6 +3183,8 @@ impl ExplorerParams {
             view_detour_min_cells: p.i64("view_detour_min_cells", 0) as usize,
             view_over_frontier_cells: p.i64("view_over_frontier_cells", 0) as usize,
             view_over_frontier_max: p.f64("view_over_frontier_max", 0.0),
+            region_join: p.f64("region_join", 0.0),
+            region_done: p.f64("region_done", 0.2),
             view_region_radius: p.f64("view_region_radius", 0.0),
             view_region_cells: p.i64("view_region_cells", 0) as usize,
             look_turns_per_spot: p.i64("look_turns_per_spot", LOOK_TURNS as i64).max(0) as usize,

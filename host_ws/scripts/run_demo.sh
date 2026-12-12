@@ -147,15 +147,19 @@ prepare_live() {
   fi
 
   # A partial colcon install can have setup.bash without the runnable packages.
-  local package
-  for package in team7_nodes team7_bringup turtlebot4_navigation aruco_opencv rosbag2_transport rosbag2_storage_mcap; do
-    ros2 pkg prefix "$package" >/dev/null || {
+  # ament index files, not ros2 pkg prefix: 0.4 s of python per package
+  local package prefix found
+  for package in team7_nodes team7_bringup turtlebot4_navigation aruco_opencv rosbag2_transport rosbag2_storage_mcap irobot_create_msgs; do
+    found=false
+    IFS=: read -ra prefix <<<"${AMENT_PREFIX_PATH:-}"
+    for p in "${prefix[@]}"; do
+      [ -e "$p/share/ament_index/resource_index/packages/$package" ] && { found=true; break; }
+    done
+    [ "$found" = true ] || {
       echo "error: $package missing; install dependencies and rebuild $WS" >&2
       exit 1
     }
   done
-  ros2 interface show irobot_create_msgs/srv/ResetPose >/dev/null
-  ros2 interface show irobot_create_msgs/action/Undock >/dev/null
 
   [ -n "$RUN_DIR" ] || RUN_DIR="$HOME/team7_runs/$(date +%Y%m%d_%H%M%S_%N)"
   RUN_DIR=${RUN_DIR/#\~\//$HOME/}
@@ -180,17 +184,27 @@ prepare_live() {
     # recording starts before any robot preparation, so the undock and reset are in the bag too
     bash "$HERE/record_run.sh" "$RUN_DIR" false > "$RUN_DIR/recorder.log" 2>&1 &
     RECORDER_PID=$!
-    sleep 2
-    kill -0 "$RECORDER_PID" 2>/dev/null || {
-      cat "$RUN_DIR/recorder.log" >&2
-      echo 'error: recording failed; robot preparation cancelled' >&2
-      exit 1
-    }
   fi
 
   echo "[*] checking robot topics"
+  # the stamp reads run beside the topic list (each CLI call is a second or two of discovery)
+  local stamps
+  stamps=$(mktemp)
+  (timeout 8 ros2 topic echo /odom --once --field header.stamp 2>/dev/null | awk '/^sec:/{print "odom", $2; exit}' >>"$stamps" || true) &
+  local odom_job=$!
+  (
+    line=$(timeout 8 ros2 topic echo /scan --once --field header.stamp 2>/dev/null \
+      | awk '/^sec:/{s=$2} /^nanosec:/{print s, $2; exit}' || true)
+    [ -z "$line" ] || echo "scan $line $(date +%s.%N)" >>"$stamps"
+  ) &
+  local scan_job=$!
   local topics
   topics=$(timeout 15 ros2 topic list --no-daemon --spin-time 3 || true)
+  if [ -n "$RECORDER_PID" ] && ! kill -0 "$RECORDER_PID" 2>/dev/null; then
+    cat "$RUN_DIR/recorder.log" >&2
+    echo 'error: recording failed; robot preparation cancelled' >&2
+    exit 1
+  fi
   if ! grep -qx "/scan" <<<"$topics"; then
     echo "error: /scan not visible. Is the robot on, and are ROS_DOMAIN_ID / RMW_IMPLEMENTATION the same as on the Pi?" >&2
     exit 1
@@ -204,10 +218,24 @@ prepare_live() {
     grep -qx "$topic" <<<"$topics" || echo "warning: $topic not visible, so it is not recorded; run tb4_ops.sh sensors enable once (Docs case 28)" >&2
   done
 
+  # camera settings in the background, beside the clock checks and the undock. JPEG quality: a reboot puts the
+  # OAK-D back to 95; 70 at 720 px gave 30 Hz, 1.5 MB/s wired (2026-12-10). JPEG_QUALITY=0 leaves it alone
+  local jpeg="${JPEG_QUALITY:-${CAMERA_JPEG_QUALITY:-70}}"
+  (
+    if [ "$jpeg" != 0 ]; then
+      if timeout 20 ros2 param set /oakd oakd.rgb.preview.image_raw.compressed.jpeg_quality "$jpeg" >/dev/null 2>&1; then
+        echo "[*] camera jpeg quality $jpeg"
+      else
+        echo "warning: could not set the camera jpeg quality (is the camera up?)" >&2
+      fi
+    fi
+  ) &
+
   # Create 3 clock: /odom stamps must be close to this laptop's time (case 25). Warning only,
   # because the laptop CLI can miss messages; the Pi check (tb4_rpi_timesync.sh check) is the reference.
-  local odom_sec clock_off
-  odom_sec=$(timeout 8 ros2 topic echo /odom --once --field header.stamp 2>/dev/null | awk '/^sec:/{print $2; exit}' || true)
+  local odom_sec clock_off scan_age
+  wait "$odom_job" "$scan_job" || true
+  odom_sec=$(awk '$1=="odom"{print $2}' "$stamps")
   if [[ "$odom_sec" =~ ^[0-9]+$ ]]; then
     clock_off=$(( $(date +%s) - odom_sec ))
     if (( clock_off > 5 || clock_off < -5 )); then
@@ -220,23 +248,13 @@ prepare_live() {
   fi
   # lidar stamp age: a clock offset of half a second (seen on 2026-11-27: /scan and /odom about 0.5 s off) makes the
   # SLAM and TF lookups lag. Warning only; sync the clocks with Reference/tb4_timesync if it shows.
-  scan_sec=$(timeout 8 ros2 topic echo /scan --once --field header.stamp.sec 2>/dev/null | head -1 || true)
-  scan_nsec=$(timeout 8 ros2 topic echo /scan --once --field header.stamp.nanosec 2>/dev/null | head -1 || true)
-  if [[ "$scan_sec" =~ ^[0-9]+$ && "$scan_nsec" =~ ^[0-9]+$ ]]; then
-    scan_age=$(python3 -c "import time,sys; print(round(time.time() - (int(sys.argv[1]) + int(sys.argv[2])/1e9), 2))" "$scan_sec" "$scan_nsec")
-    if python3 -c "import sys; sys.exit(0 if abs(float(sys.argv[1])) > 0.2 else 1)" "$scan_age"; then
+  scan_age=$(awk '$1=="scan"{printf "%.2f", $4 - ($2 + $3 / 1e9)}' "$stamps")
+  rm -f "$stamps"
+  if [ -n "$scan_age" ]; then
+    if awk -v a="$scan_age" 'BEGIN{exit !(a > 0.2 || a < -0.2)}'; then
       echo "warning: /scan stamp is ${scan_age}s from laptop time (more than 0.2 s): SLAM and TF will lag; sync the clocks (Reference/tb4_timesync)" >&2
     else
       echo "[*] /scan stamp ${scan_age}s from laptop time"
-    fi
-  fi
-  # camera JPEG quality is a live setting on the OAK-D node and a reboot resets it (95). CAMERA_JPEG_QUALITY sets it
-  # for the run (default 75; 85 gave 25 Hz at 450 px; 0 leaves it alone). Warning only.
-  if [ "${CAMERA_JPEG_QUALITY:-75}" != 0 ]; then
-    if timeout 20 ros2 param set /oakd oakd.rgb.preview.image_raw.compressed.jpeg_quality "${CAMERA_JPEG_QUALITY:-75}" >/dev/null 2>&1; then
-      echo "[*] camera jpeg quality ${CAMERA_JPEG_QUALITY:-75}"
-    else
-      echo "warning: could not set the camera jpeg quality (is the camera up?)" >&2
     fi
   fi
   # camera exposure is a live setting too, and a bringup restart puts auto exposure back. Auto exposure ran about
@@ -246,14 +264,17 @@ prepare_live() {
   # noisier than with auto exposure: look at the debug view. 0 leaves the camera as it is
   # (ros2 param set /oakd rgb.r_set_man_exposure false turns auto exposure back on). Warning only.
   if [ "${CAMERA_EXPOSURE_US:-5000}" != 0 ]; then
-    # r_set_man_exposure last: the driver applies the stored r_exposure and r_iso when it is switched on
-    if timeout 20 ros2 param set /oakd rgb.r_iso "${CAMERA_ISO:-1600}" >/dev/null 2>&1 \
-      && timeout 20 ros2 param set /oakd rgb.r_exposure "${CAMERA_EXPOSURE_US:-5000}" >/dev/null 2>&1 \
-      && timeout 20 ros2 param set /oakd rgb.r_set_man_exposure true >/dev/null 2>&1; then
-      echo "[*] camera exposure ${CAMERA_EXPOSURE_US:-5000} us, ISO ${CAMERA_ISO:-1600}"
-    else
-      echo "warning: could not set the camera exposure (is the camera up?)" >&2
-    fi
+    # r_set_man_exposure last: the driver applies the stored r_exposure and r_iso when it is switched on.
+    # In the background like the jpeg quality; the launch does not wait for either
+    (
+      if timeout 20 ros2 param set /oakd rgb.r_iso "${CAMERA_ISO:-1600}" >/dev/null 2>&1 \
+        && timeout 20 ros2 param set /oakd rgb.r_exposure "${CAMERA_EXPOSURE_US:-5000}" >/dev/null 2>&1 \
+        && timeout 20 ros2 param set /oakd rgb.r_set_man_exposure true >/dev/null 2>&1; then
+        echo "[*] camera exposure ${CAMERA_EXPOSURE_US:-5000} us, ISO ${CAMERA_ISO:-1600}"
+      else
+        echo "warning: could not set the camera exposure (is the camera up?)" >&2
+      fi
+    ) &
   fi
 
   if [ "$PREPARE" = true ]; then
@@ -445,13 +466,6 @@ if [ "$VIZ" = true ]; then
   else
     echo "warning: --viz: $VIZ_BIN not built (cd host_ws/ros2_ws && colcon build --packages-select team7_viz)" >&2
   fi
-fi
-# live: the robot camera's JPEG quality (a Pi bringup restart puts it back to 75). 70 at 720 px: 30 Hz, 1.5 MB/s
-# wired (2026-12-10). JPEG_QUALITY=0 leaves it alone
-JPEG_QUALITY="${JPEG_QUALITY:-70}"
-if [ -z "$BAG" ] && [ "$JPEG_QUALITY" != 0 ]; then
-  (timeout 20 ros2 param set /oakd oakd.rgb.preview.image_raw.compressed.jpeg_quality "$JPEG_QUALITY" \
-    || echo "warning: camera jpeg_quality not set (is /oakd up?)" >&2) 2>&1 | sed 's/^/[*] camera jpeg_quality: /'
 fi
 echo "launch: team7.launch.py ${LAUNCH_ARGS[*]}"
 # Started from a script or in the background, bash hands SIGINT down as ignored, and the documented

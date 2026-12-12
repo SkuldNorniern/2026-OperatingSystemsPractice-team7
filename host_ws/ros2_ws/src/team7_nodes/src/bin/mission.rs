@@ -15,6 +15,13 @@ use team7_nodes::{Params, topic};
 
 const LATCHED: QosProfile = QosProfile::default().keep_last(1).reliable().transient_local();
 
+/// (Hz, ms) notes for the Create 3 speaker: a rising C major arpeggio on a new confirmed target
+const CONFIRM_CHIME: &[(u16, u32)] = &[(1047, 110), (1319, 110), (1568, 110), (2093, 260)];
+/// two notes up when a target is visited
+const VISIT_CHIME: &[(u16, u32)] = &[(784, 120), (1175, 200)];
+/// all done
+const DONE_CHIME: &[(u16, u32)] = &[(1568, 130), (1319, 130), (1568, 130), (2093, 450)];
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ctx = r2r::Context::create()?;
     let mut node = r2r::Node::create(ctx, "mission", "")?;
@@ -31,10 +38,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let map_topic = p.string("map_topic", "/map");
     let nav_action = p.string("nav_action", "/navigate_to_pose");
     let origin_shift = p.f64("map_origin_shift", 0.0);
+    // Create 3 speaker, notes only. Empty = quiet
+    let audio_topic = p.string("audio_topic", "");
     std::fs::create_dir_all(&out_dir)?;
 
     let pub_state = node.create_publisher::<r2r::std_msgs::msg::String>(topic::MISSION_STATE, LATCHED)?;
     let pub_resume = node.create_publisher::<r2r::std_msgs::msg::Bool>("/explore/resume", QosProfile::default())?;
+    let pub_audio = if audio_topic.is_empty() {
+        None
+    } else {
+        Some(node.create_publisher::<r2r::irobot_create_msgs::msg::AudioNoteVector>(&audio_topic, QosProfile::default())?)
+    };
+    let play = move |notes: &[(u16, u32)]| {
+        if let Some(pb) = &pub_audio {
+            let notes = notes
+                .iter()
+                .map(|&(frequency, ms)| r2r::irobot_create_msgs::msg::AudioNote {
+                    frequency,
+                    max_runtime: r2r::builtin_interfaces::msg::Duration { sec: 0, nanosec: ms * 1_000_000 },
+                })
+                .collect();
+            let _ = pb.publish(&r2r::irobot_create_msgs::msg::AudioNoteVector { notes, append: false, ..Default::default() });
+        }
+    };
     let cancel = node.create_client::<CancelGoal::Service>(
         &format!("{nav_action}/_action/cancel_goal"),
         QosProfile::services_default(),
@@ -67,6 +93,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             let elapsed = start.elapsed();
             let n = found.borrow().len();
+            if n > last_count {
+                play(CONFIRM_CHIME);
+            }
             if n != last_count {
                 log_info!(&log, "{n}/{expected} targets confirmed at {:.1} s: {:?}", elapsed.as_secs_f64(), found.borrow().ids());
                 last_count = n;
@@ -77,6 +106,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 saver = None;
             }
             let visited = found.borrow().visited();
+            if visited > last_visited && n == last_count {
+                play(VISIT_CHIME);
+            }
             if visited != last_visited {
                 log_info!(&log, "{visited}/{expected} targets visited at {:.1} s", elapsed.as_secs_f64());
                 last_visited = visited;
@@ -84,6 +116,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let all = n >= expected && (!require_visit || visited >= expected);
             if all || elapsed >= time_limit {
                 let why = if all { "all targets found" } else { "time limit" };
+                if all {
+                    play(DONE_CHIME);
+                }
                 log_info!(&log, "DONE ({why}) after {:.1} s with {n}/{expected} targets", elapsed.as_secs_f64());
                 let _ = pub_state.publish(&r2r::std_msgs::msg::String { data: "DONE".into() });
                 let _ = pub_resume.publish(&r2r::std_msgs::msg::Bool { data: false });

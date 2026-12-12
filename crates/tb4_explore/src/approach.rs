@@ -164,6 +164,9 @@ pub(crate) fn sync(list: &mut Vec<Approach>, hints: &[MarkerHint], p: &ApproachP
     list.retain(|a| a.present || now < a.ignore_until);
 }
 
+/// a second look stands this much nearer
+const RELOOK_NEAR: f64 = 0.75;
+
 /// free, clear viewpoints of `a` for the slots not tried yet, at the standoff or a little nearer / further
 pub(crate) fn viewpoints(a: &Approach, g: &Grid, clearance: &DistanceField, p: &ApproachParams) -> Vec<Viewpoint> {
     let mut out = Vec::new();
@@ -174,7 +177,10 @@ pub(crate) fn viewpoints(a: &Approach, g: &Grid, clearance: &DistanceField, p: &
         }
         // closest ring last: in a tight spot the side views only fit nearer the marker, where a smaller step aside
         // gives the same angle
-        let rings = [p.standoff, 0.8 * p.standoff, (1.25 * p.standoff).min(p.max_standoff), (0.6 * p.standoff).max(TIGHT_MIN_RANGE)];
+        // the second look comes nearer: stood at 0.8 m plus the goal tolerance, 817 and 920 stayed past the 0.85 m
+        // visit (150819). Only then: 0.6 m for every look stalled at walls (sim lab_plus 19 -> 53 s, 26 -> 20 visited)
+        let standoff = if a.relooked { RELOOK_NEAR * p.standoff } else { p.standoff };
+        let rings = [standoff, 0.8 * standoff, (1.25 * standoff).min(p.max_standoff), (0.6 * standoff).max(TIGHT_MIN_RANGE)];
         // the slot's own direction first, then a little either side: near walls and clutter the exact spot is
         // often blocked, and a slot with no spot was never tried (live 20261209_181052: marker 16 got one of its
         // three views, the approach sat until its timeout)

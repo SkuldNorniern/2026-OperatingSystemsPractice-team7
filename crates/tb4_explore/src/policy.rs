@@ -885,17 +885,19 @@ impl ExplorerPolicy {
         let Some(a) = self.approach_entry(serial) else { return };
         if status == NavStatus::Succeeded {
             a.tried[slot] = true;
-            // once means once near where it is now: an early estimate 5 m off was "looked at", the marker never
-            // visited (051022: 42, 920)
-            // one second look at most: a box marker's estimate jumped 1.2 m between faces and 817 was driven to
-            // 4 times (141551)
-            if once && (dist(at, a.pos) <= ONCE_NEAR || a.relooked) {
+            // still listed means not visited yet (the mapper drops a marker once the camera came within visit_radius):
+            // look once more, also when it did not move. 817 and 920 were stood at 0.84 m, 0.85 counts, and left
+            // (150819). One second look at most: a box marker's estimate jumped 1.2 m and 817 was driven to 4 times
+            // (141551)
+            if once && a.relooked {
                 a.ignore_until = f64::INFINITY;
-                out.push(Action::Info(format!("approach: looked at {}, done", a.label())));
+                out.push(Action::Info(format!("approach: looked at {} twice, done", a.label())));
             } else if once {
                 a.tried = [false; 4];
                 a.relooked = true;
-                out.push(Action::Info(format!("approach: {} moved {:.1} m since, looking once more", a.label(), dist(at, a.pos))));
+                let moved = dist(at, a.pos);
+                let why = if moved > ONCE_NEAR { format!("moved {moved:.1} m since") } else { "not visited yet".to_owned() };
+                out.push(Action::Info(format!("approach: {} {why}, looking once more", a.label())));
             }
         } else if !cancel_ok {
             a.tried[slot] = true;

@@ -171,6 +171,10 @@ explorer:
                               # lab_plus 29 -> 37 of 80, lab 5 -> 5 of 12 (80 cells: no change)
     view_over_frontier_max: 2.0 # m: such a wall at most this far (live 141551 flipped between walls 4 m apart). Sim 300 s x 6 seeds:
                               # lab 8 -> 9 of 18 confirmed (5 -> 7 visited), lab_plus 48 -> 49 of 120 (23 -> 26 visited)
+    region_join: 3.0          # m: work in one quadtree square up to this wide is a place; frontier, big-wall and tour goals
+                              # stay in it until region_done of its work is left (live 141551 flipped between walls 4 m
+                              # apart). Live test: sim lab_plus 49 -> 28 of 120 but maps 178 -> 200 m2, and the sim lags the robot
+    region_done: 0.2
     trail_skip_size: 1.5      # m, a frontier smaller than this next to where the robot was 10+ s ago is skipped (glass,
                               # dark surface; live 20261209_181052 was sent 23.5 m back for a 1.2 m one it had passed). 0 = off
     look_turn_min: 200        # (was 100) before the next goal, turn on the spot when a camera-wide window (~33 rays) in reach has

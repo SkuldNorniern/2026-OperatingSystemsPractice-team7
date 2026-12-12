@@ -15,12 +15,22 @@ use team7_nodes::{Params, topic};
 
 const LATCHED: QosProfile = QosProfile::default().keep_last(1).reliable().transient_local();
 
-/// (Hz, ms) notes for the Create 3 speaker: a rising C major arpeggio on a new confirmed target
-const CONFIRM_CHIME: &[(u16, u32)] = &[(1047, 110), (1319, 110), (1568, 110), (2093, 260)];
+/// "Hz:ms Hz:ms" notes for the Create 3 speaker (0 Hz = rest): a rising C major arpeggio on a new confirmed target
+const CONFIRM_CHIME: &str = "1047:110 1319:110 1568:110 2093:260";
 /// two notes up when a target is visited
-const VISIT_CHIME: &[(u16, u32)] = &[(784, 120), (1175, 200)];
+const VISIT_CHIME: &str = "784:120 1175:200";
 /// all done
-const DONE_CHIME: &[(u16, u32)] = &[(1568, 130), (1319, 130), (1568, 130), (2093, 450)];
+const DONE_CHIME: &str = "1568:130 1319:130 1568:130 2093:450";
+
+/// "Hz:ms Hz:ms" to notes, bad pairs skipped
+fn chime(s: &str) -> Vec<(u16, u32)> {
+    s.split_whitespace()
+        .filter_map(|n| {
+            let (hz, ms) = n.split_once(':')?;
+            Some((hz.parse().ok()?, ms.parse().ok()?))
+        })
+        .collect()
+}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ctx = r2r::Context::create()?;
@@ -40,6 +50,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let origin_shift = p.f64("map_origin_shift", 0.0);
     // Create 3 speaker, notes only. Empty = quiet
     let audio_topic = p.string("audio_topic", "");
+    let confirm_chime = chime(&p.string("confirm_chime", CONFIRM_CHIME));
+    let visit_chime = chime(&p.string("visit_chime", VISIT_CHIME));
+    let done_chime = chime(&p.string("done_chime", DONE_CHIME));
     std::fs::create_dir_all(&out_dir)?;
 
     let pub_state = node.create_publisher::<r2r::std_msgs::msg::String>(topic::MISSION_STATE, LATCHED)?;
@@ -55,7 +68,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .iter()
                 .map(|&(frequency, ms)| r2r::irobot_create_msgs::msg::AudioNote {
                     frequency,
-                    max_runtime: r2r::builtin_interfaces::msg::Duration { sec: 0, nanosec: ms * 1_000_000 },
+                    max_runtime: r2r::builtin_interfaces::msg::Duration { sec: (ms / 1000) as i32, nanosec: ms % 1000 * 1_000_000 },
                 })
                 .collect();
             let _ = pb.publish(&r2r::irobot_create_msgs::msg::AudioNoteVector { notes, append: false, ..Default::default() });
@@ -94,7 +107,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let elapsed = start.elapsed();
             let n = found.borrow().len();
             if n > last_count {
-                play(CONFIRM_CHIME);
+                play(&confirm_chime);
             }
             if n != last_count {
                 log_info!(&log, "{n}/{expected} targets confirmed at {:.1} s: {:?}", elapsed.as_secs_f64(), found.borrow().ids());
@@ -107,7 +120,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             let visited = found.borrow().visited();
             if visited > last_visited && n == last_count {
-                play(VISIT_CHIME);
+                play(&visit_chime);
             }
             if visited != last_visited {
                 log_info!(&log, "{visited}/{expected} targets visited at {:.1} s", elapsed.as_secs_f64());
@@ -117,7 +130,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if all || elapsed >= time_limit {
                 let why = if all { "all targets found" } else { "time limit" };
                 if all {
-                    play(DONE_CHIME);
+                    play(&done_chime);
                 }
                 log_info!(&log, "DONE ({why}) after {:.1} s with {n}/{expected} targets", elapsed.as_secs_f64());
                 let _ = pub_state.publish(&r2r::std_msgs::msg::String { data: "DONE".into() });

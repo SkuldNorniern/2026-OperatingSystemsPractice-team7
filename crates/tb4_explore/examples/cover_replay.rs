@@ -75,6 +75,22 @@ fn main() {
         }
     }
     let last = *poses.last().unwrap();
+    // TIMES=1: what one explorer decision costs on this map
+    if std::env::var("TIMES").is_ok() {
+        let ms = |f: &mut dyn FnMut()| {
+            let t = std::time::Instant::now();
+            for _ in 0..5 {
+                f();
+            }
+            t.elapsed().as_secs_f64() * 200.0
+        };
+        let at = (last.0, last.1);
+        let fp = tb4_explore::ExploreParams::default();
+        println!("ms: views {:.1}, floor_views {:.1}, find_frontiers {:.1}",
+            ms(&mut || { cov.views(&g, at, &p); }),
+            ms(&mut || { cov.floor_views(&g, at, &CoverageParams { floor_square: 1.5, floor_min_cells: 400, ..p.clone() }); }),
+            ms(&mut || { tb4_explore::find_frontiers(&g, at, &fp); }));
+    }
     let views = cov.views(&g, (last.0, last.1), &p);
     let obj: Vec<_> = views.iter().filter(|v| v.object).collect();
     println!("{} views, {} object faces", views.len(), obj.len());

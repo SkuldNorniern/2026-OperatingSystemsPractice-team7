@@ -268,6 +268,17 @@ enum Hit {
     Edge,
 }
 
+/// a candidate this close to a confirmed target of another id is a misread of it (m)
+pub const MISREAD_RADIUS: f64 = 0.3;
+
+/// `t` sits on a confirmed target of another id and has fewer than `min_views`: likely that marker misread.
+/// 975 came from 3 views 0.1 m off confirmed 1 and cost an approach trip (live 150819)
+pub fn misread_of_confirmed(t: &Target, all: &[Target], min_views: usize) -> bool {
+    !t.confirmed
+        && t.views < min_views
+        && all.iter().any(|o| o.confirmed && o.id != t.id && (o.x - t.x).hypot(o.y - t.y) <= MISREAD_RADIUS)
+}
+
 /// every cell within `r` m of (x, y) mapped and free; false for r <= 0
 pub fn free_round(g: &Grid, x: f64, y: f64, r: f64) -> bool {
     if r <= 0.0 {
@@ -1501,6 +1512,15 @@ impl LocateParams {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_few_views_on_a_confirmed_marker_are_a_misread() {
+        let tg = |id, x, views, confirmed| Target { id, x, y: 0.0, views, spread: 0.0, confirmed, confidence: f64::NAN };
+        let all = [tg(1, 6.83, 40, true), tg(975, 6.91, 3, false), tg(42, 7.5, 3, false)];
+        assert!(misread_of_confirmed(&all[1], &all, 5));
+        assert!(!misread_of_confirmed(&all[2], &all, 5));
+        assert!(!misread_of_confirmed(&tg(975, 6.91, 5, false), &all, 5));
+    }
 
     /// views from cameras driving along -x at y 0, each placing the point `range(cam_x)` ahead
     fn driving_views(range: impl Fn(f64) -> f64) -> Vec<Estimate> {

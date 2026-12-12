@@ -259,16 +259,15 @@ pub(crate) fn bumps(g: &Grid, plain: &[bool], p: &CoverageParams) -> Vec<(Vec<us
         return Vec::new();
     }
     let (w, h) = (g.meta.width as usize, g.meta.height as usize);
-    let free = |x: i64, y: i64| g.cell_checked(x, y).is_some_and(|c| (0..p.occupied_threshold).contains(&g.get(c)));
+    let at = |x: i64, y: i64| (x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h).then(|| g.data[y as usize * w + x as usize]);
+    let free = |x: i64, y: i64| at(x, y).is_some_and(|v| (0..p.occupied_threshold).contains(&v));
     // plain wall cells with free space next to them, and the way to it
     let mut edge: Vec<Option<(f64, f64)>> = vec![None; w * h];
-    for i in 0..w * h {
-        if !plain[i] {
-            continue;
-        }
+    let mut edges = Vec::new();
+    for i in (0..w * h).filter(|&i| plain[i]) {
         let (x, y) = ((i % w) as i64, (i / w) as i64);
         // a speckle in front of a fuzzy wall is no wall: 2+ wall cells round it
-        let occ = |x: i64, y: i64| g.cell_checked(x, y).is_some_and(|c| g.get(c) >= p.occupied_threshold);
+        let occ = |x: i64, y: i64| at(x, y).is_some_and(|v| v >= p.occupied_threshold);
         if (-1..=1).flat_map(|dy| (-1..=1).map(move |dx| (dx, dy))).filter(|&(dx, dy)| (dx, dy) != (0, 0) && occ(x + dx, y + dy)).count() < 2 {
             continue;
         }
@@ -282,6 +281,7 @@ pub(crate) fn bumps(g: &Grid, plain: &[bool], p: &CoverageParams) -> Vec<(Vec<us
         }
         if any {
             edge[i] = Some((fx, fy));
+            edges.push(i);
         }
     }
     let r = (p.bump_window / g.meta.resolution).ceil() as i64;
@@ -291,13 +291,12 @@ pub(crate) fn bumps(g: &Grid, plain: &[bool], p: &CoverageParams) -> Vec<(Vec<us
     let b = r.max(1) as usize;
     let (bw, bh) = (w / b + 1, h / b + 1);
     let mut buckets: Vec<Vec<u32>> = vec![Vec::new(); bw * bh];
-    for (i, e) in edge.iter().enumerate() {
-        if e.is_some() {
-            buckets[(i / w / b) * bw + (i % w) / b].push(i as u32);
-        }
+    for &i in &edges {
+        buckets[(i / w / b) * bw + (i % w) / b].push(i as u32);
     }
     let mut pts = Vec::new();
-    for i in 0..w * h {
+    let mut offs = Vec::new();
+    for &i in &edges {
         let Some(own) = edge[i] else { continue };
         let (x, y) = ((i % w) as i64, (i / w) as i64);
         pts.clear();
@@ -335,9 +334,10 @@ pub(crate) fn bumps(g: &Grid, plain: &[bool], p: &CoverageParams) -> Vec<(Vec<us
         if ux * nx + uy * ny < 0.0 {
             (ux, uy) = (-ux, -uy);
         }
-        let mut offs: Vec<f64> = pts.iter().map(|q| q.0 * ux + q.1 * uy).collect();
-        offs.sort_by(|a, b| a.total_cmp(b));
-        let base = offs[(offs.len() as f64 * 0.3) as usize];
+        offs.clear();
+        offs.extend(pts.iter().map(|q| q.0 * ux + q.1 * uy));
+        let k = (offs.len() as f64 * 0.3) as usize;
+        let base = *offs.select_nth_unstable_by(k, |a, b| a.total_cmp(b)).1;
         // this cell sits at offset 0
         depth[i] = -base * g.meta.resolution;
         normal[i] = (ux, uy);

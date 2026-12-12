@@ -192,11 +192,9 @@ prepare_live() {
   stamps=$(mktemp)
   (timeout 8 ros2 topic echo /odom --once --field header.stamp 2>/dev/null | awk '/^sec:/{print "odom", $2; exit}' >>"$stamps" || true) &
   local odom_job=$!
-  (
-    line=$(timeout 8 ros2 topic echo /scan --once --field header.stamp 2>/dev/null \
-      | awk '/^sec:/{s=$2} /^nanosec:/{print s, $2; exit}' || true)
-    [ -z "$line" ] || echo "scan $line $(date +%s.%N)" >>"$stamps"
-  ) &
+  # the clock is read the moment the stamp arrives: after the CLI exits it was 0.2 s late (a false warning)
+  (timeout 8 ros2 topic echo /scan --once --field header.stamp 2>/dev/null \
+    | awk '/^sec:/{s=$2} /^nanosec:/{"date +%s.%N" | getline now; print "scan", s, $2, now; exit}' >>"$stamps" || true) &
   local scan_job=$!
   local topics
   topics=$(timeout 15 ros2 topic list --no-daemon --spin-time 3 || true)

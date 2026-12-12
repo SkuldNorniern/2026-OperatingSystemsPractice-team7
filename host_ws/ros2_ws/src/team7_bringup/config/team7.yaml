@@ -13,7 +13,7 @@ marker_mapper:
     csv_name: targets.csv
     max_range: 10.0           # m of lidar per marker ray (was 8): 3 in 051022 was only seen 8.8 m off
     occupied_threshold: 65
-    range_ratio_gate: 1.5        # 3.0 -> 1.5: all markers 20 cm now; 3 in 080106 sat 3.3 m behind its wall for 365 s on rays past it
+    range_ratio_gate: 2.0        # 3.0 -> 2.0, markers 20 cm: 3 of 080106 sat 3.3 m behind its wall 365 s (ray/pnp 1.6); 1.5 lost 3 of 051022 (8.8 m, noisy pnp)
     allow_pnp_fallback: true
     max_abs_bearing_z: 0.8
     min_views: 5

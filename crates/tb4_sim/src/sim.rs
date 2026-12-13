@@ -773,7 +773,8 @@ impl Sim {
         self.explorer.set_marks(self.nav.bump_marks());
         let hints = self.marker_hints();
         let input = TickInput {
-            costmap: self.map.as_ref(),
+            // as the explorer node: the navigator's inflated costmap, not the map
+            costmap: self.nav.global_costmap().or(self.map.as_ref()),
             costmap_stamp: self.map_stamp,
             map: self.map.as_ref(),
             robot: Ok(self.estimate()),

@@ -132,6 +132,8 @@ pub struct Navigator {
     banned: Option<Grid>,
     cspace: Option<CSpace>,
     obstacles: Option<DistanceField>,
+    /// as the node's /global_costmap/costmap, from the same obstacle field
+    global: Option<Grid>,
     last_obstacles: f64,
     scan_points: Vec<(f64, f64)>,
     goal: Option<Goal>,
@@ -167,6 +169,7 @@ impl Navigator {
             banned: None,
             cspace: None,
             obstacles: None,
+            global: None,
             last_obstacles: now - 10.0,
             scan_points: Vec::new(),
             goal: None,
@@ -199,6 +202,11 @@ impl Navigator {
     }
 
     /// bumper marks in force (for drawing)
+    /// the global costmap the explorer reads, None before the first map
+    pub fn global_costmap(&self) -> Option<&Grid> {
+        self.global.as_ref()
+    }
+
     pub fn bump_marks(&self) -> Vec<(f64, f64)> {
         self.bumps.points().iter().map(|p| (p.x, p.y)).collect()
     }
@@ -314,7 +322,9 @@ impl Navigator {
                         g.set(c, 100);
                     }
                 }
-                self.obstacles = Some(DistanceField::from_grid(&g, self.p.cs.occupied_threshold, false));
+                let df = DistanceField::from_grid(&g, self.p.cs.occupied_threshold, false);
+                self.global = Some(tb4_planning::global_cost(m, &df));
+                self.obstacles = Some(df);
             }
         }
 

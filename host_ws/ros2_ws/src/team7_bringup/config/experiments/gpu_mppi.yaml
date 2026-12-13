@@ -1,0 +1,7 @@
+# experiment overlay (--experiment gpu_mppi): MPPI samples on the GPU (Vulkan), 8000 samples x 120 steps (6 s,
+# 1.8 m at 0.3 m/s) instead of 1000 x 40 on 4 CPU threads. bench --gpu: 4.3 ms per call vs 30.7 on the CPU
+navigator:
+  ros__parameters:
+    mppi_gpu: true
+    mppi_samples: 8000
+    mppi_horizon: 120

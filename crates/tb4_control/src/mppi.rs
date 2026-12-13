@@ -170,8 +170,16 @@ impl Ctx<'_> {
                     ang += wrap_angle(dy.atan2(dx) - pose.yaw).abs();
                 }
             }
+            let dg = (pose.x - self.goal.0).hypot(pose.y - self.goal.1);
             if self.goal_active {
-                gd += (pose.x - self.goal.0).hypot(pose.y - self.goal.1);
+                gd += dg;
+            }
+            // the navigator stops here: the rest of the horizon is spent at the goal. Rolled on, the noise
+            // (clamped at v >= 0) creeps every sample past it, 0.24 m in 6 s, and the cheapest plan was to
+            // stay short of it (lab_plus sim, 120 steps: 30 s a run parked 0.1-0.8 m short)
+            if dg < p.goal_tolerance_xy && !self.heading_active {
+                out[t + 1..].copy_from_slice(&self.u[t + 1..]);
+                break;
             }
             if self.heading_active {
                 gh += wrap_angle(pose.yaw - self.goal_yaw).abs();
@@ -752,6 +760,7 @@ fn gpu_rollout(
         DEADBAND_COST,
         safe_steps(p, c.u.len()) as f64,
         p.late_collision_cost,
+        p.goal_tolerance_xy,
     ];
     let prm = prm.map(|v| v as f32);
     let u: Vec<f32> = c.u.iter().flat_map(|u| [u.v as f32, u.w as f32]).collect();
@@ -961,6 +970,13 @@ mod deadband_tests {
         ];
         let flags = [(true, true, false, false), (false, true, true, true), (true, false, true, false), (false, false, false, true)];
         for start in starts {
+            // sample 0's own pose after 15 steps: it stops there (at the goal)
+            let mut on_track = (start.pose, start.control());
+            for c in &u[..15] {
+                let c = limit_control(on_track.1, *c, &p, p.vx_min, p.vx_max);
+                on_track = (step(&on_track.0, c.v, c.w, p.dt), c);
+            }
+            for goal in [(3.0, 0.5), (on_track.0.x + 0.03, on_track.0.y)] {
             for (path_active, angle_active, goal_active, heading_active) in flags {
                 for df in [None, Some(&df)] {
                     let ctx = Ctx {
@@ -977,7 +993,7 @@ mod deadband_tests {
                         follow: (1.2, 0.1),
                         path_active,
                         s_follow: 1.4,
-                        goal: (3.0, 0.5),
+                        goal,
                         goal_yaw: 1.0,
                         goal_active,
                         heading_active,
@@ -996,6 +1012,7 @@ mod deadband_tests {
                     assert!(costs.iter().any(|c| (c - cpu).abs() > 1e-3));
                 }
             }
+            }
         }
         }
         let p = base;
@@ -1013,6 +1030,24 @@ mod deadband_tests {
             assert!((mean[t].v - 0.5 * (seq[t].v + s200[t].v)).abs() < 1e-5);
             assert!((mean[t].w - 0.5 * (seq[t].w + s200[t].w)).abs() < 1e-5);
         }
+    }
+
+    /// a 6 s horizon rolled every sample on past the goal and parked short of it (lab_plus sim, 30 s a run)
+    #[test]
+    fn a_long_horizon_does_not_wait_short_of_the_goal() {
+        let p = MppiParams { horizon: 120, ..MppiParams::default() };
+        let mut m = Mppi::new(p.clone());
+        m.set_path(&[(0.0, 0.0), (1.5, 0.0)], None);
+        let mut s = RobotState::default();
+        // 6 s: 1.5 m at 0.3 m/s is 5 s
+        for _ in 0..120 {
+            let c = m.compute(&s, None);
+            if c.goal_reached {
+                return;
+            }
+            s = crate::model::simulate(&s, c.control(), p.dt);
+        }
+        panic!("not at the goal: {:?}", s.pose);
     }
 
     /// on the GPU, a long horizon drives round a pillar to the goal without touching it

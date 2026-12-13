@@ -17,7 +17,7 @@ type Device = Box<dyn GpuDevice>;
 /// floats per window point in the path buffer: x, y, aim x, aim y, arc length
 pub(crate) const PATH_STRIDE: usize = 5;
 /// prm buffer: the kernel reads these indices
-pub(crate) const PRM_LEN: usize = 49;
+pub(crate) const PRM_LEN: usize = 50;
 
 // prm: 0 x0, 1 y0, 2 yaw0, 3 v0, 4 w0, 5 dt, 6 noise_v, 7 noise_w, 8 v_lo, 9 v_hi, 10 vx_min, 11 vx_max, 12 wz_max,
 // 13 dv, 14 dw, 15 inv_dv, 16 inv_dw, 17 collide_r, 18 r_infl, 19 inflation, 20 follow x, 21 follow y, 22 s_follow,
@@ -25,7 +25,7 @@ pub(crate) const PRM_LEN: usize = 49;
 // 31 df res, 32 df origin x, 33 df origin y, 34 path_distance_weight, 35 path_angle_weight, 36 goal_weight,
 // 37 goal_heading_weight, 38 obstacle_weight, 39 smoothness_weight, 40 twirl_weight, 41 prefer_forward_weight,
 // 42 path_follow_weight, 43 collision_cost, 44 deadband_v, 45 deadband_w, 46 deadband cost, 47 safe steps,
-// 48 late_collision_cost. alive: 1 driving, 0 collided, 2 ended by a late hit
+// 48 late_collision_cost, 49 goal_tolerance_xy. alive: 1 driving, 0 collided, 2 ended by a late hit, 3 at the goal
 const ROLLOUT: ZslShader = zsl!(
     push P { n: u32, h: u32, gw: u32, gh: u32, m: u32, seed: u32 }
     @workgroup_size(64)
@@ -146,8 +146,12 @@ const ROLLOUT: ZslShader = zsl!(
                                 ang = ang + abs(e)
                             }
                         }
+                        let dg: f32 = sqrt((x - prm[23]) * (x - prm[23]) + (y - prm[24]) * (y - prm[24]))
                         if prm[28] > 0.5 {
-                            gd = gd + sqrt((x - prm[23]) * (x - prm[23]) + (y - prm[24]) * (y - prm[24]))
+                            gd = gd + dg
+                        }
+                        if dg < prm[49] && prm[29] < 0.5 {
+                            alive = 3
                         }
                         if prm[29] > 0.5 {
                             let e: f32 = yaw - prm[25]

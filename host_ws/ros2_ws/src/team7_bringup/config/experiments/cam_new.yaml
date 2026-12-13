@@ -1,0 +1,8 @@
+# experiment overlay (--experiment cam_new): the camera reads a rhombus, 4.6 m wide at the cone's edge and 8 m
+# at the tip, walls to 8.8 m head-on (kite, cos^1.25). 12-12 bags, 297 passes of a marker through the view:
+# 91 of the 122 decoded ones called seen vs 74 with the 6 m kite, same 69 % of the called ones decoded
+explorer:
+  ros__parameters:
+    camera_range_max: 9.5       # m cap: the scaled range (8.8 m at 1056 px) is used
+    camera_rhombus_wide: 4.6
+    camera_rhombus_tip: 8.0

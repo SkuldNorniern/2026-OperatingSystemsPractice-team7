@@ -48,6 +48,8 @@ pub const COST_MID: Rgba = [210, 50, 210, 255];
 pub const COST_HIGH: Rgba = [255, 50, 40, 255];
 pub const COST_INSCRIBED: Rgba = [0, 210, 255, 255];
 pub const COST_LETHAL: Rgba = [150, 0, 190, 255];
+/// costmap layers over the map
+pub const COST_OPACITY: f32 = 0.35;
 pub const GRID: Rgba = [140, 150, 160, 70];
 pub const SLAM_GRAPH: Rgba = [255, 110, 200, 255];
 pub const MEASURE: Rgba = [0, 230, 230, 255];

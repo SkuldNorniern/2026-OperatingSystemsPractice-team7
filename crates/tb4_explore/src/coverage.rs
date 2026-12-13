@@ -93,7 +93,7 @@ impl CellBits {
     }
 }
 
-use tb4_core::grid::{Cell, Grid, GridMeta};
+use tb4_core::grid::{Cell, Grid, GridMeta, floor_i64};
 
 #[derive(Debug, Clone)]
 pub struct CoverageParams {
@@ -658,7 +658,7 @@ impl Coverage {
     }
 
     fn key(&self, x: f64, y: f64) -> (i64, i64) {
-        ((x / self.res).floor() as i64, (y / self.res).floor() as i64)
+        (floor_i64(x / self.res), floor_i64(y / self.res))
     }
 
     pub fn is_seen(&self, g: &Grid, c: Cell) -> bool {
@@ -772,10 +772,16 @@ impl Coverage {
             // the floor this ray crossed, to the wall or as far as a marker could be read
             let reach = hit.as_ref().map_or(along, |h| h.range.min(along)).min(lim);
             let step = 0.5 * g.meta.resolution;
+            let (ca, sa) = (a.cos(), a.sin());
             let mut d = 0.0;
+            let mut last = None;
             while d < reach {
-                let k = self.key(cx + d * a.cos(), cy + d * a.sin());
-                self.floor.insert(k);
+                // half-cell steps: most land in the cell before
+                let k = self.key(cx + d * ca, cy + d * sa);
+                if last != Some(k) {
+                    self.floor.insert(k);
+                    last = Some(k);
+                }
                 d += step;
             }
             if let Some(hit) = hit {
@@ -1229,9 +1235,18 @@ fn view_limit(g: &Grid, from: (f64, f64), a: f64, max: f64, occupied: i8) -> f64
         if v < 0 || v >= occupied {
             return d;
         }
-        let side = |sgn: f64| (1..=SQUEEZE_CELLS).any(|k| wall(x - sgn * k as f64 * res * dy, y + sgn * k as f64 * res * dx));
-        if d > SQUEEZE_CELLS as f64 * res && side(1.0) && side(-1.0) {
-            return d;
+        if d > SQUEEZE_CELLS as f64 * res {
+            let side = |sgn: f64| {
+                for k in 1..=SQUEEZE_CELLS {
+                    if wall(x - sgn * k as f64 * res * dy, y + sgn * k as f64 * res * dx) {
+                        return true;
+                    }
+                }
+                false
+            };
+            if side(1.0) && side(-1.0) {
+                return d;
+            }
         }
         d += 0.5 * res;
     }

@@ -23,5 +23,11 @@ tb4_aruco = { path = "../../../../crates/tb4_aruco" }
 zune-jpeg = "0.5.15"                # decode compressed camera images
 jpeg-encoder = { version = "0.7", features = ["simd"] }  # the debug view as JPEG
 
+# as the main workspace: inlined across the tb4 crates. Coverage update 3.9 -> 3.2 ms, same result
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
 [profile.colcon]
 inherits = "release"

@@ -41,6 +41,11 @@ pub struct MppiParams {
     /// soft obstacle cost band beyond robot_radius
     pub inflation: f64,
     pub collision_cost: f64,
+    /// s: a sample hitting an obstacle within this time collides (collision_cost); a later hit ends the sample
+    /// there with late_collision_cost x the share of the horizon it lost. 0 = the whole horizon. A long horizon
+    /// needs it: in a tight room nearly every 6 s sample touches something and the robot stood still
+    pub collision_horizon: f64,
+    pub late_collision_cost: f64,
     pub smoothness_weight: f64,
     pub twirl_weight: f64,
     pub prefer_forward_weight: f64,
@@ -110,6 +115,8 @@ impl Default for MppiParams {
             obstacle_weight: 6.0,
             inflation: 0.30,
             collision_cost: 1e6,
+            collision_horizon: 0.0,
+            late_collision_cost: 5.0,
             smoothness_weight: 0.3,
             twirl_weight: 0.05,
             prefer_forward_weight: 5.0,
@@ -186,6 +193,8 @@ impl MppiParams {
             "obstacle_weight" => &mut self.obstacle_weight,
             "inflation" => &mut self.inflation,
             "collision_cost" => &mut self.collision_cost,
+            "collision_horizon" => &mut self.collision_horizon,
+            "late_collision_cost" => &mut self.late_collision_cost,
             "smoothness_weight" => &mut self.smoothness_weight,
             "twirl_weight" => &mut self.twirl_weight,
             "prefer_forward_weight" => &mut self.prefer_forward_weight,
@@ -273,6 +282,8 @@ impl MppiParams {
             horizon: p.i64("mppi_horizon", 40) as usize,
             threads: p.i64("mppi_threads", 4) as usize,
             gpu: p.bool("mppi_gpu", false),
+            collision_horizon: p.f64("mppi_collision_horizon", 0.0),
+            late_collision_cost: p.f64("mppi_late_collision_cost", 5.0),
             vx_max: p.f64("vx_max", 0.30),
             wz_max: p.f64("wz_max", 1.9),
             // the plan's accelerations: set them to what the velocity_smoother after the navigator lets through, or

@@ -7,6 +7,11 @@ use crate::params::MppiParams;
 use crate::path::RefPath;
 use crate::rng::Rng;
 
+/// steps from the start a hit counts as a collision in (`MppiParams::collision_horizon`)
+fn safe_steps(p: &MppiParams, h: usize) -> usize {
+    if p.collision_horizon > 0.0 { ((p.collision_horizon / p.dt).ceil() as usize).min(h) } else { h }
+}
+
 /// the follow point sits at least this many times the horizon's full-speed reach ahead
 const FOLLOW_PAST_REACH: f64 = 1.15;
 
@@ -118,6 +123,9 @@ impl Ctx<'_> {
             (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
         let (mut vabs, mut wabs) = (0.0, 0.0);
         let mut collided = false;
+        let safe_steps = safe_steps(p, out.len());
+        // share of the horizon lost to a late hit
+        let mut late = 0.0;
         for t in 0..out.len() {
             let mut want = self.u[t];
             // sample 0 evaluates the warm-start sequence unperturbed
@@ -140,7 +148,8 @@ impl Ctx<'_> {
             if let Some(df) = self.df {
                 let clearance = df.at(pose.x, pose.y) as f64;
                 if clearance < self.collide_r {
-                    collided = true;
+                    collided = t < safe_steps;
+                    late = (out.len() - t) as f64 / out.len() as f64;
                     out[t + 1..].copy_from_slice(&self.u[t + 1..]);
                     break;
                 }
@@ -187,7 +196,8 @@ impl Ctx<'_> {
             + p.prefer_forward_weight * back;
         let n = out.len() as f64;
         let dead = deadband_penalty(vabs / n, p.deadband_v) + deadband_penalty(wabs / n, p.deadband_w);
-        (stage / n + p.path_follow_weight * follow + dead, false)
+        let late = if late > 0.0 { p.late_collision_cost * late } else { 0.0 };
+        (stage / n + p.path_follow_weight * follow + dead + late, false)
     }
 
     fn run(&self, first: usize, ctrl: &mut [Control], costs: &mut [f64], collided: &mut [bool]) {
@@ -740,6 +750,8 @@ fn gpu_rollout(
         p.deadband_v,
         p.deadband_w,
         DEADBAND_COST,
+        safe_steps(p, c.u.len()) as f64,
+        p.late_collision_cost,
     ];
     let prm = prm.map(|v| v as f32);
     let u: Vec<f32> = c.u.iter().flat_map(|u| [u.v as f32, u.w as f32]).collect();
@@ -936,7 +948,9 @@ mod deadband_tests {
             return;
         };
         let g = std::sync::Mutex::new(g);
-        let p = MppiParams { samples: 256, deadband_v: 0.05, deadband_w: 0.1, ..MppiParams::default() };
+        let base = MppiParams { samples: 256, deadband_v: 0.05, deadband_w: 0.1, ..MppiParams::default() };
+        // the whole horizon collides, and a hit after 0.3 s only ends the sample
+        for p in [base.clone(), MppiParams { collision_horizon: 0.3, ..base.clone() }] {
         let path = RefPath::new(&[(0.0, 0.0), (1.0, 0.3), (2.0, -0.2), (3.0, 0.5)], p.path_resolution, p.heading_lookahead);
         let df = super::rotate_clearance_tests::wall_behind();
         // a turn toward the wall at x = -0.3: the far samples get into its cost band
@@ -983,6 +997,9 @@ mod deadband_tests {
                 }
             }
         }
+        }
+        let p = base;
+        let u: Vec<Control> = (0..p.horizon).map(|t| Control::new(0.2, 0.4 - 0.02 * t as f64)).collect();
         // sample 0's controls come back as sent
         let mut g = g.into_inner().unwrap();
         let seq = g.sequence(0).unwrap();

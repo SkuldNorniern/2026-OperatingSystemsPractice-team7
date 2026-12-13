@@ -16,14 +16,15 @@ type Device = Box<dyn GpuDevice>;
 /// floats per window point in the path buffer: x, y, aim x, aim y, arc length
 pub(crate) const PATH_STRIDE: usize = 5;
 /// prm buffer: the kernel reads these indices
-pub(crate) const PRM_LEN: usize = 47;
+pub(crate) const PRM_LEN: usize = 49;
 
 // prm: 0 x0, 1 y0, 2 yaw0, 3 v0, 4 w0, 5 dt, 6 noise_v, 7 noise_w, 8 v_lo, 9 v_hi, 10 vx_min, 11 vx_max, 12 wz_max,
 // 13 dv, 14 dw, 15 inv_dv, 16 inv_dw, 17 collide_r, 18 r_infl, 19 inflation, 20 follow x, 21 follow y, 22 s_follow,
 // 23 goal x, 24 goal y, 25 goal yaw, 26 path_active, 27 angle_active, 28 goal_active, 29 heading_active, 30 has_df,
 // 31 df res, 32 df origin x, 33 df origin y, 34 path_distance_weight, 35 path_angle_weight, 36 goal_weight,
 // 37 goal_heading_weight, 38 obstacle_weight, 39 smoothness_weight, 40 twirl_weight, 41 prefer_forward_weight,
-// 42 path_follow_weight, 43 collision_cost, 44 deadband_v, 45 deadband_w, 46 deadband cost
+// 42 path_follow_weight, 43 collision_cost, 44 deadband_v, 45 deadband_w, 46 deadband cost, 47 safe steps,
+// 48 late_collision_cost. alive: 1 driving, 0 collided, 2 ended by a late hit
 const ROLLOUT: ZslShader = zsl!(
     push P { n: u32, h: u32, gw: u32, gh: u32, m: u32, seed: u32 }
     @workgroup_size(64)
@@ -57,6 +58,7 @@ const ROLLOUT: ZslShader = zsl!(
             let vabs: f32 = 0.0
             let wabs: f32 = 0.0
             let alive: u32 = 1
+            let late: f32 = 0.0
             let base: u32 = k * p.h * 2
             for t in 0..p.h {
                 let wv: f32 = u[t * 2]
@@ -103,7 +105,11 @@ const ROLLOUT: ZslShader = zsl!(
                             clr = df[u32(gy) * p.gw + u32(gx)]
                         }
                         if clr < prm[17] {
-                            alive = 0
+                            alive = 2
+                            if f32(t) < prm[47] {
+                                alive = 0
+                            }
+                            late = f32(p.h - t) / f32(p.h)
                         } else {
                             if clr < prm[18] {
                                 let e: f32 = (prm[18] - clr) / prm[19]
@@ -185,7 +191,11 @@ const ROLLOUT: ZslShader = zsl!(
                 if prm[45] > 0.0 && mw > 0.0 && mw < prm[45] {
                     dead = dead + prm[46]
                 }
-                cost[k] = stage / nh + prm[42] * fl + dead
+                let lc: f32 = 0.0
+                if late > 0.0 {
+                    lc = prm[48] * late
+                }
+                cost[k] = stage / nh + prm[42] * fl + dead + lc
                 col[k] = 0
             }
         }

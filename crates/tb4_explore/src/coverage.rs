@@ -817,7 +817,8 @@ impl Coverage {
     }
 
     /// outline of the floor the camera reads at `pose` (map frame): from the camera out to the reading range
-    /// along each bearing, stopped where `update_turning` stops (a wall, a gap in it, an unmapped cell). For the
+    /// along each bearing, stopped where `update_turning` stops (a wall, a gap in it, an unmapped cell) and short
+    /// of a wall seen too flat to read. For the
     /// viewers; an empty list when the camera is off the map
     pub fn reading_area(g: &Grid, pose: (f64, f64, f64), p: &CoverageParams) -> Vec<(f64, f64)> {
         let (cx, cy) = (pose.0 + p.cam_offset * pose.2.cos(), pose.1 + p.cam_offset * pose.2.sin());
@@ -829,7 +830,14 @@ impl Coverage {
         for i in 0..=RAYS {
             let b = -p.half_fov + 2.0 * p.half_fov * i as f64 / RAYS as f64;
             let a = pose.2 + b;
-            let d = view_limit(g, (cx, cy), a, p.ray_reach(b), p.occupied_threshold);
+            let mut d = view_limit(g, (cx, cy), a, p.ray_reach(b), p.occupied_threshold);
+            // ends at a wall: only as far as a marker on it is read at this angle, a flat side wall far off is not
+            let (hx, hy) = (cx + (d + 1e-3) * a.cos(), cy + (d + 1e-3) * a.sin());
+            if g.world_to_cell(hx, hy).is_some_and(|c| g.get(c) >= p.occupied_threshold) {
+                if let Some(cos_inc) = incidence_cos(g, (hx, hy), a, p.occupied_threshold) {
+                    d = d.min(p.reach(cos_inc));
+                }
+            }
             out.push((cx + d * a.cos(), cy + d * a.sin()));
         }
         out.push((cx, cy));
@@ -2203,6 +2211,27 @@ mod tests {
         let back = Coverage::reading_area(&g, (2.9, y, std::f64::consts::PI), &p);
         let far = back.iter().map(|&(x, y2)| (x - 2.9).hypot(y2 - y)).fold(0.0, f64::max);
         assert!(far > 2.8, "{far}");
+    }
+
+    #[test]
+    fn the_reading_area_stops_short_of_a_flat_side_wall() {
+        // a corridor 1 m wide along x: walls at y 0.5 and 1.5
+        let meta = GridMeta { width: 400, height: 40, resolution: 0.05, origin_x: 0.0, origin_y: 0.0 };
+        let mut g = Grid::filled(meta, 0);
+        for x in 0..400 {
+            g.set(Cell { x, y: 9 }, 100);
+            g.set(Cell { x, y: 30 }, 100);
+        }
+        let p = CoverageParams { range: 8.8, half_fov: 0.47, incidence_power: 1.25, cam_offset: 0.0, ..Default::default() };
+        let area = Coverage::reading_area(&g, (0.5, 1.0, 0.0), &p);
+        let dist = |&(x, y): &(f64, f64)| (x - 0.5f64).hypot(y - 1.0);
+        // down the middle: the full range
+        assert!(area.iter().map(dist).fold(0.0, f64::max) > 8.0);
+        // 0.1 rad off the axis the wall is 5 m away at 84 deg: read to 8.8 cos^1.25 = 0.5 m only
+        let i = 1 + (48.0 * (0.47 + 0.1) / 0.94f64).round() as usize;
+        assert!(dist(&area[i]) < 0.8, "{:?}", area[i]);
+        // at the cone's edge the wall is 1.1 m away at 63 deg, within its 3.3 m
+        assert!((dist(&area[49]) - 1.0).abs() < 0.15, "{:?}", area[49]);
     }
 
     #[test]

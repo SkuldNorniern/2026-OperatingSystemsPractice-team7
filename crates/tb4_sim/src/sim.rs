@@ -948,8 +948,18 @@ impl Sim {
         while self.area_next < AREA_TIMES.len() && t + 1e-9 >= AREA_TIMES[self.area_next] {
             let a = self.map.as_ref().map_or(0.0, |g| free_area(g, 50));
             self.m.area.push((AREA_TIMES[self.area_next], a));
+            let s = self.wall_seen_share();
+            self.m.wall_seen.push((AREA_TIMES[self.area_next], s));
             self.area_next += 1;
         }
+    }
+
+    /// share of known wall cells the explorer's camera coverage counts as seen (the fog on the display)
+    fn wall_seen_share(&self) -> f64 {
+        let Some(g) = self.map.as_ref() else { return 0.0 };
+        let (seen, unseen) = self.explorer.coverage().wall_split(g, self.cfg.locate.occupied_threshold);
+        let n = seen.len() + unseen.len();
+        if n == 0 { 0.0 } else { seen.len() as f64 / n as f64 }
     }
 
     /// metrics so far (closes an open stall episode in the copy)
@@ -962,6 +972,9 @@ impl Sim {
         m.drive = self.drive.summary();
         m.wall_time = self.wall.elapsed().as_secs_f64();
         m.final_area = self.map.as_ref().map_or(0.0, |g| free_area(g, 50));
+        if m.wall_seen.last().is_none_or(|(t, _)| *t < self.t - 1e-9) {
+            m.wall_seen.push((self.t, self.wall_seen_share()));
+        }
         m.explorer = self.explorer.stats().clone();
         m.nav_plans = self.nav.plans;
         m.nav_plan_failures = self.nav.plan_failures;

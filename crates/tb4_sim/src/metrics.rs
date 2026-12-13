@@ -131,6 +131,8 @@ pub struct Metrics {
     pub time_still_with_goal: f64,
     /// (time, known free area m^2) at AREA_TIMES that were reached, and at the end
     pub area: Vec<(f64, f64)>,
+    /// (time, share of known wall cells the camera has seen, explorer's fog) at AREA_TIMES reached, and at the end
+    pub wall_seen: Vec<(f64, f64)>,
     pub final_area: f64,
     /// free floor reachable from the start in the world (m^2), for scale
     pub reference_area: f64,
@@ -284,6 +286,8 @@ impl Metrics {
         let area: Vec<String> = self.area.iter().map(|(t, a)| format!("{{\"t\": {t:.1}, \"m2\": {a:.3}}}")).collect();
         let _ = writeln!(w, "  \"mapped_area\": [{}],", area.join(", "));
         let _ = writeln!(w, "  \"final_area_m2\": {:.3},", self.final_area);
+        let seen: Vec<String> = self.wall_seen.iter().map(|(t, s)| format!("{{\"t\": {t:.1}, \"share\": {s:.4}}}")).collect();
+        let _ = writeln!(w, "  \"wall_seen\": [{}],", seen.join(", "));
         let _ = writeln!(w, "  \"reference_area_m2\": {:.3},", self.reference_area);
         let stalls: Vec<String> = self
             .stalls

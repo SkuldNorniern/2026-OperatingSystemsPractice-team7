@@ -37,6 +37,8 @@ pub struct SceneInput<'a> {
     pub trail: &'a [(f64, f64)],
     /// latest lidar returns, world frame
     pub scan: &'a [(f64, f64)],
+    /// floor the camera reads now, map frame (the explorer's camera_area)
+    pub camera_area: &'a [(f64, f64)],
 }
 
 pub fn marker_color(r: &MarkerRecord) -> Rgba {
@@ -59,6 +61,10 @@ pub fn build(input: &SceneInput, vp: &Viewport) -> Vec<Prim> {
     let px = |m: f64| vp.len(m).max(1.0);
     let mut out = Vec::new();
 
+    // under the true walls: they stay the reference
+    if input.camera_area.len() >= 3 {
+        out.push(Prim::Polyline { pts: input.camera_area.iter().map(|&p| world_of(p)).collect(), color: colors::CAMERA_AREA, width: 1.5 });
+    }
     // true world on top of the map, thin
     for seg in &s.world.segments {
         let glass = seg.kind == SegmentKind::Glass;

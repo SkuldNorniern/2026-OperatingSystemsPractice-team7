@@ -156,6 +156,8 @@ impl Viewer {
                 tb4_draw::draw_map(ctx, &img, &scene::map_layer(&c, state.map_origin, &vp))?;
             }
         }
+        // the explorer sees the SLAM map and pose, as on the robot
+        let camera_area = state.map.map_or_else(Vec::new, |g| sim.explorer().camera_area(g, state.estimate));
         let scan: Vec<(f64, f64)> = if self.show_scan {
             let t = state.truth;
             let (c, s) = (t.yaw.cos(), t.yaw.sin());
@@ -175,6 +177,7 @@ impl Viewer {
             unseen: if self.show_fog { &self.unseen } else { &[] },
             trail: &self.app.trail,
             scan: &scan,
+            camera_area: &camera_area,
         };
         paint_prims(ctx, &scene::build(&input, &vp))?;
 
@@ -204,6 +207,7 @@ impl Viewer {
             ("bumps", colors::BUMP),
             ("camera fog (f) / banned areas (b)", BANNED),
             ("MPPI local cost (l)", colors::COST_MID),
+            ("camera reading area", colors::CAMERA_AREA),
             ("lidar scan (c)", colors::SCAN),
             ("marker readable / <2 m / not seen", colors::MARKER_READABLE),
         ] {

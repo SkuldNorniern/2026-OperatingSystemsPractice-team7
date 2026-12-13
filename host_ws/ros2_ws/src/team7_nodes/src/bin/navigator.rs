@@ -208,45 +208,19 @@ fn global_cost_msg(frame: &str, map: &Grid, df: &DistanceField, now: &r2r::built
     g
 }
 
-/// Local MPPI cost layer: a circle of `radius` m (MppiParams::local_view_radius, the horizon's reach) round the
-/// robot, from the obstacle distance field MPPI scores against. 100 = touching an obstacle, falls to 0 at
-/// LOCAL_COST_RANGE_M, -1 (unknown) outside the mapped area.
-const LOCAL_COST_RANGE_M: f64 = 1.0;
-
+/// Local MPPI cost layer (tb4_control::local_cost) round the robot, as far as the horizon reaches
+/// (MppiParams::local_view_radius)
 fn local_cost_msg(frame: &str, df: &DistanceField, cx: f64, cy: f64, radius: f64, now: &r2r::builtin_interfaces::msg::Time) -> OccupancyGrid {
-    let res = df.meta.resolution;
-    let n = (2.0 * radius / res).round() as u32;
-    let ox = cx - radius;
-    let oy = cy - radius;
-    let m = &df.meta;
-    let mut data = Vec::with_capacity((n * n) as usize);
-    for j in 0..n {
-        for i in 0..n {
-            let x = ox + (i as f64 + 0.5) * res;
-            let y = oy + (j as f64 + 0.5) * res;
-            let inside = x >= m.origin_x && y >= m.origin_y
-                && x < m.origin_x + m.width as f64 * res
-                && y < m.origin_y + m.height as f64 * res;
-            // circular window: cells beyond the radius stay unknown
-            let (dx, dy) = (x - cx, y - cy);
-            let in_circle = dx * dx + dy * dy <= radius * radius;
-            let v = if !inside || !in_circle {
-                -1
-            } else {
-                let d = df.at(x, y) as f64;
-                (100.0 * (1.0 - d / LOCAL_COST_RANGE_M)).clamp(0.0, 100.0).round() as i8
-            };
-            data.push(v);
-        }
-    }
+    let c = tb4_control::local_cost(df, cx, cy, radius);
+    let m = c.meta;
     let mut g = OccupancyGrid::default();
     g.header.frame_id = frame.to_owned();
     g.header.stamp = now.clone();
-    g.info.resolution = res as f32;
-    g.info.width = n;
-    g.info.height = n;
-    g.info.origin = pose_msg(ox, oy, 0.0);
-    g.data = data;
+    g.info.resolution = m.resolution as f32;
+    g.info.width = m.width;
+    g.info.height = m.height;
+    g.info.origin = pose_msg(m.origin_x, m.origin_y, 0.0);
+    g.data = c.data;
     g
 }
 

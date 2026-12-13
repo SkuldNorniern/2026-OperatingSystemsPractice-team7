@@ -152,14 +152,14 @@ pub const COURSE_MARKER_SIZE: f64 = 0.2;
 const VISIT_RADIUS: f64 = 0.85;
 
 /// names `SimConfig::set` accepts
-pub const SET_NAMES: [&str; 99] = [
+pub const SET_NAMES: [&str; 101] = [
     "closing_timeout",
     "min_triangulation_spread",
     "min_free_fraction",
     "require_scale_all",
     "max_consistency", "scale_tolerance", "scale_min_samples", "min_cluster_share", "strict_min_views", "min_view_quality", "min_confidence", "banned_cost_factor", "bump_ttl",
     "goal_timeout", "progress_timeout", "retry_delay", "blacklist_duration", "blacklist_max_duration", "turn_weight", "distance_weight",
-    "size_weight", "min_goal_distance", "goal_standoff", "blacklist_radius", "camera_range", "view_standoff",
+    "size_weight", "min_goal_distance", "goal_standoff", "blacklist_radius", "camera_range", "camera_incidence_power", "camera_max_incidence", "view_standoff",
     "view_detour", "preempt_distance", "switch_cooldown", "min_unknown_area", "revisit_radius", "revisit_penalty", "approach_budget", "approach_tight_clearance", "approach_seen_max", "approach_once", "gain_weight", "gain_radius", "idle_fallback", "min_frontier_cells", "plan_with_scan", "look_around_turns", "spin_grace", "coverage_after", "tour_frontier_size", "tour_with_floor", "view_region_radius", "view_region_cells", "tour_replan", "tour_min_cells", "tour_keep", "tour_gain_radius", "tour_gain_cost", "tour_floor_weight", "camera_coverage", "vx_max", "wz_max",
     "path_switch_ratio", "route_hold_turn", "slow_on_tentative", "decoys", "marker_size", "vision", "pnp_sigma", "bearing_sigma_deg",
     "approach_markers", "approach_standoff", "approach_max_standoff", "approach_spread_deg", "approach_timeout",
@@ -204,6 +204,8 @@ impl SimConfig {
             "goal_standoff" => e.explore.goal_standoff = x,
             "blacklist_radius" => e.explore.blacklist_radius = x,
             "camera_range" => e.coverage.iter_mut().for_each(|c| c.range = x),
+            "camera_incidence_power" => e.coverage.iter_mut().for_each(|c| c.incidence_power = x),
+            "camera_max_incidence" => e.coverage.iter_mut().for_each(|c| c.max_incidence = x),
             "view_standoff" => e.coverage.iter_mut().for_each(|c| c.standoff = x),
             // the coverage's blur model alone (the camera keeps its blur): what the turn-aware wedge is worth
             "coverage_exposure" => e.coverage.iter_mut().for_each(|c| c.exposure = x),

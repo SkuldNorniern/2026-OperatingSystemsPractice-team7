@@ -1016,7 +1016,6 @@ dependencies = [
 name = "tb4_gpu"
 version = "0.1.0"
 dependencies = [
- "tb4_core",
  "zengpu",
 ]
 

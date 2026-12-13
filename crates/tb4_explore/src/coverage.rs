@@ -816,6 +816,26 @@ impl Coverage {
         }
     }
 
+    /// outline of the floor the camera reads at `pose` (map frame): from the camera out to the reading range
+    /// along each bearing, stopped where `update_turning` stops (a wall, a gap in it, an unmapped cell). For the
+    /// viewers; an empty list when the camera is off the map
+    pub fn reading_area(g: &Grid, pose: (f64, f64, f64), p: &CoverageParams) -> Vec<(f64, f64)> {
+        let (cx, cy) = (pose.0 + p.cam_offset * pose.2.cos(), pose.1 + p.cam_offset * pose.2.sin());
+        if g.world_to_cell(cx, cy).is_none() {
+            return Vec::new();
+        }
+        const RAYS: usize = 48;
+        let mut out = vec![(cx, cy)];
+        for i in 0..=RAYS {
+            let b = -p.half_fov + 2.0 * p.half_fov * i as f64 / RAYS as f64;
+            let a = pose.2 + b;
+            let d = view_limit(g, (cx, cy), a, p.ray_reach(b), p.occupied_threshold);
+            out.push((cx + d * a.cos(), cy + d * a.sin()));
+        }
+        out.push((cx, cy));
+        out
+    }
+
     /// fog of war over `g` (same size and origin): -1 where the map is unknown, 0 where the camera has
     /// seen (floor in its cone up to the reading distance, walls by the incidence rule), 100 elsewhere
     pub fn fog(&self, g: &Grid, occupied_threshold: i8) -> Vec<i8> {
@@ -2168,6 +2188,21 @@ mod tests {
         // mapped later as floor: it was never in sight
         g.set(Cell { x: 65, y: 40 }, 0);
         assert_eq!(cov.fog_at(&g, Cell { x: 65, y: 40 }, p.occupied_threshold), 100);
+    }
+
+    #[test]
+    fn the_reading_area_stops_at_the_wall_and_the_range() {
+        let g = holed_wall();
+        let p = CoverageParams { range: 4.0, half_fov: 0.3, cam_offset: 0.0, ..Default::default() };
+        let y = g.cell_to_world(Cell { x: 0, y: 40 }).1;
+        let area = Coverage::reading_area(&g, (1.5, y, 0.0), &p);
+        assert_eq!(area.first(), area.last());
+        // the wall (x 3.0 to 3.1) is 1.5 m ahead: every ray ends in its near cell, the one through the hole too
+        assert!(area[1..area.len() - 1].iter().all(|&(x, _)| (2.95..=3.05).contains(&x)), "{area:?}");
+        // turned away from the wall, rays run the full range
+        let back = Coverage::reading_area(&g, (2.9, y, std::f64::consts::PI), &p);
+        let far = back.iter().map(|&(x, y2)| (x - 2.9).hypot(y2 - y)).fold(0.0, f64::max);
+        assert!(far > 2.8, "{far}");
     }
 
     #[test]

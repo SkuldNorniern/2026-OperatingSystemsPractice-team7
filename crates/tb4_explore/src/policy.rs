@@ -603,6 +603,12 @@ impl ExplorerPolicy {
         (&self.frontiers, &self.views, self.viz_seq)
     }
 
+    /// outline of the floor the camera reads from `pose` now (Coverage::reading_area); empty with the camera
+    /// coverage off
+    pub fn camera_area(&self, m: &Grid, pose: Pose2) -> Vec<(f64, f64)> {
+        self.params().coverage.as_ref().map_or_else(Vec::new, |p| Coverage::reading_area(m, (pose.x, pose.y, pose.yaw), p))
+    }
+
     /// the explorer's orange dots: unseen free floor (camera fog over free map cells) on a `spacing` m lattice.
     /// Display only: view goals go to unseen walls (Coverage::views)
     pub fn unseen_floor_dots(&self, m: &Grid, spacing: f64, occupied_threshold: i8) -> Vec<(f64, f64)> {

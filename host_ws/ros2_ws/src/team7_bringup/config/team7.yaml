@@ -129,14 +129,15 @@ explorer:
     camera_coverage: true     # after frontiers, drive to look at walls the camera has not seen
     coverage_map_topic: /map
     camera_half_fov: 0.47     # rad, 27 deg: 90 % of real detections (ids 7, 42, 5, 103) were within 20-27 deg of the axis
-    camera_range: 1.04        # m a marker is still read at camera_range_width px, scaled with the real preview width
-                              # (600 px -> 2.5 m). Was 0.8 (1.92 m) from replays 2026-11-25 (84 / 682 only at 0.5-0.8 m);
+    camera_range: 2.08        # m a 20 cm marker is still read at camera_range_width px, scaled with the real preview
+                              # width (1056 px -> 8.8 m, 12-12 bags read 9 m head-on). 1.04 for the 10 cm prints (600 px -> 2.5 m). Was 0.8 (1.92 m) from replays 2026-11-25 (84 / 682 only at 0.5-0.8 m);
                               # the 10 cm targets of 2026-12-09 read much further: 723 decoded 183 times at 2.25-3 m and
                               # 126 at 3-5 m (182658), 16 to 3 m (193536)
     camera_range_width: 250.0
-    camera_range_max: 2.5     # m, cap on the scaled range: 900 px made it 3.74 m and the wedge marked walls seen without a clean
-                              # frame (real runs 12-11: 42, 920 read cleanly to 2.5 m in every run, further only head-on)
-                              # (8 px detector floor at 2.5 m); seen at an angle counts as range / cos(incidence)
+    camera_range_max: 6.0     # m, cap on the scaled range. 12-12 bags (20 cm, 7 runs): a pass through the zone decoded the
+                              # marker 67 % at 6 m, 63 % at 2.5 m (was the cap), less from 7 m. Sim lab_plus wall seen 21 -> 45 %
+    camera_incidence_power: 1.25 # off the normal the range is range * cos(incidence)^1.25, a kite: the 12-12 bags read
+                              # ~9 m within 30 deg, 5.5 m at 50, 4 m at 60, 2 m at 70
     camera_max_incidence: 1.05 # rad (60 deg), wall seen further off its normal than this does not count as seen (was 1.3:
                               # near the camera the cone's edges cross the wall sideways, a 10 cm marker at 74 deg looks
                               # 2.7 cm wide, and that wall was written off unread)
@@ -148,8 +149,8 @@ explorer:
     camera_max_turn_rate: 0.3 # rad/s, = marker_mapper max_turn_rate: frames turning faster are dropped, so no wall counts as
                               # seen then, and a reached view holds (<= 1.5 s) for one slower frame. Sim 1.3 rad/s, 20 seeds:
                               # 18/20 confirmed (17/20 without the turn limit; 11/20 with it but without the hold)
-    view_standoff: 0.6        # m from the wall when looking at it; must be inside camera_range
-    view_standoff_ratio: 0.75 # standoff = 0.75 x the camera range once camera_info is in (250 px: 0.6 m, 500 px: 1.2 m)
+    view_standoff: 1.875      # m from the wall when looking at it (0.75 x 2.5 m as before); inside camera_range
+    view_standoff_ratio: 0.0  # 0 = fixed view_standoff. Was 0.75 x range (1.9 m at 2.5 m); at 6 m that is 4.5 m back
     view_max_cells: 40        # wall piece per view (cells): 1.6 m at 0.04 m cells (was 32 at 0.05)
     view_min_cells: 15        # a view closer than view_min_distance needs this many wall cells (0.6 m)
     plain_wall_length: 2.0    # m: plain wall from this long, a glance does. pillars and boxes face by face (011215: east half missed)

@@ -9,7 +9,7 @@ license.workspace = true
 [dependencies]
 tb4_aruco = { path = "../tb4_aruco" }
 tb4_core = { path = "../tb4_core" }
-tb4_control = { path = "../tb4_control" }
+tb4_control = { path = "../tb4_control", features = ["gpu"] }
 tb4_explore = { path = "../tb4_explore" }
 tb4_markers = { path = "../tb4_markers" }
 tb4_planning = { path = "../tb4_planning" }

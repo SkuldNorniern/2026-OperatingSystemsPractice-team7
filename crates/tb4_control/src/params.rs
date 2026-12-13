@@ -141,6 +141,16 @@ impl Default for MppiParams {
 }
 
 impl MppiParams {
+    /// m the horizon covers at full speed
+    pub fn reach(&self) -> f64 {
+        self.vx_max.max(-self.vx_min) * self.horizon as f64 * self.dt
+    }
+
+    /// m round the robot a viewer shows the MPPI's cost in: its reach and a margin, at least 2 m
+    pub fn local_view_radius(&self) -> f64 {
+        (self.reach() + 0.5).max(2.0)
+    }
+
     /// set one field by name (counts and flags from the number); for sweeps
     pub fn set(&mut self, name: &str, x: f64) -> Result<(), String> {
         let f = match name {
@@ -217,6 +227,15 @@ impl MppiParams {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_local_view_follows_the_horizon() {
+        let p = MppiParams::default();
+        assert!((p.reach() - 0.6).abs() < 1e-9);
+        assert_eq!(p.local_view_radius(), 2.0);
+        let long = MppiParams { horizon: 160, ..p };
+        assert!((long.local_view_radius() - 2.9).abs() < 1e-9);
+    }
 
     #[test]
     fn set_by_name() {

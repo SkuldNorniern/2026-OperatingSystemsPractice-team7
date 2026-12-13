@@ -70,7 +70,7 @@ const fn info(layer: Layer, key: &'static str, name: &'static str, legend: &'sta
 }
 
 /// default costmap opacity: readable over the map, walls stay on top
-pub const COST_OPACITY: f32 = 0.35;
+pub use tb4_draw::palette::COST_OPACITY;
 
 /// all base layers in panel order; the first nine toggle with keys 1-9. Costmaps and the raw
 /// detections start off.

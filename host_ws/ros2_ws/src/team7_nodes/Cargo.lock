@@ -994,6 +994,7 @@ name = "tb4_control"
 version = "0.1.0"
 dependencies = [
  "tb4_core",
+ "tb4_gpu",
  "zengpu",
 ]
 
@@ -1009,6 +1010,14 @@ name = "tb4_explore"
 version = "0.1.0"
 dependencies = [
  "tb4_core",
+]
+
+[[package]]
+name = "tb4_gpu"
+version = "0.1.0"
+dependencies = [
+ "tb4_core",
+ "zengpu",
 ]
 
 [[package]]

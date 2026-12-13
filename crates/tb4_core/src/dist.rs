@@ -37,12 +37,6 @@ impl DistanceField {
     }
 
     pub fn from_grid(g: &Grid, occupied_threshold: i8, unknown_is_obstacle: bool) -> Self {
-        if g.data.len() >= GPU_CELLS
-            && let Some(f) = GPU_TRANSFORM.get()
-            && let Some(dist) = f(g, occupied_threshold, unknown_is_obstacle)
-        {
-            return Self { meta: g.meta, dist };
-        }
         let threads = if g.data.len() >= PARALLEL_CELLS { worker_count() } else { 1 };
         Self::from_grid_threads(g, occupied_threshold, unknown_is_obstacle, threads)
     }
@@ -159,19 +153,6 @@ impl DistanceField {
         }
         self.dist[cy as usize * m.width as usize + cx as usize]
     }
-}
-
-/// grids this big (cells) go to the GPU transform when one is set (`set_gpu_transform`); a small one costs
-/// more to send than to do here
-pub const GPU_CELLS: usize = 40_000;
-
-/// the same transform on a GPU (tb4_gpu), row-major metres like `from_grid`; None = do it on the CPU
-pub type GpuTransform = fn(&Grid, i8, bool) -> Option<Vec<f32>>;
-static GPU_TRANSFORM: std::sync::OnceLock<GpuTransform> = std::sync::OnceLock::new();
-
-/// `from_grid` sends big grids to `f` from now on (once per process; later calls are ignored)
-pub fn set_gpu_transform(f: GpuTransform) {
-    let _ = GPU_TRANSFORM.set(f);
 }
 
 const INF: f64 = 1e20;

@@ -1,11 +1,9 @@
-//! One Vulkan GPU per process, shared by every kernel (MPPI samples, distance transforms). TB4_NO_GPU=1 keeps
-//! everything on the CPU.
-
-mod edt;
+//! One Vulkan GPU per process, shared by its kernels (MPPI samples). TB4_NO_GPU=1 keeps everything on the CPU.
+//! The distance transform stays on the CPU: exact on the GPU it took 15 ms on the laptop's Vega 6 against 5 ms
+//! on 8 CPU threads (690 x 521 live map)
 
 use std::sync::OnceLock;
 
-pub use edt::distance_field;
 pub use zengpu;
 use zengpu::{AdapterRequest, DeviceRequest, GpuDevice, GpuInstance, VulkanInstance};
 
@@ -28,11 +26,4 @@ pub fn gpu() -> Option<&'static Gpu> {
         Some(Gpu { dev, name })
     })
     .as_ref()
-}
-
-/// big `DistanceField::from_grid` calls go to the GPU from now on; the GPU's name, None without one
-pub fn install_distance_field() -> Option<&'static str> {
-    let g = gpu()?;
-    tb4_core::dist::set_gpu_transform(distance_field);
-    Some(&g.name)
 }

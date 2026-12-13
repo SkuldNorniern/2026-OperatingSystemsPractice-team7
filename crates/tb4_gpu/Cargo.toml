@@ -1,11 +1,10 @@
 [package]
 name = "tb4_gpu"
 version = "0.1.0"
-description = "One GPU (ZenGPU, Vulkan) per process for the team7 crates, and grid kernels on it"
+description = "One GPU (ZenGPU, Vulkan) per process for the team7 crates"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-tb4_core = { path = "../tb4_core" }
 zengpu = { git = "https://github.com/SkuldNorniern/ZenGPU", rev = "1a622efe9d5ed6799f717d2ff9925c8db1a25342", default-features = false, features = ["vulkan"] }

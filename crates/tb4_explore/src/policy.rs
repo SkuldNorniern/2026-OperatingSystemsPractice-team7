@@ -1299,6 +1299,14 @@ impl ExplorerPolicy {
         let need_views = p.view_detour > 0.0
             || self.active.as_ref().is_some_and(|a| a.view_target.is_some())
             || pick().is_none();
+        // cells the robot can drive to through known space (costmap under lethal): a view's distance is a straight
+        // line, and views in a pocket behind a 0.3 m gap looked 3.6 m away while the planner went 33 m round
+        // (155851: the room's other half never seen)
+        let reach = input.costmap.zip(input.robot.as_ref().ok()).and_then(|(g, r)| reachable(g, (r.x, r.y)));
+        let can_reach = |pt: (f64, f64)| match (&reach, input.costmap) {
+            (Some(ok), Some(g)) => near_cells(g, pt, REACH_SLACK).iter().any(|c| ok[c.y as usize * g.meta.width as usize + c.x as usize]),
+            _ => true,
+        };
         let views: Vec<View> = match (p.coverage.as_ref(), input.map) {
             (Some(cp), Some(m)) if need_views => self
                 .coverage
@@ -1317,6 +1325,7 @@ impl ExplorerPolicy {
                 .filter(|v| v.distance >= p.view_min_distance || v.cells >= p.view_min_cells || v.object)
                 .filter(|v| blacklist.iter().all(|b| dist(*b, (v.x, v.y)) > p.explore.blacklist_radius))
                 .filter(|v| self.unreachable.iter().all(|(z, r)| dist(*z, (v.x, v.y)) > *r))
+                .filter(|v| can_reach((v.x, v.y)))
                 // abort zones are for frontiers past glass / gaps; camera views stand inside the room
                 .collect(),
             _ => Vec::new(),
@@ -1882,6 +1891,57 @@ impl ExplorerPolicy {
         self.views = views;
         self.viz_seq += 1;
     }
+}
+
+/// lethal cost in the team7 global costmap: the robot's centre does not fit there
+const LETHAL: i8 = 100;
+/// m: a view this close to a reachable cell counts as reachable (views stand by walls)
+const REACH_SLACK: f64 = 0.15;
+
+/// cells within `r` m of `pt` (in the grid)
+fn near_cells(g: &Grid, pt: (f64, f64), r: f64) -> Vec<Cell> {
+    let n = (r / g.meta.resolution).ceil() as i64;
+    let Some(c) = g.world_to_cell(pt.0, pt.1) else { return Vec::new() };
+    let (w, h) = (g.meta.width as i64, g.meta.height as i64);
+    let mut out = Vec::new();
+    for dy in -n..=n {
+        for dx in -n..=n {
+            let (x, y) = (c.x as i64 + dx, c.y as i64 + dy);
+            if dx * dx + dy * dy <= n * n && (0..w).contains(&x) && (0..h).contains(&y) {
+                out.push(Cell { x: x as u32, y: y as u32 });
+            }
+        }
+    }
+    out
+}
+
+/// flood from the robot through known cells under LETHAL, one flag per cell (row major). None when the robot
+/// has no such cell within 0.3 m (no filter then)
+fn reachable(g: &Grid, robot: (f64, f64)) -> Option<Vec<bool>> {
+    let (w, h) = (g.meta.width as i64, g.meta.height as i64);
+    let pass = |c: Cell| (0..LETHAL).contains(&g.get(c));
+    let mut ok = vec![false; (w * h) as usize];
+    let mut q: std::collections::VecDeque<Cell> = near_cells(g, robot, 0.3).into_iter().filter(|&c| pass(c)).collect();
+    if q.is_empty() {
+        return None;
+    }
+    for c in &q {
+        ok[(c.y as i64 * w + c.x as i64) as usize] = true;
+    }
+    while let Some(c) = q.pop_front() {
+        for (dx, dy) in [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)] {
+            let (x, y) = (c.x as i64 + dx, c.y as i64 + dy);
+            if !(0..w).contains(&x) || !(0..h).contains(&y) || ok[(y * w + x) as usize] {
+                continue;
+            }
+            let n = Cell { x: x as u32, y: y as u32 };
+            if pass(n) {
+                ok[(y * w + x) as usize] = true;
+                q.push_back(n);
+            }
+        }
+    }
+    Some(ok)
 }
 
 /// Cells reachable from `goal` through costmap cells below `thr` (clear of obstacles by a margin).
@@ -2516,6 +2576,31 @@ mod tests {
         // another spot starts at the base ban again
         e.ban((5.0, 5.0), 300.0);
         assert!((e.blacklist.last().unwrap().1 - (300.0 + d)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_pocket_behind_a_gap_too_narrow_is_not_reachable() {
+        // free 4 x 2 m, a lethal wall at x = 2 m with a gap of `gap` cells (0.05 m each) at y = 1 m
+        let room = |gap: u32| {
+            let meta = GridMeta { width: 80, height: 40, resolution: 0.05, origin_x: 0.0, origin_y: 0.0 };
+            let mut g = Grid::filled(meta, 0);
+            for y in 0..40 {
+                if !(20..20 + gap).contains(&y) {
+                    g.set(Cell { x: 40, y }, LETHAL);
+                }
+            }
+            g
+        };
+        let at = |g: &Grid, ok: &[bool], x: f64, y: f64| {
+            let c = g.world_to_cell(x, y).unwrap();
+            ok[c.y as usize * g.meta.width as usize + c.x as usize]
+        };
+        let g = room(0);
+        let ok = reachable(&g, (0.5, 1.0)).unwrap();
+        assert!(at(&g, &ok, 1.5, 1.5) && !at(&g, &ok, 3.0, 1.0));
+        let g = room(16);
+        let ok = reachable(&g, (0.5, 1.0)).unwrap();
+        assert!(at(&g, &ok, 3.0, 1.0));
     }
 
     #[test]

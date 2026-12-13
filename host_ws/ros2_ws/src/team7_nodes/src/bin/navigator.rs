@@ -208,17 +208,16 @@ fn global_cost_msg(frame: &str, map: &Grid, df: &DistanceField, now: &r2r::built
     g
 }
 
-/// Local MPPI cost layer: a LOCAL_WINDOW_M square around the robot, from the obstacle
-/// distance field MPPI scores against. 100 = touching an obstacle, falls to 0 at
+/// Local MPPI cost layer: a circle of `radius` m (MppiParams::local_view_radius, the horizon's reach) round the
+/// robot, from the obstacle distance field MPPI scores against. 100 = touching an obstacle, falls to 0 at
 /// LOCAL_COST_RANGE_M, -1 (unknown) outside the mapped area.
-const LOCAL_WINDOW_M: f64 = 4.0;
 const LOCAL_COST_RANGE_M: f64 = 1.0;
 
-fn local_cost_msg(frame: &str, df: &DistanceField, cx: f64, cy: f64, now: &r2r::builtin_interfaces::msg::Time) -> OccupancyGrid {
+fn local_cost_msg(frame: &str, df: &DistanceField, cx: f64, cy: f64, radius: f64, now: &r2r::builtin_interfaces::msg::Time) -> OccupancyGrid {
     let res = df.meta.resolution;
-    let n = (LOCAL_WINDOW_M / res).round() as u32;
-    let ox = cx - LOCAL_WINDOW_M / 2.0;
-    let oy = cy - LOCAL_WINDOW_M / 2.0;
+    let n = (2.0 * radius / res).round() as u32;
+    let ox = cx - radius;
+    let oy = cy - radius;
     let m = &df.meta;
     let mut data = Vec::with_capacity((n * n) as usize);
     for j in 0..n {
@@ -228,9 +227,9 @@ fn local_cost_msg(frame: &str, df: &DistanceField, cx: f64, cy: f64, now: &r2r::
             let inside = x >= m.origin_x && y >= m.origin_y
                 && x < m.origin_x + m.width as f64 * res
                 && y < m.origin_y + m.height as f64 * res;
-            // circular window: cells beyond half the window (from the robot) stay unknown
+            // circular window: cells beyond the radius stay unknown
             let (dx, dy) = (x - cx, y - cy);
-            let in_circle = dx * dx + dy * dy <= (LOCAL_WINDOW_M / 2.0).powi(2);
+            let in_circle = dx * dx + dy * dy <= radius * radius;
             let v = if !inside || !in_circle {
                 -1
             } else {
@@ -598,7 +597,8 @@ fn tick(
     let pose = tf.lookup(&cfg.map_frame, &cfg.base_frame, Stamp::LATEST).map(|t| Pose2::from_isometry(&t));
     // the local MPPI layer round the robot, once a tick, with or without a goal
     if let (Some(df), Ok(r)) = (s.obstacles.as_ref(), pose.as_ref()) {
-        let _ = io.local.publish(&local_cost_msg(&cfg.map_frame, df, r.x, r.y, &now));
+        let radius = s.mppi.params().local_view_radius();
+        let _ = io.local.publish(&local_cost_msg(&cfg.map_frame, df, r.x, r.y, radius, &now));
     }
 
     if s.done && s.goal.is_some() {

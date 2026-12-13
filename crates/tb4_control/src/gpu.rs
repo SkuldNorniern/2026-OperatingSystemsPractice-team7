@@ -4,9 +4,10 @@
 use std::mem::size_of_val;
 use std::slice::from_raw_parts;
 
+use tb4_gpu::Gpu;
 use zengpu::{
-    AdapterRequest, Bindings, BufferDesc, BufferHandle, BufferUsage, ComputePipelineDesc, DeviceRequest, GpuDevice,
-    GpuInstance, MemoryUsage, PipelineHandle, Scalar, VulkanInstance, ZslShader, zsl,
+    Bindings, BufferDesc, BufferHandle, BufferUsage, ComputePipelineDesc, GpuDevice, MemoryUsage, PipelineHandle, Scalar,
+    ZslShader, zsl,
 };
 
 use crate::model::Control;
@@ -283,10 +284,9 @@ pub(crate) struct RolloutIn<'a> {
 }
 
 pub(crate) struct GpuRollouts {
-    dev: Device,
+    gpu: &'static Gpu,
     rollout: PipelineHandle,
     wsum: PipelineHandle,
-    name: String,
     prm: Buf,
     u: Buf,
     df: Buf,
@@ -303,28 +303,25 @@ pub(crate) struct GpuRollouts {
 
 impl std::fmt::Debug for GpuRollouts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "GpuRollouts({})", self.name)
+        write!(f, "GpuRollouts({})", self.gpu.name)
     }
 }
 
 impl GpuRollouts {
-    /// the first Vulkan GPU, None without one (no driver, no device, a kernel that does not build)
+    /// on the process's GPU (tb4_gpu), None without one or when a kernel does not build
     pub fn open() -> Option<Self> {
-        let inst = VulkanInstance::new().ok()?;
-        let adapter = inst.request_adapter(AdapterRequest::default())?;
-        let name = adapter.info().name.clone();
-        let dev = adapter.open(DeviceRequest::default()).ok()?;
+        let gpu = tb4_gpu::gpu()?;
+        let dev = &gpu.dev;
         let pipe = |s: &ZslShader, dev: &Device| {
             let shader = dev.create_shader(s.spirv_desc().ok()?).ok()?;
             dev.create_compute_pipeline(ComputePipelineDesc { shader, entry: "main", block: [64, 1, 1] }).ok()
         };
-        let rollout = pipe(&ROLLOUT, &dev)?;
-        let wsum = pipe(&WSUM, &dev)?;
+        let rollout = pipe(&ROLLOUT, dev)?;
+        let wsum = pipe(&WSUM, dev)?;
         Some(Self {
-            dev,
+            gpu,
             rollout,
             wsum,
-            name,
             prm: Buf::new(),
             u: Buf::new(),
             df: Buf::new(),
@@ -340,13 +337,13 @@ impl GpuRollouts {
     }
 
     pub fn name(&self) -> &str {
-        &self.name
+        &self.gpu.name
     }
 
     /// the distance field for the next rollouts (width, height, row-major metres)
     pub fn set_field(&mut self, w: u32, h: u32, dist: &[f32]) -> zengpu::Result<()> {
-        let b = self.df.fit(&self.dev, (dist.len() * 4) as u64)?;
-        self.dev.write_buffer(b, 0, bytes(dist))?;
+        let b = self.df.fit(&self.gpu.dev, (dist.len() * 4) as u64)?;
+        self.gpu.dev.write_buffer(b, 0, bytes(dist))?;
         self.grid = (w, h);
         Ok(())
     }
@@ -354,7 +351,7 @@ impl GpuRollouts {
     /// costs and collisions of `n` samples; their controls stay on the GPU for `weighted` and `sequence`
     pub fn rollout(&mut self, r: &RolloutIn<'_>, costs: &mut [f64], collided: &mut [bool]) -> zengpu::Result<()> {
         let (n, h) = (r.n, r.h);
-        let dev = &self.dev;
+        let dev = &self.gpu.dev;
         let prm = self.prm.fit(dev, (PRM_LEN * 4) as u64)?;
         dev.write_buffer(prm, 0, bytes(r.prm))?;
         let u = self.u.fit(dev, (r.u.len() * 4) as u64)?;
@@ -398,7 +395,7 @@ impl GpuRollouts {
     /// sum over the last rollout's samples of `wts[k]` x their controls
     pub fn weighted(&mut self, wts: &[f32]) -> zengpu::Result<Vec<Control>> {
         let (n, h) = self.last;
-        let dev = &self.dev;
+        let dev = &self.gpu.dev;
         let wb = self.wts.fit(dev, (wts.len() * 4) as u64)?;
         dev.write_buffer(wb, 0, bytes(wts))?;
         let chunks = n.div_ceil(CHUNK);
@@ -426,8 +423,8 @@ impl GpuRollouts {
     /// sample `k`'s controls from the last rollout
     pub fn sequence(&mut self, k: usize) -> zengpu::Result<Vec<Control>> {
         let (n, h) = self.last;
-        let ctrl = self.ctrl.fit(&self.dev, u64::from(n) * u64::from(h) * 8)?;
-        let b = self.dev.read_buffer(ctrl, k as u64 * u64::from(h) * 8, u64::from(h) * 8)?;
+        let ctrl = self.ctrl.fit(&self.gpu.dev, u64::from(n) * u64::from(h) * 8)?;
+        let b = self.gpu.dev.read_buffer(ctrl, k as u64 * u64::from(h) * 8, u64::from(h) * 8)?;
         let v: Vec<f32> = f32s(&b).collect();
         Ok(v.chunks_exact(2).map(|c| Control::new(f64::from(c[0]), f64::from(c[1]))).collect())
     }
@@ -437,10 +434,10 @@ impl Drop for GpuRollouts {
     fn drop(&mut self) {
         for b in [&mut self.prm, &mut self.u, &mut self.df, &mut self.path, &mut self.ctrl, &mut self.cost, &mut self.col, &mut self.wts, &mut self.out] {
             if let Some(h) = b.h.take() {
-                self.dev.destroy_buffer(h);
+                self.gpu.dev.destroy_buffer(h);
             }
         }
-        self.dev.destroy_pipeline(self.rollout);
-        self.dev.destroy_pipeline(self.wsum);
+        self.gpu.dev.destroy_pipeline(self.rollout);
+        self.gpu.dev.destroy_pipeline(self.wsum);
     }
 }

@@ -193,33 +193,10 @@ struct Io {
     follow: ActionClient<Follow>,
 }
 
-/// team7 global costmap: 100 within GLOBAL_LETHAL_M of an obstacle, falling to 0 over GLOBAL_INFLATE_M,
-/// -1 where the map is unknown. Whole mapped area, same frame as /map.
-const GLOBAL_LETHAL_M: f64 = 0.2;
-const GLOBAL_INFLATE_M: f64 = 0.5;
-
+/// team7 global costmap (tb4_planning::global_cost) as a message, same frame as /map
 fn global_cost_msg(frame: &str, map: &Grid, df: &DistanceField, now: &r2r::builtin_interfaces::msg::Time) -> OccupancyGrid {
     let m = &df.meta;
-    let data: Vec<i8> = df
-        .dist
-        .iter()
-        .enumerate()
-        .map(|(k, &d)| {
-            if map.data[k] < 0 {
-                return -1;
-            }
-            let d = d as f64;
-            // obstacle core and inflation band sit in the upper part of the 0..100 range so the
-            // RViz costmap palette draws them clearly; free space stays 0
-            if d <= GLOBAL_LETHAL_M {
-                100
-            } else if d <= GLOBAL_LETHAL_M + GLOBAL_INFLATE_M {
-                (60.0 + 40.0 * (1.0 - (d - GLOBAL_LETHAL_M) / GLOBAL_INFLATE_M)).round() as i8
-            } else {
-                0
-            }
-        })
-        .collect();
+    let data = tb4_planning::global_cost(map, df).data;
     let mut g = OccupancyGrid::default();
     g.header.frame_id = frame.to_owned();
     g.header.stamp = now.clone();

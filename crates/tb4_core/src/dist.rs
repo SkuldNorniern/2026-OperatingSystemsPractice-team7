@@ -1,4 +1,4 @@
-use crate::grid::{Cell, Grid, GridMeta, UNKNOWN};
+use crate::grid::{Cell, Grid, GridMeta, UNKNOWN, floor_i64};
 
 #[derive(Debug, Clone)]
 pub struct DistanceField {
@@ -103,7 +103,7 @@ impl DistanceField {
         let mut out = self.clone();
         let m = self.meta;
         let (w, h) = (m.width as i64, m.height as i64);
-        let cell = |x: f64, y: f64| (((x - m.origin_x) / m.resolution).floor() as i64, ((y - m.origin_y) / m.resolution).floor() as i64);
+        let cell = |x: f64, y: f64| (floor_i64((x - m.origin_x) / m.resolution), floor_i64((y - m.origin_y) / m.resolution));
         let inside: Vec<(i64, i64)> = pts
             .iter()
             .map(|&(x, y)| cell(x, y))
@@ -146,8 +146,8 @@ impl DistanceField {
     /// distance at world point, 0 outside the grid
     pub fn at(&self, x: f64, y: f64) -> f32 {
         let m = &self.meta;
-        let cx = ((x - m.origin_x) / m.resolution).floor() as i64;
-        let cy = ((y - m.origin_y) / m.resolution).floor() as i64;
+        let cx = floor_i64((x - m.origin_x) / m.resolution);
+        let cy = floor_i64((y - m.origin_y) / m.resolution);
         if cx < 0 || cy < 0 || cx >= m.width as i64 || cy >= m.height as i64 {
             return 0.0;
         }

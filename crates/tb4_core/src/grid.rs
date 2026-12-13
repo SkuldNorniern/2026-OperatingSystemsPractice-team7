@@ -63,8 +63,8 @@ impl Grid {
     pub fn world_to_cell_signed(&self, x: f64, y: f64) -> (i64, i64) {
         let m = &self.meta;
         (
-            ((x - m.origin_x) / m.resolution).floor() as i64,
-            ((y - m.origin_y) / m.resolution).floor() as i64,
+            floor_i64((x - m.origin_x) / m.resolution),
+            floor_i64((y - m.origin_y) / m.resolution),
         )
     }
 
@@ -149,8 +149,30 @@ impl Grid {
     }
 }
 
+/// `v.floor() as i64` without the libm call: baseline x86-64 has no SSE4.1 round, so `floor` was a function call
+/// on every cell lookup (20 % of the coverage update)
+#[inline]
+pub fn floor_i64(v: f64) -> i64 {
+    let t = v as i64;
+    if (t as f64) > v { t.saturating_sub(1) } else { t }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn floor_i64_is_floor() {
+        let mut v = vec![0.0, -0.0, 0.5, -0.5, 1.0, -1.0, 2.999_999, -2.000_001, 1e20, -1e20, 9.2e18, -9.3e18];
+        v.extend([f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::MIN_POSITIVE, -f64::MIN_POSITIVE, f64::EPSILON]);
+        let mut s = 7u64;
+        for _ in 0..100_000 {
+            s = s.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            v.push(((s >> 11) as f64 / (1u64 << 53) as f64 - 0.5) * 2e4);
+        }
+        for x in v {
+            assert_eq!(super::floor_i64(x), x.floor() as i64, "{x}");
+        }
+    }
+
     use super::*;
 
     fn room() -> Grid {

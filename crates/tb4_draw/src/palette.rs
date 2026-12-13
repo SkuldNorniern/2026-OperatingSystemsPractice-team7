@@ -13,6 +13,7 @@
 //! | `TARGET_TENTATIVE` amber, `TARGET_CONFIRMED` green | ArUco targets (`/team7/targets`) |
 //! | `DETECTION` light blue | raw ArUco detections (`/aruco_detections`), short bearing ticks |
 //! | `SCAN` red | latest `/scan` points |
+//! | `CAMERA_AREA` light blue | floor the camera reads a marker on now |
 //! | `COST_LOW` blue .. `COST_MID` magenta .. `COST_HIGH` red, `COST_INSCRIBED` cyan, `COST_LETHAL` purple | costmaps, see-through, under the walls |
 //! | `GRID`, `SLAM_GRAPH` pink, `MEASURE` cyan, `AXIS_X` red, `AXIS_Y` green | 1 m grid, SLAM pose graph, measure tool, robot axes |
 //! | `WALL`, `GLASS`, `ESTIMATE`, `TRAIL`, `BUMP`, `MARKER_*` | sim only: ground truth and metrics (`TRAIL` also the ROS robot trail) |
@@ -41,6 +42,8 @@ pub const TARGET_TENTATIVE: Rgba = [255, 200, 0, 255];
 pub const TARGET_CONFIRMED: Rgba = [0, 210, 90, 255];
 pub const DETECTION: Rgba = [130, 220, 255, 255];
 pub const SCAN: Rgba = [255, 70, 70, 255];
+/// outline of the floor the camera reads a marker on now (`/team7/frontiers` ns camera_area)
+pub const CAMERA_AREA: Rgba = [150, 235, 255, 200];
 
 // costmaps (global costmap, MPPI local cost): ramp from low to high cost, then inscribed and lethal
 pub const COST_LOW: Rgba = [40, 90, 255, 255];

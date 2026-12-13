@@ -732,6 +732,10 @@ impl Coverage {
                 }
             }
             let hit = hit.filter(|h| h.range <= p.range);
+            // the camera does not see through unknown cells or a lidar hole in a wall: a wall the map does not
+            // have yet, or has with gaps, cleared the fog behind it
+            let lim = view_limit(g, (cx, cy), a, hit.as_ref().map_or(p.range, |h| h.range), p.occupied_threshold);
+            let hit = hit.filter(|h| lim + LIMIT_SLACK_CELLS * g.meta.resolution >= h.range);
             // straight ahead: a box side counts from here (no incidence rule, a small box has no wall direction)
             if p.object_axis > 0.0
                 && blur_depth > 0.0
@@ -759,7 +763,7 @@ impl Coverage {
                 continue;
             }
             // the floor this ray crossed, to the wall or as far as a marker could be read
-            let reach = hit.as_ref().map_or(p.range, |h| h.range.min(p.range));
+            let reach = hit.as_ref().map_or(p.range, |h| h.range.min(p.range)).min(lim);
             let step = 0.5 * g.meta.resolution;
             let mut d = 0.0;
             while d < reach {
@@ -1197,6 +1201,35 @@ fn wall_axis(g: &Grid, pt: (f64, f64), occupied: i8) -> Option<(f64, f64, bool)>
 
 /// face `s` of FACES of cell `c` is a surface: the cell is a wall, free space lies past that face, and a neighbour
 /// along the face shows the same face. One cell alone is a step of a diagonal wall in the grid, not a surface
+/// cells: a free cell with walls this close on both sides of the ray is a hole in a wall, not a way through
+/// (doors are 0.7 m and more)
+const SQUEEZE_CELLS: i64 = 2;
+/// cells: a corner squeezes the ray just before its wall, the hit still counts this close
+const LIMIT_SLACK_CELLS: f64 = 3.0;
+
+/// m along the ray from `from` at angle `a` the camera sees, up to `max`: it stops at an unknown or occupied cell
+/// and where the ray squeezes through a gap of a few cells
+fn view_limit(g: &Grid, from: (f64, f64), a: f64, max: f64, occupied: i8) -> f64 {
+    let res = g.meta.resolution;
+    let (dx, dy) = (a.cos(), a.sin());
+    let wall = |x: f64, y: f64| g.world_to_cell(x, y).is_some_and(|c| g.get(c) >= occupied);
+    let mut d = 0.0;
+    while d < max {
+        let (x, y) = (from.0 + d * dx, from.1 + d * dy);
+        let Some(c) = g.world_to_cell(x, y) else { return d };
+        let v = g.get(c);
+        if v < 0 || v >= occupied {
+            return d;
+        }
+        let side = |sgn: f64| (1..=SQUEEZE_CELLS).any(|k| wall(x - sgn * k as f64 * res * dy, y + sgn * k as f64 * res * dx));
+        if d > SQUEEZE_CELLS as f64 * res && side(1.0) && side(-1.0) {
+            return d;
+        }
+        d += 0.5 * res;
+    }
+    max
+}
+
 fn is_face(g: &Grid, c: Cell, s: usize, occupied: i8) -> bool {
     let at = |x: i64, y: i64| g.cell_checked(x, y).map(|n| g.get(n));
     let (dx, dy, _) = FACES[s];
@@ -2048,5 +2081,50 @@ mod tests {
         assert!((kite.reach(0.5) - 3.36).abs() < 0.01);
         assert!(kite.reach(0.5) < plain.reach(0.5));
         assert!(kite.reach(30f64.to_radians().cos()) > 6.0);
+    }
+
+    /// a wall x = 60..61 with a one-cell lidar hole at y = 40, camera west of it facing east
+    fn holed_wall() -> Grid {
+        let meta = GridMeta { width: 120, height: 80, resolution: 0.05, origin_x: 0.0, origin_y: 0.0 };
+        let mut g = Grid::filled(meta, 0);
+        for y in (0..80).filter(|&y| y != 40) {
+            g.set(Cell { x: 60, y }, 100);
+            g.set(Cell { x: 61, y }, 100);
+        }
+        g
+    }
+
+    #[test]
+    fn the_camera_does_not_see_through_a_hole_in_a_wall() {
+        let g = holed_wall();
+        let p = CoverageParams { range: 4.0, half_fov: 0.3, cam_offset: 0.0, ..Default::default() };
+        let mut cov = Coverage::new();
+        let y = g.cell_to_world(Cell { x: 0, y: 40 }).1;
+        cov.update(&g, (1.5, y, 0.0), &p);
+        // behind the hole, on the ray through it
+        assert_eq!(cov.fog_at(&g, Cell { x: 65, y: 40 }, p.occupied_threshold), 100);
+        assert_eq!(cov.fog_at(&g, Cell { x: 75, y: 40 }, p.occupied_threshold), 100);
+        // the wall's near face, beside the hole and further along, is seen; its far face is not
+        assert_eq!(cov.fog_at(&g, Cell { x: 60, y: 43 }, p.occupied_threshold), 0);
+        assert_eq!(cov.fog_at(&g, Cell { x: 60, y: 47 }, p.occupied_threshold), 0);
+        assert_eq!(cov.fog_at(&g, Cell { x: 61, y: 47 }, p.occupied_threshold), 100);
+    }
+
+    #[test]
+    fn the_camera_does_not_see_through_unmapped_cells() {
+        let mut g = Grid::filled(GridMeta { width: 120, height: 80, resolution: 0.05, origin_x: 0.0, origin_y: 0.0 }, 0);
+        // a band the lidar has not mapped yet across the view
+        for y in 0..80 {
+            for x in 50..54 {
+                g.set(Cell { x, y }, -1);
+            }
+        }
+        let p = CoverageParams { range: 4.0, half_fov: 0.3, cam_offset: 0.0, ..Default::default() };
+        let mut cov = Coverage::new();
+        cov.update(&g, (1.5, 2.0, 0.0), &p);
+        assert_eq!(cov.fog_at(&g, Cell { x: 45, y: 40 }, p.occupied_threshold), 0);
+        // mapped later as floor: it was never in sight
+        g.set(Cell { x: 65, y: 40 }, 0);
+        assert_eq!(cov.fog_at(&g, Cell { x: 65, y: 40 }, p.occupied_threshold), 100);
     }
 }

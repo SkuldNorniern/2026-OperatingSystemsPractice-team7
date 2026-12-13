@@ -114,6 +114,34 @@ pub struct MarkerRecord {
     pub tracker_views: usize,
 }
 
+/// square size (m) and time away (s) for a return to the same place
+pub const REVISIT_SQUARE: f64 = 1.0;
+pub const REVISIT_AWAY: f64 = 30.0;
+
+/// the same place over and over: 1 m squares the robot comes back to after REVISIT_AWAY s
+#[derive(Debug, Clone, Default)]
+pub struct RevisitTracker {
+    last: std::collections::HashMap<(i64, i64), f64>,
+    cur: Option<(i64, i64)>,
+    back: bool,
+}
+
+impl RevisitTracker {
+    /// robot at (x, y) at `t` after driving `d` m; adds to the metrics' revisit_m and revisits
+    pub fn on_move(&mut self, t: f64, x: f64, y: f64, d: f64, m: &mut Metrics) {
+        let k = ((x / REVISIT_SQUARE).floor() as i64, (y / REVISIT_SQUARE).floor() as i64);
+        if self.cur != Some(k) {
+            self.back = self.cur.is_some() && self.last.get(&k).is_some_and(|&l| t - l > REVISIT_AWAY);
+            m.revisits += self.back as u32;
+            self.cur = Some(k);
+        }
+        if self.back {
+            m.revisit_m += d;
+        }
+        self.last.insert(k, t);
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Metrics {
     pub world: String,
@@ -129,6 +157,9 @@ pub struct Metrics {
     pub time_no_goal: f64,
     /// goal active and robot still, stops of any length (stalls are the ones over STALL_MIN)
     pub time_still_with_goal: f64,
+    /// driving back in a square left over REVISIT_AWAY s ago: metres, and the times it came back
+    pub revisit_m: f64,
+    pub revisits: u32,
     /// (time, known free area m^2) at AREA_TIMES that were reached, and at the end
     pub area: Vec<(f64, f64)>,
     /// (time, share of known wall cells the camera has seen, explorer's fog) at AREA_TIMES reached, and at the end
@@ -279,6 +310,8 @@ impl Metrics {
         let _ = writeln!(w, "  \"time_still_s\": {:.3},", self.time_still);
         let _ = writeln!(w, "  \"time_no_goal_s\": {:.3},", self.time_no_goal);
         let _ = writeln!(w, "  \"time_still_with_goal_s\": {:.3},", self.time_still_with_goal);
+        let _ = writeln!(w, "  \"revisit_m\": {:.3},", self.revisit_m);
+        let _ = writeln!(w, "  \"revisits\": {},", self.revisits);
         let d = &self.drive;
         let _ = writeln!(w, "  \"drive\": {{\"moving_speed\": {:.4}, \"at_cap_share\": {:.4}, \"stop_turns\": {}, \"rotate_entries\": {}, \"time_rotate_mode_s\": {:.3}, \"cmd_dw_p95\": {:.4}, \"cmd_dv_p95\": {:.4}, \"traj_end_jump_p95_m\": {:.4}, \"traj_end_jitter_p95_m\": {:.4}, \"weave_share\": {:.4}, \"weave_flips_per_m\": {:.4}, \"slow_s\": {{{}}}}},",
             d.moving_speed, d.at_cap_share, d.stop_turns, d.rotate_entries, d.time_rotate_mode, d.cmd_dw_p95, d.cmd_dv_p95, d.end_jump_p95, d.end_jitter_p95, d.weave_share, d.weave_flips_per_m,
@@ -346,6 +379,19 @@ pub fn free_area(g: &tb4_core::Grid, free_below: i8) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coming_back_after_30_s_is_a_revisit() {
+        let (mut r, mut m) = (RevisitTracker::default(), Metrics::default());
+        // out along x and back: squares 0..3, then 3..0 again
+        for i in 0..=60 {
+            let x = if i <= 30 { i as f64 * 0.1 } else { (60 - i) as f64 * 0.1 };
+            r.on_move(i as f64 * 2.0, x + 0.05, 0.5, if i == 0 { 0.0 } else { 0.1 }, &mut m);
+        }
+        // turning at x 3 comes back to 2 after 8 s (not counted), 1 and 0 after over 30 s
+        assert_eq!(m.revisits, 2, "{m:?}");
+        assert!((m.revisit_m - 2.0).abs() < 0.11, "{}", m.revisit_m);
+    }
 
     #[test]
     fn short_stops_are_not_stalls() {

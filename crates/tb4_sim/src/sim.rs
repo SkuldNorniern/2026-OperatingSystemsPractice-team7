@@ -429,6 +429,7 @@ pub struct Sim {
     stalls: StallTracker,
     area_next: usize,
     drive: crate::drive::DriveTracker,
+    revisit: crate::metrics::RevisitTracker,
     log: Vec<(f64, String)>,
     pub keep_log: bool,
     wall: Instant,
@@ -484,6 +485,7 @@ impl Sim {
             stalls: StallTracker::default(),
             area_next: 0,
             drive: Default::default(),
+            revisit: Default::default(),
             log: Vec::new(),
             keep_log: false,
             wall: Instant::now(),
@@ -943,6 +945,7 @@ impl Sim {
         // bookkeeping
         let (v, w) = (self.robot.v, self.robot.w);
         self.m.distance += (after.x - before.x).hypot(after.y - before.y);
+        self.revisit.on_move(t, after.x, after.y, (after.x - before.x).hypot(after.y - before.y), &mut self.m);
         let motion = classify(v, w);
         self.drive.on_physics(dt, v, w, motion, (after.x - before.x).hypot(after.y - before.y), self.nav.p.mppi.vx_max);
         match motion {

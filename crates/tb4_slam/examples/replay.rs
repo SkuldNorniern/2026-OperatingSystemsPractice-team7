@@ -253,6 +253,8 @@ fn main() {
     let mut smoother = PoseSmoother::new(tau, jump_lin, jump_ang);
     let (mut next_tick, mut last_odom, mut published) = (None::<f64>, Pose2::default(), None::<Pose2>);
     let (mut hop, mut hop_yaw, mut lag, mut lag_yaw) = (Dist::default(), Dist::default(), Dist::default(), Dist::default());
+    // the same while turning fast (> 0.4 rad/s): the turn jitter the viewer shows
+    let (mut thop, mut thop_yaw, mut tlag_yaw) = (Dist::default(), Dist::default(), Dist::default());
     // the robot's own map pose correction at each update (what the viewer shows as a jump), by motion:
     // [still, driving straight, turning slowly, turning fast]; loop closures left out
     let mut corr = [(); 4].map(|_| (Dist::default(), Dist::default()));
@@ -287,10 +289,17 @@ fn main() {
                     let before = compose(prev, last_odom);
                     hop.add(robot.distance_to(before.x, before.y));
                     hop_yaw.add(wrap(robot.yaw - before.yaw).abs());
+                    if w.abs() > 0.4 {
+                        thop.add(robot.distance_to(before.x, before.y));
+                        thop_yaw.add(wrap(robot.yaw - before.yaw).abs());
+                    }
                 }
                 let want = compose(target, last_odom);
                 lag.add(robot.distance_to(want.x, want.y));
                 lag_yaw.add(wrap(robot.yaw - want.yaw).abs());
+                if w.abs() > 0.4 {
+                    tlag_yaw.add(wrap(robot.yaw - want.yaw).abs());
+                }
                 published = Some(p);
                 tick += TF_PERIOD;
             }
@@ -459,6 +468,7 @@ fn main() {
     let visible = hop.0.iter().zip(&hop_yaw.0).filter(|(p, y)| **p > 0.01 || **y > 0.005).count();
     println!("  published hop   {hop} m | yaw {hop_yaw} rad (per {TF_PERIOD} s tick, robot map pose), {visible} ticks > 1 cm or 0.005 rad");
     println!("  published lag   {lag} m | yaw {lag_yaw} rad");
+    println!("  turning hop     {thop} m | yaw {thop_yaw} rad | lag yaw {tlag_yaw} rad");
     println!("  map lost occ    all {lost_all} | after loop {lost_loop} | other {lost_other} | gained other {gained_other} | back other {back_other}");
     println!(
         "  final map       occ {occ} known {known} occ/known {:.4} | front-end match score {:.3}",

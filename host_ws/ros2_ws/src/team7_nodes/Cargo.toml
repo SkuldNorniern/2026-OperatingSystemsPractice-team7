@@ -17,7 +17,7 @@ tb4_explore = { path = "../../../../crates/tb4_explore" }
 tb4_markers = { path = "../../../../crates/tb4_markers" }
 tb4_scan = { path = "../../../../crates/tb4_scan" }
 tb4_planning = { path = "../../../../crates/tb4_planning" }
-tb4_control = { path = "../../../../crates/tb4_control" }
+tb4_control = { path = "../../../../crates/tb4_control", features = ["gpu"] }
 tb4_slam = { path = "../../../../crates/tb4_slam" }
 tb4_aruco = { path = "../../../../crates/tb4_aruco" }
 zune-jpeg = "0.5.15"                # decode compressed camera images

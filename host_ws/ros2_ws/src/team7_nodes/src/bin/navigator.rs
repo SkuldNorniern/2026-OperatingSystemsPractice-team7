@@ -342,6 +342,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         timing: [StageTime::default(); 4],
         timing_logged: Instant::now(),
     }));
+    match state.borrow().mppi.gpu_name() {
+        Some(gpu) => log_info!(&log, "mppi samples on the gpu: {gpu}"),
+        None => log_info!(&log, "mppi samples on the cpu"),
+    }
 
     let st = state.clone();
     let maps = node.subscribe::<OccupancyGrid>(&map_topic, QosProfile::default().reliable().transient_local())?;

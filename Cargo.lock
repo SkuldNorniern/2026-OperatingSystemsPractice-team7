@@ -18,6 +18,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ash"
+version = "0.38.0+1.3.281"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0bb44936d800fea8f016d7f2311c6a4f97aebd5dc86f09906139ec848cf3a46f"
+dependencies = [
+ "libloading",
+]
+
+[[package]]
 name = "aurea"
 version = "0.1.0"
 source = "git+https://github.com/SkuldNorniern/aurea?rev=2774261#2774261b6f72e4828ce532e404b5005f297a78e0"
@@ -334,10 +343,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
+name = "libloading"
+version = "0.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55"
+dependencies = [
+ "cfg-if",
+ "windows-link",
+]
+
+[[package]]
 name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "malloc_buf"
+version = "0.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "62bb907fe88d54d8d9ce32a3cceab4218ed2f6b7d35617cafe9adf84e43919cb"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "matrixmultiply"
@@ -452,6 +480,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "objc"
+version = "0.2.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "915b1b472bc21c53464d6c8461c9d3af805ba1ef837e1cac254428f4a77177b1"
+dependencies = [
+ "malloc_buf",
 ]
 
 [[package]]
@@ -622,6 +659,7 @@ name = "tb4_control"
 version = "0.1.0"
 dependencies = [
  "tb4_core",
+ "zengpu",
 ]
 
 [[package]]
@@ -979,6 +1017,70 @@ dependencies = [
  "syn 3.0.10",
  "synstructure",
 ]
+
+[[package]]
+name = "zen-window-handle"
+version = "0.1.0"
+source = "git+https://github.com/SkuldNorniern/ZenGPU?rev=1a622efe9d5ed6799f717d2ff9925c8db1a25342#1a622efe9d5ed6799f717d2ff9925c8db1a25342"
+
+[[package]]
+name = "zengpu"
+version = "0.2.0"
+source = "git+https://github.com/SkuldNorniern/ZenGPU?rev=1a622efe9d5ed6799f717d2ff9925c8db1a25342#1a622efe9d5ed6799f717d2ff9925c8db1a25342"
+dependencies = [
+ "log",
+ "zengpu-hal",
+ "zengpu-shader",
+ "zengpu-vulkan",
+]
+
+[[package]]
+name = "zengpu-hal"
+version = "0.2.0"
+source = "git+https://github.com/SkuldNorniern/ZenGPU?rev=1a622efe9d5ed6799f717d2ff9925c8db1a25342#1a622efe9d5ed6799f717d2ff9925c8db1a25342"
+dependencies = [
+ "zen-window-handle",
+]
+
+[[package]]
+name = "zengpu-shader"
+version = "0.2.0"
+source = "git+https://github.com/SkuldNorniern/ZenGPU?rev=1a622efe9d5ed6799f717d2ff9925c8db1a25342#1a622efe9d5ed6799f717d2ff9925c8db1a25342"
+dependencies = [
+ "zengpu-hal",
+ "zengpu-zsl",
+]
+
+[[package]]
+name = "zengpu-spv"
+version = "0.2.0"
+source = "git+https://github.com/SkuldNorniern/ZenGPU?rev=1a622efe9d5ed6799f717d2ff9925c8db1a25342#1a622efe9d5ed6799f717d2ff9925c8db1a25342"
+
+[[package]]
+name = "zengpu-vulkan"
+version = "0.2.0"
+source = "git+https://github.com/SkuldNorniern/ZenGPU?rev=1a622efe9d5ed6799f717d2ff9925c8db1a25342#1a622efe9d5ed6799f717d2ff9925c8db1a25342"
+dependencies = [
+ "ash",
+ "log",
+ "objc",
+ "zen-window-handle",
+ "zengpu-hal",
+ "zengpu-spv",
+]
+
+[[package]]
+name = "zengpu-zsl"
+version = "0.2.0"
+source = "git+https://github.com/SkuldNorniern/ZenGPU?rev=1a622efe9d5ed6799f717d2ff9925c8db1a25342#1a622efe9d5ed6799f717d2ff9925c8db1a25342"
+dependencies = [
+ "zengpu-zslc",
+]
+
+[[package]]
+name = "zengpu-zslc"
+version = "0.2.0"
+source = "git+https://github.com/SkuldNorniern/ZenGPU?rev=1a622efe9d5ed6799f717d2ff9925c8db1a25342#1a622efe9d5ed6799f717d2ff9925c8db1a25342"
 
 [[package]]
 name = "zerofrom"

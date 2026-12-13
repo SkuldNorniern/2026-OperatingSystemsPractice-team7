@@ -14,6 +14,8 @@ pub struct MppiParams {
     pub aw_max: f64,
     /// 0 = available parallelism
     pub threads: usize,
+    /// samples on the GPU (Vulkan, feature `gpu`); the CPU threads when there is none
+    pub gpu: bool,
     pub seed: u64,
     pub robot_radius: f64,
     pub path_resolution: f64,
@@ -120,6 +122,7 @@ impl Default for MppiParams {
             turn_step: 0.0,
             turn_hold: 0.5,
             smoothing: true,
+            gpu: false,
             v_deadband: 0.005,
             w_deadband: 0.01,
             goal_tolerance_xy: 0.10,
@@ -152,6 +155,10 @@ impl MppiParams {
             }
             "smoothing" => {
                 self.smoothing = x != 0.0;
+                return Ok(());
+            }
+            "gpu" => {
+                self.gpu = x != 0.0;
                 return Ok(());
             }
             "dt" => &mut self.dt,
@@ -265,6 +272,7 @@ impl MppiParams {
             samples: p.i64("mppi_samples", 1000) as usize,
             horizon: p.i64("mppi_horizon", 40) as usize,
             threads: p.i64("mppi_threads", 4) as usize,
+            gpu: p.bool("mppi_gpu", false),
             vx_max: p.f64("vx_max", 0.30),
             wz_max: p.f64("wz_max", 1.9),
             // the plan's accelerations: set them to what the velocity_smoother after the navigator lets through, or

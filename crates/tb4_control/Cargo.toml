@@ -8,3 +8,8 @@ license.workspace = true
 
 [dependencies]
 tb4_core = { path = "../tb4_core" }
+# MPPI samples on the GPU (Vulkan), see src/gpu.rs
+zengpu = { git = "https://github.com/SkuldNorniern/ZenGPU", rev = "1a622efe9d5ed6799f717d2ff9925c8db1a25342", default-features = false, features = ["vulkan"], optional = true }
+
+[features]
+gpu = ["dep:zengpu"]

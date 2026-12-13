@@ -73,6 +73,8 @@ pub struct Mppi {
     collided: Vec<bool>,
     traj: Vec<Pose2>,
     timing: Timing,
+    #[cfg(feature = "gpu")]
+    gpu: Option<std::sync::Arc<std::sync::Mutex<crate::gpu::GpuRollouts>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -213,9 +215,33 @@ impl Mppi {
             collided: Vec::new(),
             traj: Vec::new(),
             timing: Timing::default(),
+            #[cfg(feature = "gpu")]
+            gpu: None,
         };
+        m.open_gpu();
         m.reset();
         m
+    }
+
+    /// the GPU when `params.gpu` asks for one and there is one; None keeps the CPU threads
+    fn open_gpu(&mut self) {
+        #[cfg(feature = "gpu")]
+        {
+            if !self.params.gpu {
+                self.gpu = None;
+            } else if self.gpu.is_none() {
+                self.gpu = crate::gpu::GpuRollouts::open().map(|g| std::sync::Arc::new(std::sync::Mutex::new(g)));
+            }
+        }
+    }
+
+    /// the GPU the samples run on, None on the CPU
+    pub fn gpu_name(&self) -> Option<String> {
+        #[cfg(feature = "gpu")]
+        if let Some(g) = &self.gpu {
+            return g.lock().ok().map(|g| g.name().to_owned());
+        }
+        None
     }
 
     pub fn params(&self) -> &MppiParams {
@@ -225,6 +251,7 @@ impl Mppi {
     /// keeps the path; clears warm start and state
     pub fn set_params(&mut self, params: MppiParams) {
         self.params = params;
+        self.open_gpu();
         let pts = std::mem::take(&mut self.path.pts);
         self.path = RefPath::new(&pts, self.params.path_resolution, self.params.heading_lookahead);
         self.reset();
@@ -526,9 +553,20 @@ impl Mppi {
         let per = k.div_ceil(threads);
         let mut u_new = vec![Control::ZERO; h];
         let mut best_cost = 0.0;
+        #[cfg(feature = "gpu")]
+        let mut gpu = self.gpu.clone().filter(|_| hi > lo);
+        #[cfg(not(feature = "gpu"))]
+        let gpu: Option<()> = None;
         for it in 0..p.iterations.max(1) {
             let ctx = Ctx { u: &self.u, iter: it as u64, ..base };
-            if threads <= 1 {
+            #[cfg(feature = "gpu")]
+            if let Some(g) = &gpu
+                && gpu_rollout(g, &ctx, it == 0, &mut self.costs, &mut self.collided).is_err()
+            {
+                gpu = None;
+            }
+            if gpu.is_some() {
+            } else if threads <= 1 {
                 ctx.run(0, &mut self.ctrl, &mut self.costs, &mut self.collided);
             } else {
                 let ctx = &ctx;
@@ -559,27 +597,52 @@ impl Mppi {
                 return Command::stop(false, false, cmin);
             }
             u_new.fill(Control::ZERO);
-            let mut wsum = 0.0;
-            for (c, seq) in self.costs.iter().zip(self.ctrl.chunks(h)) {
-                let w = (-(c - cmin) / p.temperature).exp();
-                if w < 1e-12 {
-                    continue;
-                }
-                wsum += w;
-                for (u, s) in u_new.iter_mut().zip(seq) {
-                    u.v += w * s.v;
-                    u.w += w * s.w;
+            #[cfg(feature = "gpu")]
+            if let Some(g) = &gpu {
+                let w: Vec<f64> = self.costs.iter().map(|c| (-(c - cmin) / p.temperature).exp()).collect();
+                let wsum: f64 = w.iter().filter(|w| **w >= 1e-12).sum();
+                let wts: Vec<f32> = w.iter().map(|w| if *w >= 1e-12 { (w / wsum) as f32 } else { 0.0 }).collect();
+                match g.lock().map_err(|_| ()).and_then(|mut g| g.weighted(&wts).map_err(|_| ())) {
+                    Ok(v) => u_new.copy_from_slice(&v[..h]),
+                    Err(()) => {
+                        self.gpu = None;
+                        return Command::stop(false, true, cmin);
+                    }
                 }
             }
-            for u in u_new.iter_mut() {
-                u.v /= wsum;
-                u.w /= wsum;
+            if gpu.is_none() {
+                let mut wsum = 0.0;
+                for (c, seq) in self.costs.iter().zip(self.ctrl.chunks(h)) {
+                    let w = (-(c - cmin) / p.temperature).exp();
+                    if w < 1e-12 {
+                        continue;
+                    }
+                    wsum += w;
+                    for (u, s) in u_new.iter_mut().zip(seq) {
+                        u.v += w * s.v;
+                        u.w += w * s.w;
+                    }
+                }
+                for u in u_new.iter_mut() {
+                    u.v /= wsum;
+                    u.w /= wsum;
+                }
             }
             if p.smoothing {
                 savgol(&mut u_new, start.control());
             }
             relimit(&mut u_new, start.control(), p, v_lo, v_hi);
             if df.is_some_and(|df| collides(&start.pose, &u_new, p, df, collide_r)) {
+                #[cfg(feature = "gpu")]
+                if let Some(g) = &gpu {
+                    match g.lock().map_err(|_| ()).and_then(|mut g| g.sequence(kbest).map_err(|_| ())) {
+                        Ok(v) => self.ctrl[kbest * h..(kbest + 1) * h].copy_from_slice(&v[..h]),
+                        Err(()) => {
+                            self.gpu = None;
+                            return Command::stop(false, true, cmin);
+                        }
+                    }
+                }
                 u_new.copy_from_slice(&self.ctrl[kbest * h..(kbest + 1) * h]);
                 relimit(&mut u_new, start.control(), p, v_lo, v_hi);
             }
@@ -605,6 +668,84 @@ impl Mppi {
         }
         Command { v: c.v, w: c.w, goal_reached: false, best_cost, collision_free: true }
     }
+}
+
+/// `Ctx::run` for every sample on the GPU: costs and collisions back, the controls stay there
+#[cfg(feature = "gpu")]
+fn gpu_rollout(
+    g: &std::sync::Mutex<crate::gpu::GpuRollouts>,
+    c: &Ctx<'_>,
+    upload_field: bool,
+    costs: &mut [f64],
+    collided: &mut [bool],
+) -> Result<(), ()> {
+    use crate::gpu::{PATH_STRIDE, PRM_LEN, RolloutIn};
+    let mut g = g.lock().map_err(|_| ())?;
+    let p = c.p;
+    if upload_field && let Some(df) = c.df {
+        g.set_field(df.meta.width, df.meta.height, &df.dist).map_err(|_| ())?;
+    }
+    let flag = |b: bool| if b { 1.0 } else { 0.0 };
+    let (res, ox, oy) = c.df.map_or((1.0, 0.0, 0.0), |df| (df.meta.resolution, df.meta.origin_x, df.meta.origin_y));
+    let prm: [f64; PRM_LEN] = [
+        c.start.pose.x,
+        c.start.pose.y,
+        c.start.pose.yaw,
+        c.start.v,
+        c.start.w,
+        p.dt,
+        p.noise_v,
+        p.noise_w,
+        c.v_lo,
+        c.v_hi,
+        p.vx_min,
+        p.vx_max,
+        p.wz_max,
+        p.ax_max * p.dt,
+        p.aw_max * p.dt,
+        1.0 / (p.ax_max * p.dt),
+        1.0 / (p.aw_max * p.dt),
+        c.collide_r,
+        p.robot_radius + p.inflation,
+        p.inflation,
+        c.follow.0,
+        c.follow.1,
+        c.s_follow,
+        c.goal.0,
+        c.goal.1,
+        c.goal_yaw,
+        flag(c.path_active),
+        flag(c.angle_active),
+        flag(c.goal_active),
+        flag(c.heading_active),
+        flag(c.df.is_some()),
+        res,
+        ox,
+        oy,
+        p.path_distance_weight,
+        p.path_angle_weight,
+        p.goal_weight,
+        p.goal_heading_weight,
+        p.obstacle_weight,
+        p.smoothness_weight,
+        p.twirl_weight,
+        p.prefer_forward_weight,
+        p.path_follow_weight,
+        p.collision_cost,
+        p.deadband_v,
+        p.deadband_w,
+        DEADBAND_COST,
+    ];
+    let prm = prm.map(|v| v as f32);
+    let u: Vec<f32> = c.u.iter().flat_map(|u| [u.v as f32, u.w as f32]).collect();
+    let mut path = Vec::with_capacity((c.hi - c.lo) * PATH_STRIDE);
+    for j in c.lo..c.hi {
+        let (pt, aim) = (c.path.pts[j], c.path.pts[c.path.ahead[j]]);
+        path.extend([pt.0, pt.1, aim.0, aim.1, c.path.s[j]].map(|v| v as f32));
+    }
+    let seed = (p.seed as u32) ^ (c.step as u32).wrapping_mul(0x9E37_79B9) ^ (c.iter as u32).wrapping_mul(0x85EB_CA6B);
+    let r = RolloutIn { prm: &prm, u: &u, path: &path, n: costs.len() as u32, h: c.u.len() as u32, seed };
+    g.rollout(&r, costs, collided).map_err(|_| ())
 }
 
 fn relimit(u: &mut [Control], mut prev: Control, p: &MppiParams, v_lo: f64, v_hi: f64) {
@@ -650,7 +791,7 @@ mod rotate_clearance_tests {
     use tb4_core::{Cell, Grid, GridMeta};
 
     // wall at x = -0.275 (cell column 14 centre), spanning y in [-0.5, 0.5]
-    fn wall_behind() -> DistanceField {
+    pub(super) fn wall_behind() -> DistanceField {
         let meta = GridMeta { width: 120, height: 60, resolution: 0.05, origin_x: -1.0, origin_y: -1.5 };
         let mut g = Grid::filled(meta, 0);
         for cy in 20..40 {
@@ -779,5 +920,112 @@ mod deadband_tests {
         // linear band does not touch a pure turn
         let lin = MppiParams { deadband_v: 0.1, ..base.clone() };
         assert_eq!(cost_of(&lin, &path, 0.0, 0.05), off);
+    }
+
+    /// sample 0 (no noise) costs the same on the GPU as on the CPU, every critic on and off; skipped without a GPU
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn gpu_sample_zero_costs_as_the_cpu() {
+        let Some(g) = crate::gpu::GpuRollouts::open() else {
+            eprintln!("no Vulkan GPU, skipped");
+            return;
+        };
+        let g = std::sync::Mutex::new(g);
+        let p = MppiParams { samples: 256, deadband_v: 0.05, deadband_w: 0.1, ..MppiParams::default() };
+        let path = RefPath::new(&[(0.0, 0.0), (1.0, 0.3), (2.0, -0.2), (3.0, 0.5)], p.path_resolution, p.heading_lookahead);
+        let df = super::rotate_clearance_tests::wall_behind();
+        // a turn toward the wall at x = -0.3: the far samples get into its cost band
+        let u: Vec<Control> = (0..p.horizon).map(|t| Control::new(0.2, 0.4 - 0.02 * t as f64)).collect();
+        let starts = [
+            RobotState { pose: Pose2::new(0.0, 0.0, 0.3), v: 0.1, w: 0.2 },
+            RobotState { pose: Pose2::new(0.2, -0.1, 2.8), v: 0.0, w: 0.0 },
+        ];
+        let flags = [(true, true, false, false), (false, true, true, true), (true, false, true, false), (false, false, false, true)];
+        for start in starts {
+            for (path_active, angle_active, goal_active, heading_active) in flags {
+                for df in [None, Some(&df)] {
+                    let ctx = Ctx {
+                        p: &p,
+                        path: &path,
+                        u: &u,
+                        start,
+                        v_lo: p.vx_min,
+                        v_hi: p.vx_max,
+                        step: 3,
+                        iter: 0,
+                        lo: 2,
+                        hi: path.pts.len() - 3,
+                        follow: (1.2, 0.1),
+                        path_active,
+                        s_follow: 1.4,
+                        goal: (3.0, 0.5),
+                        goal_yaw: 1.0,
+                        goal_active,
+                        heading_active,
+                        angle_active,
+                        collide_r: p.robot_radius,
+                        df,
+                    };
+                    let mut out = vec![Control::ZERO; p.horizon];
+                    let (cpu, cpu_col) = ctx.sample(0, &mut out);
+                    let mut costs = vec![0.0; p.samples];
+                    let mut col = vec![false; p.samples];
+                    gpu_rollout(&g, &ctx, true, &mut costs, &mut col).unwrap();
+                    assert_eq!(col[0], cpu_col);
+                    assert!((costs[0] - cpu).abs() <= 1e-3 * cpu.abs().max(1.0), "gpu {} cpu {cpu}", costs[0]);
+                    // the noisy samples spread around it
+                    assert!(costs.iter().any(|c| (c - cpu).abs() > 1e-3));
+                }
+            }
+        }
+        // sample 0's controls come back as sent
+        let mut g = g.into_inner().unwrap();
+        let seq = g.sequence(0).unwrap();
+        assert!(seq.iter().zip(&u).all(|(a, b)| (a.v - b.v).abs() < 1e-6 && (a.w - b.w).abs() < 1e-6));
+        // the weighted mean: half of sample 0 and half of sample 200 (in another chunk)
+        let mut wts = vec![0.0f32; p.samples];
+        (wts[0], wts[200]) = (0.5, 0.5);
+        let s200 = g.sequence(200).unwrap();
+        let mean = g.weighted(&wts).unwrap();
+        for t in 0..p.horizon {
+            assert!((mean[t].v - 0.5 * (seq[t].v + s200[t].v)).abs() < 1e-5);
+            assert!((mean[t].w - 0.5 * (seq[t].w + s200[t].w)).abs() < 1e-5);
+        }
+    }
+
+    /// on the GPU, a long horizon drives round a pillar to the goal without touching it
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn gpu_mppi_drives_round_a_pillar() {
+        use tb4_core::{Cell, Grid, GridMeta};
+        let p = MppiParams { samples: 4000, horizon: 80, gpu: true, ..MppiParams::default() };
+        let mut m = Mppi::new(p.clone());
+        if m.gpu_name().is_none() {
+            eprintln!("no Vulkan GPU, skipped");
+            return;
+        }
+        let meta = GridMeta { width: 160, height: 120, resolution: 0.05, origin_x: -1.0, origin_y: -3.0 };
+        let mut g = Grid::filled(meta, 0);
+        for cy in 54..62 {
+            for cx in 48..56 {
+                g.set(Cell { x: cx, y: cy }, 100);
+            }
+        }
+        let df = DistanceField::from_grid(&g, 65, false);
+        // straight through the pillar at (1.6, 0): MPPI goes round it
+        m.set_path(&[(0.0, 0.0), (3.5, 0.0)], None);
+        let mut s = RobotState::default();
+        let mut min_clear = f64::INFINITY;
+        for _ in 0..1500 {
+            let c = m.compute(&s, Some(&df));
+            if c.goal_reached {
+                assert!(min_clear >= p.robot_radius, "{min_clear}");
+                assert!(m.gpu_name().is_some(), "fell back to the CPU");
+                return;
+            }
+            s = crate::model::simulate(&s, c.control(), p.dt);
+            min_clear = min_clear.min(df.at(s.pose.x, s.pose.y) as f64);
+        }
+        panic!("not at the goal: {:?}", s.pose);
     }
 }

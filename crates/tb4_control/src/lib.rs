@@ -1,3 +1,5 @@
+#[cfg(feature = "gpu")]
+mod gpu;
 mod model;
 mod mppi;
 mod params;

@@ -100,7 +100,7 @@ if [ "$STOCK" = true ]; then
   LAUNCH_ARGS=(use_sim_time:=false)
 fi
 LAUNCH_ARGS+=(${EXTRA[@]+"${EXTRA[@]}"})
-# --experiment NAME: a file in config/experiments (default-off features); none = the committed defaults
+# --experiment NAME[,NAME]: files in config/experiments (default-off features), in order; none = the committed defaults
 if [ -n "${EXPERIMENT:-}" ]; then LAUNCH_ARGS+=("experiment:=$EXPERIMENT"); echo "[*] experiment: $EXPERIMENT"; fi
 # --viz replaces RViz unless rviz:= was given
 if [ "$VIZ" = true ] && ! printf '%s\n' ${EXTRA[@]+"${EXTRA[@]}"} | grep -q '^rviz:='; then

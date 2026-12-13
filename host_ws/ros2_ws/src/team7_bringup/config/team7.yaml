@@ -262,7 +262,7 @@ slam:
     resolution: 0.04  # m. 0.04 vs 0.05 on 3 bags: SLAM mean 11 -> 15 ms, worst 66 -> 75 ms, same pose accuracy; finer planning near obstacles. 0.025 was 3x slower
     min_travel_dist: 0.1
     loop_prefer_oldest: false  # loop edge to oldest keyframe in radius, matched on its own scans
-    min_travel_yaw: 0.03     # rad, was 0.1. 7 bags of 12-12: fast-turn correction p95 6.4 -> 4.7 cm, 1.57 -> 1.25 deg, 2x the scans at 18 ms
+    min_travel_yaw: 0.1
     max_range: 10.0          # was 8.0, matches scan_filter
     map_publish_period: 1.0  # s, an unchanged map is repeated this often; a changed one goes out at once (map_min_period)
     map_odom_scan_stamp: 0.0  # 1.0 = stamp map->odom with the scan time (test on replay first); 0.0 = current live behaviour

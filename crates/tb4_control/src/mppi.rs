@@ -7,6 +7,9 @@ use crate::params::MppiParams;
 use crate::path::RefPath;
 use crate::rng::Rng;
 
+/// the follow point sits at least this many times the horizon's full-speed reach ahead
+const FOLLOW_PAST_REACH: f64 = 1.15;
+
 /// cost added to a sample whose mean speed is inside a deadband band (see `MppiParams::deadband_v`)
 const DEADBAND_COST: f64 = 1.0;
 
@@ -472,7 +475,9 @@ impl Mppi {
         let clear = |i: usize, margin: f64| df.is_none_or(|df| df.at(path.pts[i].0, path.pts[i].1) as f64 >= margin);
         // blocked local path: drop path-shape critics, score arc-length progress to a free point past it
         let blocked = (idx..hi).any(|i| !clear(i, collide_r));
-        let mut fi = path.index_at(s_r + p.follow_lookahead);
+        // past what the horizon reaches at full speed: a follow point inside it pulls a long horizon back to it
+        let follow_ahead = p.follow_lookahead.max(FOLLOW_PAST_REACH * p.vx_max * h as f64 * p.dt);
+        let mut fi = path.index_at(s_r + follow_ahead);
         if blocked {
             while fi + 1 < path.pts.len() && !clear(fi, p.robot_radius + 0.5 * p.inflation) {
                 fi += 1;

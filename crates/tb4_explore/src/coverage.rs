@@ -122,6 +122,9 @@ pub struct CoverageParams {
     /// a wall cell only counts as seen if the camera met it at most this far off its normal (rad);
     /// a marker seen edge-on does not decode
     pub max_incidence: f64,
+    /// reading distance off the normal is range * cos(incidence)^this: 1 = apparent width only, the live bags of
+    /// 12-12 fit 1.25 (a kite, ~9 m head-on and ~4 m at 60 deg)
+    pub incidence_power: f64,
     /// rad, half the camera image's field of view (atan(width / 2 / fx)); with `marker_half_width` a wall cell
     /// only counts as seen when a marker centred on it fits inside the image: near a wall the edge of the
     /// cone is not readable. 0 = off. Calibrated 2026-12-03: 600 px preview, fx 482, 0.555 rad (31.8 deg);
@@ -189,6 +192,7 @@ impl Default for CoverageParams {
             floor_square: 0.0,
             floor_min_cells: 300,
             max_incidence: 1.05,
+            incidence_power: 1.0,
             image_half_fov: 0.0,
             marker_half_width: 0.05,
             min_view_depth: 0.0,
@@ -775,7 +779,7 @@ impl Coverage {
                 };
                 #[cfg(test)]
                 let cos_inc = if p.plain_range { 1.0 } else { cos_inc };
-                if cos_inc < p.max_incidence.cos() || hit.range > p.range * cos_inc {
+                if cos_inc < p.max_incidence.cos() || hit.range > p.reach(cos_inc) {
                     continue;
                 }
                 if !readable_in_image(hit.range, a - pose.2, p) || hit.range * (a - pose.2).cos() > blur_depth {
@@ -1040,7 +1044,7 @@ impl Coverage {
                     && !self.is_seen(g, c)
                     && wall_direction(g, (h.x + dx * 1e-3, h.y + dy * 1e-3), p.occupied_threshold)
                         .map(|(wx, wy)| (dx * wy - dy * wx).abs())
-                        .is_some_and(|cos_inc| cos_inc >= p.max_incidence.cos() && h.range <= p.range * cos_inc)
+                        .is_some_and(|cos_inc| cos_inc >= p.max_incidence.cos() && h.range <= p.reach(cos_inc))
                 {
                     *s += LOOK_WALL;
                 }
@@ -1318,7 +1322,7 @@ fn viewpoint_facing(
             let d = dx.hypot(dy);
             if let Some((wx, wy)) = along {
                 let cos_inc = ((dx * wy - dy * wx) / d).abs();
-                if cos_inc < min_cos || d > p.range * cos_inc {
+                if cos_inc < min_cos || d > p.reach(cos_inc) {
                     continue;
                 }
             }
@@ -1345,6 +1349,11 @@ const LOOK_WALL: usize = 6;
 const LOOK_FLOOR_STEP: f64 = 0.2;
 
 impl CoverageParams {
+    /// m, how far a marker reads at this cos of the incidence
+    pub fn reach(&self, cos_inc: f64) -> f64 {
+        self.range * cos_inc.powf(self.incidence_power)
+    }
+
     /// the explorer node's camera coverage (team7.yaml `explorer`, camera_* and view_* keys, same defaults)
     pub fn from_params(p: &impl tb4_core::ParamGet) -> Self {
         CoverageParams {
@@ -1354,6 +1363,7 @@ impl CoverageParams {
             view_min_standoff: p.f64("view_min_standoff", 0.6),
             max_cluster_cells: p.i64("view_max_cells", 32) as usize,
             max_incidence: p.f64("camera_max_incidence", 1.05),
+            incidence_power: p.f64("camera_incidence_power", 1.0),
             plain_wall_length: p.f64("plain_wall_length", 0.0),
             glance_range: p.f64("glance_range", 4.0),
             glance_incidence: p.f64("glance_incidence", 1.2),
@@ -2027,5 +2037,16 @@ mod tests {
         assert_eq!(cov.unseen_bins(&g, free).len(), 8);
         // and nothing is recorded before any update
         assert_eq!(Coverage::new().bins_seen(&g, Cell { x: 20, y: 20 }), 0);
+    }
+
+    #[test]
+    fn the_kite_keeps_head_on_reach_and_trims_oblique() {
+        let kite = CoverageParams { range: 8.0, incidence_power: 1.25, ..Default::default() };
+        let plain = CoverageParams { range: 8.0, ..Default::default() };
+        assert_eq!(kite.reach(1.0), 8.0);
+        // 60 deg: 8 * 0.5^1.25 = 3.4 m, the bags read ~4 m there; plain cos says 4 m
+        assert!((kite.reach(0.5) - 3.36).abs() < 0.01);
+        assert!(kite.reach(0.5) < plain.reach(0.5));
+        assert!(kite.reach(30f64.to_radians().cos()) > 6.0);
     }
 }

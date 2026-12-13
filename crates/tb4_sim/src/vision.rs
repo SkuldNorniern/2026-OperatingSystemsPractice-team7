@@ -105,7 +105,8 @@ mod tests {
         let mut w = World::new("t", [0.0, 0.0, 6.0, 4.0], Pose2::new(1.0, 2.0, 0.0));
         w.rect(0.0, 0.0, 6.0, 4.0);
         w.marker(7, (6.0, 2.0), 0.25, (-1.0, 0.0), 0.2);
-        let cam = CameraParams::default();
+        // the 600 px preview this test was written for
+        let cam = CameraParams { fx: 482.0, ..CameraParams::default() };
         let vp = VisionParams { bearing_sigma: 0.0, pnp_sigma: 0.0, p_detect: 1.0, ..Default::default() };
         let truth = Pose2::new(4.0, 2.0, 0.0);
         // estimate 0.5 m off in y and turned by 0.1 rad: the observation carries the estimate's error

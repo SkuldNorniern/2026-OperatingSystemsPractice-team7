@@ -85,8 +85,8 @@ pub fn scan(world: &World, pose: Pose2, p: &LidarParams, rng: &mut Rng) -> Scan 
 #[derive(Debug, Clone)]
 pub struct CameraParams {
     pub rate_hz: f64,
-    /// focal length (px) of the preview: 600 x 600 on the robot (explorer log "camera 600x600"); was 250 x 250 (fx 201),
-    /// which made the explorer's fitted coverage 0.8 m against the robot's 1.92 m
+    /// focal length (px) of the preview: 1056 x 1056 on the robot since 12-12 (explorer log "camera 1056x1056", half
+    /// fov 31.9 deg), fx 848. Was 482 for the 600 px preview, and 250 px (fx 201) before that
     pub fx: f64,
     pub hfov: f64,
     pub vfov: f64,
@@ -112,13 +112,14 @@ impl Default for CameraParams {
     fn default() -> Self {
         Self {
             rate_hz: 15.0,
-            fx: 482.0,
+            fx: 848.0,
             hfov: 63.8f64.to_radians(),
             vfov: 63.8f64.to_radians(),
             offset_x: 0.1,
             height: 0.25,
             max_incidence: 60f64.to_radians(),
-            // 0.1 m markers read to 2.5 m (team7.yaml camera_range: 723 of 20261209_182658 decoded to 3-5 m), 19 px
+            // 19 px: 0.2 m markers head-on to 8.9 m at fx 848, as 7 live bags of 12-12 (decoded to ~9 m within 30 deg
+            // of the normal, ~4 m at 60 deg: range ~ 8.9 cos(incidence))
             min_side_px: 19.0,
             detect_min_side_px: 13.0,
             exposure: 0.01,
@@ -232,7 +233,7 @@ mod tests {
     #[test]
     fn marker_readable_head_on_within_range_only() {
         let w = room();
-        let p = CameraParams::default();
+        let p = CameraParams { fx: 482.0, ..CameraParams::default() };
         // 10 cm marker: 482 * 0.1 / 19 = 2.54 m head-on limit
         let near = view_marker(&w, Pose2::new(4.5, 2.0, 0.0), &w.markers[0], &p).unwrap();
         assert!((near.side_px - 482.0 * 0.1 / 1.4).abs() < 1e-6);

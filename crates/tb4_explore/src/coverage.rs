@@ -125,6 +125,10 @@ pub struct CoverageParams {
     /// reading distance off the normal is range * cos(incidence)^this: 1 = apparent width only, the live bags of
     /// 12-12 fit 1.25 (a kite, ~9 m head-on and ~4 m at 60 deg)
     pub incidence_power: f64,
+    /// m, the camera's reading area is a rhombus: the cone widens to `rhombus_wide` ahead, then narrows straight to
+    /// a tip at `rhombus_tip` (12-12 bags: far markers read only near the image centre). 0 = a plain cone to `range`
+    pub rhombus_wide: f64,
+    pub rhombus_tip: f64,
     /// rad, half the camera image's field of view (atan(width / 2 / fx)); with `marker_half_width` a wall cell
     /// only counts as seen when a marker centred on it fits inside the image: near a wall the edge of the
     /// cone is not readable. 0 = off. Calibrated 2026-12-03: 600 px preview, fx 482, 0.555 rad (31.8 deg);
@@ -193,6 +197,8 @@ impl Default for CoverageParams {
             floor_min_cells: 300,
             max_incidence: 1.05,
             incidence_power: 1.0,
+            rhombus_wide: 0.0,
+            rhombus_tip: 0.0,
             image_half_fov: 0.0,
             marker_half_width: 0.05,
             min_view_depth: 0.0,
@@ -731,10 +737,11 @@ impl Coverage {
                     self.glanced.insert(k);
                 }
             }
-            let hit = hit.filter(|h| h.range <= p.range);
+            let along = p.ray_reach(a - pose.2);
+            let hit = hit.filter(|h| h.range <= along);
             // the camera does not see through unknown cells or a lidar hole in a wall: a wall the map does not
             // have yet, or has with gaps, cleared the fog behind it
-            let lim = view_limit(g, (cx, cy), a, hit.as_ref().map_or(p.range, |h| h.range), p.occupied_threshold);
+            let lim = view_limit(g, (cx, cy), a, hit.as_ref().map_or(along, |h| h.range), p.occupied_threshold);
             let hit = hit.filter(|h| lim + LIMIT_SLACK_CELLS * g.meta.resolution >= h.range);
             // straight ahead: a box side counts from here (no incidence rule, a small box has no wall direction)
             if p.object_axis > 0.0
@@ -763,7 +770,7 @@ impl Coverage {
                 continue;
             }
             // the floor this ray crossed, to the wall or as far as a marker could be read
-            let reach = hit.as_ref().map_or(p.range, |h| h.range.min(p.range)).min(lim);
+            let reach = hit.as_ref().map_or(along, |h| h.range.min(along)).min(lim);
             let step = 0.5 * g.meta.resolution;
             let mut d = 0.0;
             while d < reach {
@@ -993,7 +1000,8 @@ impl Coverage {
                 let mid = (unseen.iter().map(|p| p.0).sum::<f64>() / n, unseen.iter().map(|p| p.1).sum::<f64>() / n);
                 let c = *unseen.iter().min_by(|a, b| d2(**a, mid).total_cmp(&d2(**b, mid))).unwrap();
                 // floor is read anywhere in the cone up to the camera's range: stand well inside it
-                let rings = [0.5 * p.range, 0.35 * p.range, 0.7 * p.range];
+                let r = p.view_range();
+                let rings = [0.5 * r, 0.35 * r, 0.7 * r];
                 if let Some(v) = viewpoint(g, &clearance, c, robot, unseen.len(), p, &rings, None, true) {
                     out.push(v);
                 }
@@ -1139,7 +1147,7 @@ const PATROL_TRIES: usize = 50;
 /// patrol viewpoint rings: marker reading distance (80 % and 90 % of `range`), never closer than the
 /// view standoff; empty when the standoff already is past the reading distance
 fn patrol_rings(p: &CoverageParams) -> Vec<f64> {
-    [0.8, 0.9].iter().map(|f| f * p.range).filter(|r| *r >= p.standoff).collect()
+    [0.8, 0.9].iter().map(|f| f * p.view_range()).filter(|r| *r >= p.standoff).collect()
 }
 
 /// unit direction along the wall at `pt`: principal axis of the occupied cells within 2 cells.
@@ -1387,6 +1395,23 @@ impl CoverageParams {
         self.range * cos_inc.powf(self.incidence_power)
     }
 
+    /// m, how far the camera reads along a ray `bearing` rad off its axis: the rhombus, or `range`
+    pub fn ray_reach(&self, bearing: f64) -> f64 {
+        if self.rhombus_tip <= self.rhombus_wide || self.rhombus_wide <= 0.0 {
+            return self.range;
+        }
+        let w = self.rhombus_wide * self.half_fov.tan();
+        let t = bearing.abs().tan();
+        // along the axis where the ray leaves the far edge, (wide, w) to (tip, 0)
+        let x = w * self.rhombus_tip / (w + t * (self.rhombus_tip - self.rhombus_wide));
+        (x / bearing.cos()).min(self.range)
+    }
+
+    /// m, the distance view rings stand against: 0.75 of the rhombus tip, `range` without one
+    pub fn view_range(&self) -> f64 {
+        if self.rhombus_tip > 0.0 { (0.75 * self.rhombus_tip).min(self.range) } else { self.range }
+    }
+
     /// the explorer node's camera coverage (team7.yaml `explorer`, camera_* and view_* keys, same defaults)
     pub fn from_params(p: &impl tb4_core::ParamGet) -> Self {
         CoverageParams {
@@ -1397,6 +1422,8 @@ impl CoverageParams {
             max_cluster_cells: p.i64("view_max_cells", 32) as usize,
             max_incidence: p.f64("camera_max_incidence", 1.05),
             incidence_power: p.f64("camera_incidence_power", 1.0),
+            rhombus_wide: p.f64("camera_rhombus_wide", 0.0),
+            rhombus_tip: p.f64("camera_rhombus_tip", 0.0),
             plain_wall_length: p.f64("plain_wall_length", 0.0),
             glance_range: p.f64("glance_range", 4.0),
             glance_incidence: p.f64("glance_incidence", 1.2),
@@ -2126,5 +2153,17 @@ mod tests {
         // mapped later as floor: it was never in sight
         g.set(Cell { x: 65, y: 40 }, 0);
         assert_eq!(cov.fog_at(&g, Cell { x: 65, y: 40 }, p.occupied_threshold), 100);
+    }
+
+    #[test]
+    fn the_rhombus_is_widest_mid_way_and_pointed_far() {
+        let p = CoverageParams { range: 8.8, half_fov: 0.47, rhombus_wide: 4.6, rhombus_tip: 8.0, ..Default::default() };
+        assert!((p.ray_reach(0.0) - 8.0).abs() < 1e-9);
+        // the cone's edge ray meets the widest point
+        assert!((p.ray_reach(0.47) * 0.47f64.cos() - 4.6).abs() < 1e-9);
+        // half way out to the edge: between the two
+        let mid = p.ray_reach(0.235) * 0.235f64.cos();
+        assert!(mid > 4.6 && mid < 8.0, "{mid}");
+        assert_eq!(CoverageParams { range: 6.0, ..Default::default() }.ray_reach(0.3), 6.0);
     }
 }

@@ -103,8 +103,11 @@ pub fn perfect_pose_slam(mut p: SlamParams) -> SlamParams {
 }
 
 impl SimConfig {
-    /// team7.yaml parameters in `world`
-    pub fn team7(world: World) -> Self {
+    /// team7.yaml parameters in `world`, its markers printed at the course size
+    pub fn team7(mut world: World) -> Self {
+        for m in world.markers.iter_mut().chain(world.decoys.iter_mut()) {
+            m.size = COURSE_MARKER_SIZE;
+        }
         Self {
             world,
             seed: 1,
@@ -125,6 +128,8 @@ impl SimConfig {
             // frames turning faster than the mapper's max_turn_rate are dropped
             vision: VisionParams {
                 max_turn_rate: crate::team7_section("marker_mapper").f64("max_turn_rate", 0.3),
+                // the detector is launched with marker_size 0.20 (team7.launch.py)
+                assumed_size: COURSE_MARKER_SIZE,
                 ..VisionParams::default()
             },
             locate: team7_locate_params(),
@@ -138,6 +143,10 @@ impl SimConfig {
         }
     }
 }
+
+/// m, marker side on the course since 12-12 (live PnP / true range 1.02 with the detector at 0.20); the worlds
+/// were drawn with 10 cm. `--set marker_size=0.1` for the old prints
+pub const COURSE_MARKER_SIZE: f64 = 0.2;
 
 /// team7.yaml marker_mapper visit_radius (m)
 const VISIT_RADIUS: f64 = 0.85;

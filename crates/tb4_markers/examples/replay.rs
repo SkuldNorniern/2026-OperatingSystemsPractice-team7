@@ -140,6 +140,8 @@ fn main() {
     let mut tr = Tracker::new(tp);
     let mut first_confirm: BTreeMap<i64, usize> = BTreeMap::new();
     let mut per_id: BTreeMap<i64, usize> = BTreeMap::new();
+    // confirmed after the last observation of each id: a later drop prints "lost"
+    let mut shown: BTreeMap<i64, bool> = BTreeMap::new();
     // [ray, pnp/scaled]: (views, in mapped free space, within 0.6 m of the camera)
     let mut placed = [(0usize, 0usize, 0usize); 2];
     for (k, o) in obs.iter().enumerate() {
@@ -158,6 +160,23 @@ fn main() {
                 println!("free-space view id {} {:?} d {d:.2} pnp {:.2} free run {run:.2}", o.id, e.source, o.pnp_range * h);
             }
         }
+        // FOLLOW=id: that id's follow ratio and confirmation after each of its observations
+        if std::env::var("FOLLOW").ok().and_then(|v| v.parse::<i64>().ok()) == Some(o.id) {
+            let est = tr.estimates(o.id);
+            let fr = tb4_markers::follow_ratio(est);
+            let c = tr.target(o.id).is_some_and(|t| t.confirmed);
+            let last = est.last().map(|e| format!("({:.2}, {:.2}) {:?} range {:.2}", e.x, e.y, e.source, e.range)).unwrap_or_default();
+            let tri = tb4_markers::triangulate_robust(est, 0.1).map(|t| {
+                let resid: Vec<f64> = est.iter().map(|e| ((t.x - e.x) * e.dir.1 - (t.y - e.y) * e.dir.0).abs()).collect();
+                format!("tri ({:.2}, {:.2}) spread {:.1} deg resid max {:.2}", t.x, t.y, t.spread.to_degrees(), resid.iter().fold(0.0f64, |a, &b| a.max(b)))
+            });
+            println!("follow obs {k} views {} ratio {} confirmed {c} last {last} {}", est.len(), fr.map_or("-".to_owned(), |r| format!("{r:.2}")), tri.unwrap_or_default());
+        }
+        let now_confirmed = tr.target(o.id).is_some_and(|t| t.confirmed);
+        if first_confirm.contains_key(&o.id) && now_confirmed != *shown.get(&o.id).unwrap_or(&true) {
+            println!("{} id {} at obs {k}", if now_confirmed { "back" } else { "lost" }, o.id);
+        }
+        shown.insert(o.id, now_confirmed);
         if let Some(t) = tr.target(o.id).filter(|t| t.confirmed) && !first_confirm.contains_key(&o.id) {
             println!("confirm id {} at obs {k}: ({:.2}, {:.2}) {} views, share {:.2} of {}", o.id, t.x, t.y, t.views, tr.cluster_share(o.id), tr.estimates(o.id).len());
             first_confirm.entry(o.id).or_insert(k);

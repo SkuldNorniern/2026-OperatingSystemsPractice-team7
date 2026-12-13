@@ -341,6 +341,11 @@ fn tick(io: &Io, state: &Rc<RefCell<State>>, tf: &TfBuffer) {
             .map(|t| Pose2::from_isometry(&t))
             .map_err(|e| e.to_string()),
     };
+    // the floor the camera reads now, for team7_viz
+    let area = match (&robot, s.map.as_ref()) {
+        (Ok(r), Some(m)) => s.policy.camera_area(m, *r),
+        _ => Vec::new(),
+    };
     let cause = s.abort_cause.take();
     s.policy.set_abort_cause(cause);
     let input = TickInput {
@@ -362,6 +367,7 @@ fn tick(io: &Io, state: &Rc<RefCell<State>>, tf: &TfBuffer) {
     let chained = s.policy.next_goal();
     let mut fm = frontier_markers(io.map_frame, frontiers, views, &unseen, chained);
     fm.markers.extend(place_markers(io.map_frame, s.policy.places()));
+    fm.markers.push(camera_area_marker(io.map_frame, &area));
     let _ = io.pubs.frontiers.publish(&fm);
     let mut send = None;
     for a in actions {
@@ -434,6 +440,18 @@ fn tick(io: &Io, state: &Rc<RefCell<State>>, tf: &TfBuffer) {
 }
 
 /// banned areas on the map grid: 100 inside a navigator abort zone, 60 inside a failed spot, else 0
+/// outline of the floor the camera reads a marker on now (Coverage::reading_area)
+fn camera_area_marker(frame: &str, area: &[(f64, f64)]) -> r2r::visualization_msgs::msg::Marker {
+    let mut m = viz::base(frame, "camera_area", 0, viz::LINE_STRIP);
+    m.scale.x = 0.03;
+    m.color = viz::color(0.59, 0.92, 1.0, 0.8);
+    if area.len() < 3 {
+        m.action = viz::DELETE;
+    }
+    m.points = area.iter().map(|&(x, y)| r2r::geometry_msgs::msg::Point { x, y, z: 0.03 }).collect();
+    m
+}
+
 /// quadtree places as square outlines: dim for the ones with work, yellow for the held one
 fn place_markers(frame: &str, places: &[Place]) -> [r2r::visualization_msgs::msg::Marker; 2] {
     let mut all = viz::base(frame, "places", 0, viz::LINE_LIST);

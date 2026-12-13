@@ -20,7 +20,8 @@ pub struct VisionParams {
     /// marker side the detector assumes for PnP (aruco.yaml marker_size, m): a real marker of another
     /// size gets its range scaled by assumed / real
     pub assumed_size: f64,
-    /// detection probability at or above `CameraParams::min_side_px`
+    /// detection probability at or above `CameraParams::min_side_px`: 0.8, live bags of 12-12 decoded 70-85 % of
+    /// frames while the marker was in sight (another decode within 0.5 s) up to 7 m
     pub p_detect: f64,
     /// detection probability at `CameraParams::detect_min_side_px`, rising linearly to `p_detect`
     pub p_detect_small: f64,
@@ -36,7 +37,7 @@ pub struct VisionParams {
 
 impl Default for VisionParams {
     fn default() -> Self {
-        Self { enabled: true, bearing_sigma: 1f64.to_radians(), pnp_sigma: 0.06, assumed_size: 0.10, p_detect: 0.95, p_detect_small: 0.2, max_turn_rate: 0.3, marker_quality: (0.9, 0.15), decoy_quality: (0.05, 0.1) }
+        Self { enabled: true, bearing_sigma: 1f64.to_radians(), pnp_sigma: 0.06, assumed_size: 0.10, p_detect: 0.8, p_detect_small: 0.2, max_turn_rate: 0.3, marker_quality: (0.9, 0.15), decoy_quality: (0.05, 0.1) }
     }
 }
 

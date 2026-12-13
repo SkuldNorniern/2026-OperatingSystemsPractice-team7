@@ -51,8 +51,10 @@ mod tests {
         assert_eq!(c.explorer_period, ex.f64("period", nan));
         let cov = c.explorer.coverage.as_ref().expect("camera_coverage");
         assert_eq!(cov.half_fov, ex.f64("camera_half_fov", nan));
-        // the 600 px sim preview, as the robot's: camera_range scaled from camera_range_width (1.92 m)
-        let want = ex.f64("camera_range", nan) * 600.0 / ex.f64("camera_range_width", nan);
+        // the sim's camera width, as the robot's: camera_range scaled from camera_range_width, capped
+        let cam = crate::sensors::CameraParams::default();
+        let width = (2.0 * cam.fx * (cam.hfov / 2.0).tan()).round();
+        let want = (ex.f64("camera_range", nan) * width / ex.f64("camera_range_width", nan)).min(ex.f64("camera_range_max", nan));
         assert!((cov.range - want).abs() < 0.01, "{} vs {want}", cov.range);
         assert_eq!(c.nav.goal_timeout, nv.f64("goal_timeout", nan));
         assert_eq!(c.nav.cs.robot_radius, nv.f64("robot_radius", nan));

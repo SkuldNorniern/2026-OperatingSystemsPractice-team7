@@ -9,6 +9,7 @@ license.workspace = true
 
 [dependencies]
 aurea = { git = "https://github.com/SkuldNorniern/aurea", rev = "2774261" }
+tb4_control = { path = "../tb4_control" }
 tb4_core = { path = "../tb4_core" }
 tb4_draw = { path = "../tb4_draw" }
 tb4_explore = { path = "../tb4_explore" }

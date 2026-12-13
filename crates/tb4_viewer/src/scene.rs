@@ -35,6 +35,8 @@ pub struct SceneInput<'a> {
     pub unseen: &'a [(f64, f64)],
     /// true robot positions, world frame
     pub trail: &'a [(f64, f64)],
+    /// latest lidar returns, world frame
+    pub scan: &'a [(f64, f64)],
 }
 
 pub fn marker_color(r: &MarkerRecord) -> Rgba {
@@ -72,6 +74,9 @@ pub fn build(input: &SceneInput, vp: &Viewport) -> Vec<Prim> {
         out.push(Prim::Circle { c: vp.to_screen(p.c.0, p.c.1), r: px(p.r), fill: None, stroke: Some((colors::WALL, 1.0)) });
     }
 
+    for &(x, y) in input.scan {
+        out.push(prim::dot(vp.to_screen(x, y), 1.5, colors::SCAN));
+    }
     if input.trail.len() >= 2 {
         let pts = input.trail.iter().map(|&(x, y)| vp.to_screen(x, y)).collect();
         out.push(Prim::Polyline { pts, color: colors::TRAIL, width: 1.5 });

@@ -39,6 +39,9 @@ pub struct Viewer {
     unseen: Vec<(f64, f64)>,
     pub show_fog: bool,
     pub show_banned: bool,
+    /// MPPI local cost round the robot, as team7_viz's "Local cost"
+    pub show_local: bool,
+    pub show_scan: bool,
 }
 
 /// s of sim time between overlay rebuilds (the fog walks the whole map)
@@ -49,7 +52,7 @@ const BANNED: [u8; 4] = [235, 45, 45, 200];
 
 impl Viewer {
     pub fn new(app: App) -> Self {
-        Self { app, ui: UiState::new(), theme: Theme::dark(), map: None, overlays: None, unseen: Vec::new(), show_fog: true, show_banned: true }
+        Self { app, ui: UiState::new(), theme: Theme::dark(), map: None, overlays: None, unseen: Vec::new(), show_fog: true, show_banned: true, show_local: true, show_scan: true }
     }
 
     /// camera fog and banned areas over the SLAM map, as the explorer node publishes them for team7_viz
@@ -104,6 +107,8 @@ impl Viewer {
             }
             KeyCode::F => self.show_fog = !self.show_fog,
             KeyCode::B => self.show_banned = !self.show_banned,
+            KeyCode::L => self.show_local = !self.show_local,
+            KeyCode::C => self.show_scan = !self.show_scan,
             KeyCode::W => a.set_world((a.world_index() + 1) % worlds::NAMES.len()),
             KeyCode::LeftBracket | KeyCode::Minus => a.set_seed(a.opts.seed.saturating_sub(1).max(1)),
             KeyCode::RightBracket | KeyCode::Equals => a.set_seed(a.opts.seed + 1),
@@ -140,6 +145,24 @@ impl Viewer {
                 tb4_draw::draw_map(ctx, img, &scene::map_layer(g, state.map_origin, &vp))?;
             }
         }
+        // the navigator's local cost, as big as the MPPI horizon reaches (as on the robot)
+        let nav = sim.navigator();
+        if self.show_local
+            && let Some(df) = nav.obstacles()
+        {
+            let e = state.estimate;
+            let c = tb4_control::local_cost(df, e.x, e.y, nav.p.mppi.local_view_radius());
+            if let Some(img) = tb4_draw::costmap_image(&c.meta, &c.data, colors::COST_OPACITY) {
+                tb4_draw::draw_map(ctx, &img, &scene::map_layer(&c, state.map_origin, &vp))?;
+            }
+        }
+        let scan: Vec<(f64, f64)> = if self.show_scan {
+            let t = state.truth;
+            let (c, s) = (t.yaw.cos(), t.yaw.sin());
+            state.scan.points_base(&sim.cfg.lidar).into_iter().map(|(x, y)| (t.x + c * x - s * y, t.y + s * x + c * y)).collect()
+        } else {
+            Vec::new()
+        };
 
         let trajectory = sim.navigator().trajectory();
         let (frontiers, views, _) = sim.explorer().viz();
@@ -151,6 +174,7 @@ impl Viewer {
             views,
             unseen: if self.show_fog { &self.unseen } else { &[] },
             trail: &self.app.trail,
+            scan: &scan,
         };
         paint_prims(ctx, &scene::build(&input, &vp))?;
 
@@ -179,28 +203,24 @@ impl Viewer {
             ("active goal", colors::GOAL),
             ("bumps", colors::BUMP),
             ("camera fog (f) / banned areas (b)", BANNED),
+            ("MPPI local cost (l)", colors::COST_MID),
+            ("lidar scan (c)", colors::SCAN),
             ("marker readable / <2 m / not seen", colors::MARKER_READABLE),
         ] {
             // the legend gives way to the key help in a short window
-            if y > h - 48.0 {
+            if y > h - 66.0 {
                 break;
             }
             ctx.draw_rect(Rect::new(px + 14.0, y - 9.0, 10.0, 10.0), &fill(c))?;
             ctx.draw_text_with_font(label, Point::new(px + 30.0, y), &font, &text)?;
             y += 16.0;
         }
-        ctx.draw_text_with_font(
-            "keys: space pause  1-4 speed  r reset",
-            Point::new(px + 14.0, h - 30.0),
-            &font,
-            &fill(colors::TEXT_DIM),
-        )?;
-        ctx.draw_text_with_font(
-            "w world  [ ] seed  s step  f fog  b ban  q quit",
-            Point::new(px + 14.0, h - 12.0),
-            &font,
-            &fill(colors::TEXT_DIM),
-        )?;
+        for (i, keys) in ["keys: space pause  1-4 speed  r reset", "w world  [ ] seed  s step  q quit", "f fog  b ban  l cost  c scan"]
+            .iter()
+            .enumerate()
+        {
+            ctx.draw_text_with_font(keys, Point::new(px + 14.0, h - 48.0 + 18.0 * i as f32), &font, &fill(colors::TEXT_DIM))?;
+        }
         self.controls(ctx, px)
     }
 

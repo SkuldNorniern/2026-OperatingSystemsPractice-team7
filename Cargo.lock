@@ -739,6 +739,7 @@ version = "0.1.0"
 dependencies = [
  "aurea",
  "png",
+ "tb4_control",
  "tb4_core",
  "tb4_draw",
  "tb4_explore",

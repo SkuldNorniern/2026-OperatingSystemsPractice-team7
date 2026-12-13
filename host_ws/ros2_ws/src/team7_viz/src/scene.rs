@@ -42,6 +42,8 @@ pub enum Layer {
     Banned,
     /// explorer's quadtree places with work (`/team7/frontiers` ns places), the held one yellow
     Places,
+    /// floor the camera reads a marker on now (`/team7/frontiers` ns camera_area)
+    CameraArea,
     SlamGraph,
     Robot,
     Grid,
@@ -74,7 +76,7 @@ pub use tb4_draw::palette::COST_OPACITY;
 
 /// all base layers in panel order; the first nine toggle with keys 1-9. Costmaps and the raw
 /// detections start off.
-pub const LAYERS: [LayerInfo; 20] = [
+pub const LAYERS: [LayerInfo; 21] = [
     info(Layer::Map, "map", "Map", "free, wall, unknown", true, None, Some(Slot::Map), Some(MsgKind::Grid)),
     info(Layer::Scan, "scan", "Scan", "laser points", true, None, Some(Slot::Scan), Some(MsgKind::Scan)),
     info(Layer::Path, "plan", "Plan", "global path", true, None, Some(Slot::Plan), Some(MsgKind::Path)),
@@ -91,6 +93,7 @@ pub const LAYERS: [LayerInfo; 20] = [
     info(Layer::SeenViews, "seen_views", "Seen views", "where the camera saw a marker", false, None, Some(Slot::SeenViews), Some(MsgKind::Markers)),
     info(Layer::Coverage, "camera_fog", "Camera fog", "not yet seen close enough to read a marker", true, Some(0.6), Some(Slot::Coverage), Some(MsgKind::Grid)),
     info(Layer::Banned, "banned", "Banned areas", "no goals sent here", true, Some(0.6), Some(Slot::Banned), Some(MsgKind::Grid)),
+    info(Layer::CameraArea, "camera_area", "Camera area", "floor the camera reads a marker on now", true, None, Some(Slot::Views), Some(MsgKind::Markers)),
     info(Layer::Places, "places", "Places", "quadtree squares with work, held one yellow", true, None, Some(Slot::Views), Some(MsgKind::Markers)),
     info(Layer::SlamGraph, "slam_graph", "SLAM graph", "keyframes, edges", true, None, Some(Slot::SlamGraph), Some(MsgKind::Markers)),
     info(Layer::Grid, "grid", "Grid", "1 m", true, None, None, None),
@@ -320,10 +323,11 @@ fn grid_lines(bounds: [f64; 4], vp: &Viewport) -> Vec<Prim> {
 }
 
 /// the drawing order of the kinds over the map images
-const ORDER: [Layer; 17] = [
+const ORDER: [Layer; 18] = [
     Layer::Coverage,
     Layer::Banned,
     Layer::Places,
+    Layer::CameraArea,
     Layer::Trail,
     Layer::SlamGraph,
     Layer::Path,
@@ -404,6 +408,11 @@ pub fn prims(model: &Model, layers: &Layers, vp: &Viewport, now: Instant, select
                         let (c, w) = if m.ns == "places" { (PLACE, 1.0) } else { (PLACE_HELD, 2.5) };
                         let pts: Vec<_> = m.pts.iter().map(at).collect();
                         out.extend(pts.as_chunks::<2>().0.iter().map(|&[a, b]| Prim::Line { a, b, color: c, width: w, dashed: false }));
+                    }
+                }
+                Layer::CameraArea => {
+                    for m in model.markers(t).iter().filter(|m| m.ns == "camera_area" && m.pts.len() >= 3) {
+                        out.push(Prim::Polyline { pts: m.pts.iter().map(at).collect(), color: pal::CAMERA_AREA, width: 1.5 });
                     }
                 }
                 Layer::Path | Layer::Trajectory => {
@@ -564,6 +573,11 @@ pub fn symbol(l: Layer, c: (f32, f32)) -> Vec<Prim> {
         Layer::SeenViews => vec![Prim::Line { a: (x - 8.0, y + 4.0), b: (x + 8.0, y - 4.0), color: pal::SEEN_VIEW, width: 2.0, dashed: false }],
         Layer::Coverage => vec![square(0.0, FOG)],
         Layer::Banned => vec![square(0.0, BANNED)],
+        Layer::CameraArea => vec![
+            Prim::Line { a: (x - 9.0, y), b: (x + 9.0, y - 6.0), color: pal::CAMERA_AREA, width: 1.5, dashed: false },
+            Prim::Line { a: (x - 9.0, y), b: (x + 9.0, y + 6.0), color: pal::CAMERA_AREA, width: 1.5, dashed: false },
+            Prim::Line { a: (x + 9.0, y - 6.0), b: (x + 9.0, y + 6.0), color: pal::CAMERA_AREA, width: 1.5, dashed: false },
+        ],
         Layer::Places => vec![
             Prim::Line { a: (x - 9.0, y - 5.0), b: (x + 1.0, y - 5.0), color: PLACE, width: 1.0, dashed: false },
             Prim::Line { a: (x + 1.0, y - 5.0), b: (x + 1.0, y + 5.0), color: PLACE, width: 1.0, dashed: false },

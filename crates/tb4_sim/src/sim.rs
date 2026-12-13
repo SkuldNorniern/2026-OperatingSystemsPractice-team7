@@ -143,7 +143,7 @@ impl SimConfig {
 const VISIT_RADIUS: f64 = 0.85;
 
 /// names `SimConfig::set` accepts
-pub const SET_NAMES: [&str; 98] = [
+pub const SET_NAMES: [&str; 99] = [
     "closing_timeout",
     "min_triangulation_spread",
     "min_free_fraction",
@@ -152,7 +152,7 @@ pub const SET_NAMES: [&str; 98] = [
     "goal_timeout", "progress_timeout", "retry_delay", "blacklist_duration", "blacklist_max_duration", "turn_weight", "distance_weight",
     "size_weight", "min_goal_distance", "goal_standoff", "blacklist_radius", "camera_range", "view_standoff",
     "view_detour", "preempt_distance", "switch_cooldown", "min_unknown_area", "revisit_radius", "revisit_penalty", "approach_budget", "approach_tight_clearance", "approach_seen_max", "approach_once", "gain_weight", "gain_radius", "idle_fallback", "min_frontier_cells", "plan_with_scan", "look_around_turns", "spin_grace", "coverage_after", "tour_frontier_size", "tour_with_floor", "view_region_radius", "view_region_cells", "tour_replan", "tour_min_cells", "tour_keep", "tour_gain_radius", "tour_gain_cost", "tour_floor_weight", "camera_coverage", "vx_max", "wz_max",
-    "path_switch_ratio", "route_hold_turn", "slow_on_tentative", "decoys", "vision", "pnp_sigma", "bearing_sigma_deg",
+    "path_switch_ratio", "route_hold_turn", "slow_on_tentative", "decoys", "marker_size", "vision", "pnp_sigma", "bearing_sigma_deg",
     "approach_markers", "approach_standoff", "approach_max_standoff", "approach_spread_deg", "approach_timeout",
     "patrol", "patrol_cooldown", "lookahead",
     "look_turn_min", "view_detour_min_cells", "view_over_frontier_cells", "view_over_frontier_max", "region_join", "region_done", "look_turns_per_spot", "start_turns", "near_bonus", "near_radius", "perimeter_weight", "trail_skip_size", "switch_max_extra", "floor_view_square", "plain_wall_length", "glance_range", "glance_incidence", "object_axis", "object_min_cells", "bump_depth", "bump_min_cells", "follow_ratio", "pnp_agree_m", "base_delay", "look_turn_max_extra", "trail_defer",
@@ -284,6 +284,8 @@ impl SimConfig {
             "slow_on_tentative" => self.slow.enabled = x != 0.0,
             "decoys" if x == 0.0 => self.world.decoys.clear(),
             "decoys" => {}
+            // every marker and decoy this wide (m): the course is 20 cm since 12-12, the worlds were drawn with 10 cm
+            "marker_size" => self.world.markers.iter_mut().chain(self.world.decoys.iter_mut()).for_each(|m| m.size = x),
             "vision" => self.vision.enabled = x != 0.0,
             "pnp_sigma" => self.vision.pnp_sigma = x,
             "bearing_sigma_deg" => self.vision.bearing_sigma = x.to_radians(),

@@ -310,6 +310,7 @@ fn main() {
             .collect();
 
         let m2o_before = slam.map_to_odom();
+        let redraws_before = slam.stats().map_redraws;
         let t0 = Instant::now();
         let res = slam.update(f.odom, &pts);
         let dt = t0.elapsed().as_secs_f64() * 1e3;
@@ -325,7 +326,8 @@ fn main() {
             win_parts[2] += st.last_loop_search_ms;
             let m2o = slam.map_to_odom();
             let (rb, ra) = (compose(m2o_before, f.odom), compose(m2o, f.odom));
-            if st.loop_closures == last_closures {
+            // a background redraw lands a loop closure's correction some scans after it: not a scan's
+            if st.loop_closures == last_closures && st.map_redraws == redraws_before {
                 let k = if w.abs() > 0.4 { 3 } else if w.abs() > 0.1 { 2 } else if v.abs() > 0.03 { 1 } else { 0 };
                 corr[k].0.add(ra.distance_to(rb.x, rb.y));
                 corr[k].1.add(wrap(ra.yaw - rb.yaw).abs());

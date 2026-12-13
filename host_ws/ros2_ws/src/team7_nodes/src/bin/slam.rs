@@ -24,6 +24,8 @@ use team7_nodes::{Params, pose_msg, spawn_tf_listener, stamp, topic, viz};
 #[derive(Default)]
 struct Shared {
     map_to_odom: Pose2,
+    /// odom pose of the last scan used: where the smoother judges a correction
+    odom: Pose2,
     map_dirty: bool,
     last_stamp: r2r::builtin_interfaces::msg::Time,
 }
@@ -104,6 +106,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 {
                     let mut sh = shared.lock().unwrap();
                     sh.map_to_odom = sl.map_to_odom();
+                    sh.odom = odom;
                     sh.map_dirty = true;
                     sh.last_stamp = stamp;
                 }
@@ -182,11 +185,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let dt = s.last_tick.elapsed().as_secs_f64();
             s.last_tick = Instant::now();
-            let (target, last_stamp) = {
+            let (target, odom, last_stamp) = {
                 let sh = shared.lock().unwrap();
-                (sh.map_to_odom, sh.last_stamp.clone())
+                (sh.map_to_odom, sh.odom, sh.last_stamp.clone())
             };
-            let m2o = s.smoother.step(target, dt);
+            let m2o = s.smoother.step(target, odom, dt);
             // stamped slightly ahead like slam_toolbox so lookups at scan time succeed
             let mut ahead = now.clone();
             ahead.nanosec += 100_000_000;

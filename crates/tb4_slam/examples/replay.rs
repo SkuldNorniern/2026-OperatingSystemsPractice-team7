@@ -281,7 +281,7 @@ fn main() {
             let target = slam.map_to_odom();
             let mut tick = next_tick.unwrap_or(f.t);
             while tick <= f.t {
-                let p = smoother.step(target, TF_PERIOD);
+                let p = smoother.step(target, last_odom, TF_PERIOD);
                 let robot = compose(p, last_odom);
                 if let Some(prev) = published {
                     let before = compose(prev, last_odom);

@@ -403,6 +403,10 @@ pub struct TrackParams {
     /// group, no size scale (false 1023s on the 2026-12-03 bags: 100 % below 0.2; real 1023, 7, 8: 94-100 %
     /// at or above 0.5). 0 = off
     pub min_view_quality: f64,
+    /// detections whose ray found no lidar surface yet (map not drawn there, start of a run) are kept, this many per
+    /// unconfirmed id, and placed again when the map grows (`retry`): live 211443 saw 920 from 0 s, its wall came
+    /// into the map later and it waited to 407 s; with the final map it confirms at ~15 s. 0 = off
+    pub retry_unmapped: usize,
     /// confirming needs `confidence` at least this once some views carry a quality; a barcode-like (strict) id
     /// is then judged on it instead of the cluster share rule. 0 = off
     pub min_confidence: f64,
@@ -436,6 +440,7 @@ impl Default for TrackParams {
             min_cluster_share: 0.0,
             strict_min_views: 0,
             min_view_quality: 0.0,
+            retry_unmapped: 0,
             min_confidence: 0.0,
             depth_agree: 0.0,
             depth_sigma: 0.03,
@@ -530,6 +535,8 @@ pub struct Tracker {
     low_quality: BTreeMap<i64, usize>,
     /// SLAM keyframe poses by index, as last given to `set_keyframes`
     keyframes: Vec<tb4_core::Pose2>,
+    /// per id: detections with no lidar surface on their ray yet, see retry_unmapped
+    pending: BTreeMap<i64, Vec<Observation>>,
 }
 
 impl Tracker {
@@ -559,6 +566,48 @@ impl Tracker {
             }
         }
         self.last_view.insert(o.id, (o.camera.0, o.camera.1, ang));
+        let (est, hit) = self.place(grid, o, p, (dx, dy), ang, horiz);
+        let cap = self.params.retry_unmapped;
+        if cap > 0 && !hit && est.as_ref().is_none_or(|e| e.source == Source::PnpRange) && !self.target(o.id).is_some_and(|t| t.confirmed) {
+            let v = self.pending.entry(o.id).or_default();
+            v.push(*o);
+            if v.len() > cap {
+                v.remove(0);
+            }
+        }
+        est
+    }
+
+    /// kept detections (retry_unmapped) placed again on a grown map: one whose ray now meets a surface is used
+    /// and dropped, the rest wait. Returns the views added
+    pub fn retry(&mut self, grid: Option<&Grid>, p: &LocateParams) -> usize {
+        let Some(g) = grid else { return 0 };
+        let mut added = 0;
+        for (id, obs) in std::mem::take(&mut self.pending) {
+            if self.target(id).is_some_and(|t| t.confirmed) {
+                continue;
+            }
+            let mut keep = Vec::new();
+            for o in obs {
+                let (bx, by, _) = o.bearing;
+                let horiz = bx.hypot(by);
+                let (dx, dy) = (bx / horiz, by / horiz);
+                let (est, hit) = self.place(Some(g), &o, p, (dx, dy), dy.atan2(dx), horiz);
+                if !hit {
+                    keep.push(o);
+                } else if est.is_some_and(|e| e.source != Source::PnpRange) {
+                    added += 1;
+                }
+            }
+            if !keep.is_empty() {
+                self.pending.insert(id, keep);
+            }
+        }
+        added
+    }
+
+    /// the lidar/scale part of `observe`: (estimate, whether the ray met a surface)
+    fn place(&mut self, grid: Option<&Grid>, o: &Observation, p: &LocateParams, (dx, dy): (f64, f64), ang: f64, horiz: f64) -> (Option<Estimate>, bool) {
         let pnp = o.pnp_range * horiz;
         let anchor = self.nearest_keyframe(o.camera.0, o.camera.1);
         let tp = &self.params;
@@ -576,8 +625,10 @@ impl Tracker {
         };
         // (range, sigma along, kind)
         if pnp < p.min_range {
-            return None;
+            return (None, false);
         }
+        // the ray met a mapped surface at all (a clipped or gated hit too): such a view is not kept for retry
+        let met = grid.and_then(|g| g.raycast(o.camera.0, o.camera.1, dx, dy, p.max_range, p.occupied_threshold)).is_some_and(|h| h.range >= p.min_range);
         let hit = grid.and_then(|g| {
             let h = g.raycast(o.camera.0, o.camera.1, dx, dy, p.max_range, p.occupied_threshold)?;
             if h.range < p.min_range {
@@ -669,7 +720,7 @@ impl Tracker {
         if let Some(e) = &est {
             self.add(o.id, e);
         }
-        est
+        (est, met)
     }
 
     fn nearest_keyframe(&self, x: f64, y: f64) -> Option<usize> {
@@ -1462,6 +1513,7 @@ impl TrackParams {
             min_cluster_share: f("min_cluster_share", 0.0),
             strict_min_views: f("strict_min_views", 0.0) as usize,
             min_view_quality: f("min_view_quality", 0.0),
+            retry_unmapped: f("retry_unmapped", 0.0) as usize,
             depth_agree: f("depth_agree", 0.0),
             depth_sigma: f("depth_sigma", 0.03),
             min_confidence: f("min_confidence", 0.0),
@@ -1597,6 +1649,28 @@ mod tests {
 
     fn obs(pnp_range: f64) -> Observation {
         Observation { quality: 1.0, id: 7, camera: (0.0, 0.0, 0.25), bearing: (1.0, 0.0, 0.0), pnp_range, depth_range: 0.0 }
+    }
+
+    #[test]
+    fn a_view_before_its_wall_was_mapped_counts_once_the_map_has_it() {
+        let wall = wall_map();
+        let empty = Grid::filled(wall.meta.clone(), 0);
+        let p = LocateParams::default();
+        let mut t = Tracker::new(TrackParams { retry_unmapped: 30, ..TrackParams::default() });
+        // views from spots 0.3 m apart (min_view_move), the wall not in the map yet: nothing placed on it
+        for k in 0..6 {
+            let o = Observation { camera: (0.0, -0.5 + 0.3 * k as f64, 0.25), ..obs(3.0) };
+            assert!(t.observe(Some(&empty), &o, &p).is_none_or(|e| e.source == Source::PnpRange));
+        }
+        assert_eq!(t.sources(7)[0], 0);
+        // the wall comes into the map: the kept views go on it, once
+        assert_eq!(t.retry(Some(&wall), &p), 6);
+        assert_eq!(t.sources(7)[0], 6);
+        assert_eq!(t.retry(Some(&wall), &p), 0);
+        // off: nothing kept
+        let mut off = Tracker::new(TrackParams::default());
+        off.observe(Some(&empty), &obs(3.0), &p);
+        assert_eq!(off.retry(Some(&wall), &p), 0);
     }
 
     #[test]

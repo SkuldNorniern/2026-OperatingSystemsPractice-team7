@@ -44,6 +44,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let time_limit = Duration::from_secs_f64(p.f64("time_limit", 590.0));
     // done only when every expected target is also visited (the robot came within 1 m: marker_mapper's visit_radius)
     let require_visit = p.bool("require_visit", false);
+    // s after DONE and the map save, then the node exits (the launch stops the run on it); 0 = keep running
+    let exit_after_done = p.f64("exit_after_done", 0.0);
+    let finished: Rc<std::cell::Cell<Option<Instant>>> = Rc::default();
+    let fin = finished.clone();
     let autosave_period = Duration::from_secs_f64(p.f64("autosave_period", 60.0));
     let out_dir = team7_nodes::expand_home(&p.string("output_dir", "~/team7_run"));
     let map_name = p.string("map_name", "map");
@@ -152,6 +156,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Err(e) => log_error!(&log, "map_saver_cli failed to start: {e}"),
                 }
                 log_info!(&log, "targets: {}", out_dir.join("targets.csv").display());
+                if exit_after_done > 0.0 {
+                    log_info!(&log, "closing the run in {exit_after_done:.0} s");
+                }
+                fin.set(Some(Instant::now()));
                 return;
             }
             if saver.is_none() && last_save.elapsed() >= autosave_period {
@@ -164,7 +172,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     })?;
 
-    team7_nodes::run(node, pool, || false);
+    team7_nodes::run(node, pool, move || {
+        exit_after_done > 0.0 && finished.get().is_some_and(|t| t.elapsed().as_secs_f64() >= exit_after_done)
+    });
     Ok(())
 }
 

@@ -73,6 +73,21 @@ fn bearing_and_range() {
 }
 
 #[test]
+fn a_far_small_marker_with_noisy_corners_keeps_its_range() {
+    // 0.141 m at 10 m, square on, through fx 1505: ~21 px. Half a pixel off on two corners reads as a strong tilt
+    let c = CameraModel::new(1505.0, 1505.0, 528.0, 528.0);
+    let (side, z) = (0.141, 10.0);
+    let local = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]];
+    let mut corners = local.map(|[x, y]| project(&c, [0.2 + x * side, y * side, z]));
+    corners[1][0] += 0.5;
+    corners[2][1] += 0.5;
+    let m = Marker { id: 1, corners, hamming: 0 };
+    let n = (0.2f64 * 0.2 + z * z).sqrt();
+    let r = estimate_range(&m, &c, side);
+    assert!((r - n).abs() / n < 0.1, "range {r} vs {n}");
+}
+
+#[test]
 fn facing_of_a_turned_marker() {
     let c = cam();
     let side = 0.1;

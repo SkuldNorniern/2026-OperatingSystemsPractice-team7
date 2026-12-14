@@ -173,11 +173,16 @@ pub fn marker_bearing(marker: &Marker, cam: &CameraModel) -> [f64; 3] {
 }
 
 // Distance from the camera centre to the marker centre, from the plane homography; NaN if degenerate.
+// Never below the range from the longest side: on a small quad corner noise reads as tilt and the homography
+// comes out short (817 at 10.9 m, 15 px, read 1.9 m in 231504); a tilt only shortens sides, so far the side holds
 pub fn estimate_range(marker: &Marker, cam: &CameraModel, side_m: f64) -> f64 {
     let q = undistorted_corners(marker, cam);
     let Some(h) = Homography::from_unit_square(&q) else {
         return f64::NAN;
     };
+    let side = (0..4).map(|i| (q[i][0] - q[(i + 1) % 4][0]).hypot(q[i][1] - q[(i + 1) % 4][1])).fold(0.0, f64::max);
+    let c = diag_intersection(&q);
+    let by_side = if side > 0.0 { side_m / side * (1.0 + c[0] * c[0] + c[1] * c[1]).sqrt() } else { 0.0 };
     let m = &h.0;
     let n1 = (m[0] * m[0] + m[3] * m[3] + m[6] * m[6]).sqrt();
     let n2 = (m[1] * m[1] + m[4] * m[4] + m[7] * m[7]).sqrt();
@@ -185,5 +190,5 @@ pub fn estimate_range(marker: &Marker, cam: &CameraModel, side_m: f64) -> f64 {
     let cx = 0.5 * (m[0] + m[1]) + m[2];
     let cy = 0.5 * (m[3] + m[4]) + m[5];
     let cz = 0.5 * (m[6] + m[7]) + m[8];
-    scale * (cx * cx + cy * cy + cz * cz).sqrt()
+    (scale * (cx * cx + cy * cy + cz * cz).sqrt()).max(by_side)
 }

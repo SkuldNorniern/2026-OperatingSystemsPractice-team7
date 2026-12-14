@@ -366,6 +366,9 @@ pub fn run(model: Shared, stop: Arc<AtomicBool>, dirty: Arc<AtomicBool>, opts: O
         });
     });
 
+    let s = node.subscribe::<Path>(Topic::Mppi.name(), QosProfile::default())?;
+    spawn(&pool, s, &ctx, |c, _msg: Path| c.update(|m, _| m.tick(Topic::Mppi, Instant::now())));
+
     let s = node.subscribe::<r2r::std_msgs::msg::String>("/team7/mission_state", LATCHED)?;
     spawn(&pool, s, &ctx, |c, msg: r2r::std_msgs::msg::String| {
         c.update(|m, _| {

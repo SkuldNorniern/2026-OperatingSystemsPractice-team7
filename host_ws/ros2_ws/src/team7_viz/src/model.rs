@@ -125,10 +125,12 @@ pub enum Topic {
     Tf,
     Map,
     Camera,
+    /// the navigator's MPPI trajectory, one per control step
+    Mppi,
 }
 
 impl Topic {
-    pub const ALL: [Topic; 5] = [Topic::Scan, Topic::Odom, Topic::Tf, Topic::Map, Topic::Camera];
+    pub const ALL: [Topic; 6] = [Topic::Scan, Topic::Odom, Topic::Tf, Topic::Map, Topic::Camera, Topic::Mppi];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -137,6 +139,7 @@ impl Topic {
             Topic::Tf => "/tf",
             Topic::Map => "/map",
             Topic::Camera => "/team7/aruco/debug/compressed",
+            Topic::Mppi => "/team7/mppi/trajectory",
         }
     }
 }
@@ -322,7 +325,7 @@ pub struct Model {
     pub tf_stamp: Option<f64>,
     /// ROS now minus the stamp of the last scan, seconds (smoothed)
     pub scan_delay: Option<f64>,
-    pub rates: [RateMeter; 5],
+    pub rates: [RateMeter; 6],
     /// messages received per subscription, for the debug line
     pub counts: Vec<(String, u64)>,
     /// the last frame that could not be put in the map frame (no TF yet), and when

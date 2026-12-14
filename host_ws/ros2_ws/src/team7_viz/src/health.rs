@@ -45,8 +45,11 @@ fn expected(t: Topic) -> (f64, f64, f64, &'static str) {
         Topic::Scan => (5.0, 2.0, 1.5, "5-10 Hz"),
         Topic::Odom => (10.0, 3.0, 1.0, "~20 Hz"),
         Topic::Tf => (10.0, 3.0, 1.0, ">10 Hz"),
-        Topic::Map => (0.3, 0.1, 6.0, "~1 Hz"),
+        // a changed map goes out at once, an unchanged one every second
+        Topic::Map => (0.3, 0.1, 6.0, "1-5 Hz"),
         Topic::Camera => (3.0, 1.0, 3.0, ">3 Hz"),
+        // one trajectory per 50 ms control step while driving
+        Topic::Mppi => (15.0, 8.0, 1.0, "~20 Hz driving"),
     }
 }
 
@@ -57,6 +60,7 @@ fn short(t: Topic) -> &'static str {
         Topic::Tf => "tf",
         Topic::Map => "map",
         Topic::Camera => "camera",
+        Topic::Mppi => "mppi",
     }
 }
 
@@ -64,7 +68,10 @@ pub fn topic(t: Topic, r: &RateMeter, now: Instant) -> Check {
     let (ok, warn, stale, expect) = expected(t);
     let hz = r.hz(now);
     let (level, value) = match r.last() {
+        None if t == Topic::Mppi => (Level::Off, "idle".to_owned()),
         None => (Level::Off, "no data".to_owned()),
+        // no goal (start, look turns, done): silence is normal
+        Some(last) if t == Topic::Mppi && now.saturating_duration_since(last).as_secs_f64() > stale => (Level::Off, "idle".to_owned()),
         Some(last) if now.saturating_duration_since(last).as_secs_f64() > stale => {
             (Level::Bad, format!("silent {}", human_age(now.saturating_duration_since(last))))
         }
@@ -184,6 +191,16 @@ mod tests {
         let c = topic(Topic::Scan, &ticked(7.0, 3.0, t0), late);
         assert_eq!((c.level, c.value.as_str()), (Level::Bad, "silent 2.0 s"));
         assert_eq!(topic(Topic::Map, &ticked(1.0, 3.0, t0), late).level, Level::Ok);
+    }
+
+    #[test]
+    fn mppi_silent_without_a_goal_is_idle_not_bad() {
+        let t0 = Instant::now();
+        let end = t0 + Duration::from_secs(3);
+        assert_eq!(topic(Topic::Mppi, &ticked(20.0, 3.0, t0), end).level, Level::Ok);
+        assert_eq!(topic(Topic::Mppi, &ticked(10.0, 3.0, t0), end).level, Level::Warn);
+        let c = topic(Topic::Mppi, &ticked(20.0, 3.0, t0), end + Duration::from_secs(5));
+        assert_eq!((c.level, c.value.as_str()), (Level::Off, "idle"));
     }
 
     #[test]

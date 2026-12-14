@@ -1,0 +1,5 @@
+# experiment overlay (--experiment start_turns): three 120 deg turns on the spot before the first goal, the camera
+# sees all round once. Live 20261214_184741: the start look-round turned right twice, 723 on the left never seen
+explorer:
+  ros__parameters:
+    start_turns: 3

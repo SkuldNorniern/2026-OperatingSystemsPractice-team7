@@ -457,7 +457,10 @@ fn main() -> AureaResult<()> {
                     redraw();
                 }
             });
-        } else if team7_viz::model::final_shot_due(&m, now, final_taken) {
+        } else if team7_viz::model::final_shot_due(&m, now, final_taken)
+            // stopped by hand before DONE: the shot still, then close
+            || (last && m.mission_started.is_some() && final_taken != m.mission_started)
+        {
             final_taken = m.mission_started;
             if !profile::is_replay(&c.domain, c.known_run_dir()) {
                 final_dir = c.known_run_dir().map(|d| d.to_path_buf());
@@ -469,7 +472,8 @@ fn main() -> AureaResult<()> {
                 redraw();
             }
         }
-        if last {
+        // a shot set up this frame is saved after the next one: close then
+        if last && final_dir.is_none() {
             closing = true;
             close_later(weak.clone());
         }

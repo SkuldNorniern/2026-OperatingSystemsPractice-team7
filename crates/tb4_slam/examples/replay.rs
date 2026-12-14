@@ -102,6 +102,8 @@ fn set_param(p: &mut SlamParams, key: &str, val: &str) -> bool {
         "min_travel_yaw" => p.min_travel_yaw = f().unwrap(),
         "max_range" => p.max_range = f().unwrap(),
         "draw_range" => p.draw_range = f().unwrap(),
+        "near_range" => p.near_range = f().unwrap(),
+        "far_weight" => p.far_weight = f().unwrap(),
         "min_match_score" => p.min_match_score = f().unwrap(),
         "loop_search_radius" => p.loop_search_radius = f().unwrap(),
         "loop_prefer_oldest" => p.loop_prefer_oldest = b(),

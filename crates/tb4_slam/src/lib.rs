@@ -28,6 +28,9 @@ pub struct SlamParams {
     /// walls are drawn to this range, matching still uses max_range: far hits at a shallow angle drew
     /// a second east wall (live 20261214_191101). 0 = max_range
     pub draw_range: f64,
+    /// hits past this m count less in the map, down to far_weight at max_range; 0 = off
+    pub near_range: f64,
+    pub far_weight: f64,
     pub search_lin: f64,
     pub search_ang: f64,
     /// None: derived from the scan's max range and the map resolution
@@ -103,6 +106,8 @@ impl Default for SlamParams {
             min_range: 0.15,
             max_range: 8.0,
             draw_range: 0.0,
+            near_range: 0.0,
+            far_weight: 1.0,
             search_lin: 0.3,
             search_ang: 0.35,
             search_ang_res: None,
@@ -242,12 +247,13 @@ fn downsample(pts: impl Iterator<Item = (f64, f64)>, res: f64, max_r: f64) -> Ve
 
 impl Slam {
     pub fn new(params: SlamParams) -> Self {
-        let map = LogOddsMap::new(
+        let mut map = LogOddsMap::new(
             params.resolution,
             params.log_odds_hit,
             params.log_odds_miss,
             params.log_odds_clamp,
         );
+        map.set_range_weight(params.near_range, params.far_weight as f32);
         Self {
             p: params,
             map,
@@ -721,7 +727,11 @@ impl Slam {
 fn build_map(p: &SlamParams, jobs: &[(Pose2, &[(f32, f32)])]) -> LogOddsMap {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
     let chunk = jobs.len().div_ceil(threads).max(64);
-    let empty = || LogOddsMap::new(p.resolution, p.log_odds_hit, p.log_odds_miss, p.log_odds_clamp);
+    let empty = || {
+        let mut m = LogOddsMap::new(p.resolution, p.log_odds_hit, p.log_odds_miss, p.log_odds_clamp);
+        m.set_range_weight(p.near_range, p.far_weight as f32);
+        m
+    };
     let parts: Vec<LogOddsMap> = std::thread::scope(|sc| {
         let handles: Vec<_> = jobs
             .chunks(chunk)
@@ -759,6 +769,8 @@ impl SlamParams {
             min_travel_yaw: p.f64("min_travel_yaw", d.min_travel_yaw),
             max_range: p.f64("max_range", d.max_range),
             draw_range: p.f64("draw_range", d.draw_range),
+            near_range: p.f64("near_range", d.near_range),
+            far_weight: p.f64("far_weight", d.far_weight),
             min_match_score: p.f64("min_match_score", d.min_match_score),
             loop_search_radius: p.f64("loop_search_radius", d.loop_search_radius),
             loop_prefer_oldest: p.bool("loop_prefer_oldest", d.loop_prefer_oldest),

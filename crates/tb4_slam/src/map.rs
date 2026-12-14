@@ -21,6 +21,9 @@ pub struct LogOddsMap {
     hit: f32,
     miss: f32,
     clamp: f32,
+    /// hits past `near` m count less, down to `far_w` at the scan's max range; 0 = all full
+    near: f64,
+    far_w: f32,
 }
 
 impl LogOddsMap {
@@ -38,7 +41,23 @@ impl LogOddsMap {
             hit,
             miss: -miss.abs(),
             clamp,
+            near: 0.0,
+            far_w: 1.0,
         }
+    }
+
+    /// a far hit adds hit x w and lifts a cell to clamp x w at most: walls seen only from far stay weak,
+    /// the misses of a nearer pass clear them, near hits are as before
+    pub fn set_range_weight(&mut self, near: f64, far_w: f32) {
+        (self.near, self.far_w) = (near, far_w.clamp(0.0, 1.0));
+    }
+
+    fn weight(&self, r: f64, max_r: f64) -> f32 {
+        if self.near <= 0.0 || r <= self.near || max_r <= self.near {
+            return 1.0;
+        }
+        let t = ((r - self.near) / (max_r - self.near)).min(1.0) as f32;
+        1.0 - (1.0 - self.far_w) * t
     }
 
     #[inline]
@@ -109,11 +128,12 @@ impl LogOddsMap {
             } else {
                 (1.0, true)
             };
+            let wt = self.weight(r, max_r);
             let ex = pose.x + k * (c * px - s * py);
             let ey = pose.y + k * (s * px + c * py);
             let (cx, cy) = (self.cell(ex), self.cell(ey));
             b = [b[0].min(cx), b[1].min(cy), b[2].max(cx), b[3].max(cy)];
-            rays.push((cx, cy, hit));
+            rays.push((cx, cy, hit, wt));
         }
         self.ensure(b);
         self.grow_bbox(b);
@@ -124,18 +144,19 @@ impl LogOddsMap {
         }
         let cur = self.cur;
         // each cell gets at most one update per scan, hits take precedence over misses
-        for &(cx, cy, hit) in &rays {
+        for &(cx, cy, hit, wt) in &rays {
             if hit {
                 let i = self.idx(cx, cy).expect("map covers scan");
                 if self.stamp[i] != cur {
                     self.stamp[i] = cur;
-                    self.data[i] = (self.data[i] + self.hit).min(self.clamp);
+                    let v = self.data[i];
+                    self.data[i] = (v + self.hit * wt).min(v.max(self.clamp * wt));
                 }
             }
         }
         let w = self.w;
         let (x0, y0) = (self.x0, self.y0);
-        for &(ex, ey, hit) in &rays {
+        for &(ex, ey, hit, _) in &rays {
             let (dx, dy) = ((ex - sx).abs(), -(ey - sy).abs());
             let (stx, sty) = ((ex - sx).signum(), (ey - sy).signum());
             let (mut x, mut y, mut err) = (sx, sy, dx + dy);
@@ -282,6 +303,29 @@ mod tests {
         assert_eq!(g.get(c), 100);
         let c = g.world_to_cell(0.5, 0.01).unwrap();
         assert_eq!(g.get(c), 0);
+    }
+
+    #[test]
+    fn far_hits_stay_weak_and_a_near_pass_clears_them() {
+        let mut m = LogOddsMap::new(0.05, 0.85, 0.25, 3.5);
+        m.set_range_weight(5.0, 0.3);
+        let at = |m: &LogOddsMap, x: f64| m.get(m.cell(x), m.cell(0.0));
+        // a wall at 9 m seen 20 times from the origin: weight 0.44, capped at 1.54
+        for _ in 0..20 {
+            m.insert_scan(Pose2::new(0.0, 0.0, 0.0), &[(9.0, 0.0)], 0.1, 10.0);
+        }
+        let far = at(&m, 9.0);
+        assert!((far - 1.54).abs() < 1e-3, "{far}");
+        // the same scans at 2 m: full clamp
+        for _ in 0..20 {
+            m.insert_scan(Pose2::new(0.0, 0.0, 0.0), &[(2.0, 0.0)], 0.1, 10.0);
+        }
+        assert!((at(&m, 2.0) - 3.5).abs() < 1e-6);
+        // from 7.5 m, near: rays to 9.6 m pass the far cell, 5 passes clear it
+        for _ in 0..5 {
+            m.insert_scan(Pose2::new(7.5, 0.0, 0.0), &[(2.1, 0.0)], 0.1, 10.0);
+        }
+        assert!(at(&m, 9.0) < 0.6, "{}", at(&m, 9.0));
     }
 
     #[test]

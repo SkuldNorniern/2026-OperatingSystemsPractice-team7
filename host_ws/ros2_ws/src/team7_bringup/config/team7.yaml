@@ -240,6 +240,7 @@ velocity_guard:
 mission:
   ros__parameters:
     require_visit: true       # done only when every target is confirmed and visited within 1 m (marker_mapper visit_radius)
+    exit_after_done: 5.0      # s after DONE and the map save, then the mission exits and the launch stops the run (finish_shutdown)
     audio_topic: /cmd_audio   # Create 3 speaker: chime on a confirm, a visit and the end. "" = quiet
     autosave_period: 60.0
     map_name: map

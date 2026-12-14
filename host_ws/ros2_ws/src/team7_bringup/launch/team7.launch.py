@@ -5,7 +5,7 @@ from ament_index_python.packages import get_package_share_directory
 
 from ament_index_python.packages import get_package_prefix
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription, LogInfo, OpaqueFunction, TimerAction
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription, LogInfo, OpaqueFunction, Shutdown, TimerAction
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node, SetParameter
@@ -23,6 +23,7 @@ ARGS = [
     ('rviz', 'false', 'Start RViz instead of our viewer (--rviz true)'),
     ('slam', 'true', 'Start SLAM'),
     ('mission', 'true', 'Start the mission node (timer, stop, map save)'),
+    ('finish_shutdown', 'true', 'Stop the whole run when the mission exits after DONE (exit_after_done in team7.yaml)'),
     ('output_dir', '~/team7_run', 'Where map.pgm/.yaml and targets.csv are written'),
     ('overlay', '', 'Optional parameter file loaded after team7.yaml for experiments (--overlay PATH); empty = none'),
     ('experiment', '', 'Names of files in config/experiments, comma separated (--experiment gpu_mppi,cam_new loads both), loaded after team7.yaml'),
@@ -199,7 +200,8 @@ def setup(context):
                                 'nav_action': nav_action,
                                 'time_limit': ParameterValue(arg('time_limit'), value_type=float),
                                 'expected_targets': ParameterValue(arg('expected_targets'), value_type=int)}],
-                            output='screen'))
+                            output='screen',
+                            on_exit=[Shutdown(reason='mission done')] if on('finish_shutdown') else None))
 
     explorers = []
     if explorer == 'team7':

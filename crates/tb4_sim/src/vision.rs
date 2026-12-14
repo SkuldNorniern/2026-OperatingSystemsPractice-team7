@@ -132,7 +132,8 @@ mod tests {
         let cam = CameraParams::default();
         let vp = VisionParams { p_detect: 1.0, ..Default::default() };
         for d in &w.decoys {
-            let at = (d.pos.0 + 0.7 * d.normal.0, d.pos.1 + 0.7 * d.normal.1);
+            // 1.2 m: a 0.6 m high label 0.7 m off is 30 deg up, outside the 38.7 deg view
+            let at = (d.pos.0 + 1.2 * d.normal.0, d.pos.1 + 1.2 * d.normal.1);
             let robot = Pose2::new(at.0, at.1, (-d.normal.1).atan2(-d.normal.0));
             let r = view_marker_px(&w, robot, d, &cam, cam.detect_min_side_px);
             assert!(r.is_ok(), "decoy {}: {r:?}", d.id);

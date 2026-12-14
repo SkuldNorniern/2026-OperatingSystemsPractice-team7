@@ -36,6 +36,27 @@ mod tests {
     use tb4_core::ParamGet;
 
     #[test]
+    fn the_assumed_marker_size_is_the_launch_default() {
+        let launch = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../host_ws/ros2_ws/src/team7_bringup/launch/team7.launch.py")).unwrap();
+        assert!(launch.contains(&format!("('marker_size', '{}'", crate::sim::ASSUMED_MARKER_SIZE)));
+    }
+
+    #[test]
+    fn mixed_marker_sizes_stay_in_range_and_repeat_per_seed() {
+        let sizes = |seed| {
+            let mut c = crate::sim::SimConfig::team7(crate::worlds::lab_plus());
+            c.seed = seed;
+            c.marker_sizes = (0.08, 0.25);
+            crate::sim::Sim::new(c).metrics().markers.iter().map(|m| m.size).collect::<Vec<_>>()
+        };
+        let a = sizes(3);
+        assert!(a.iter().all(|s| (0.08..=0.25).contains(s)), "{a:?}");
+        assert!(a.iter().any(|&s| (s - a[0]).abs() > 0.01), "{a:?}");
+        assert_eq!(a, sizes(3));
+        assert_ne!(a, sizes(4));
+    }
+
+    #[test]
     fn the_sim_config_is_team7_yaml() {
         let c = SimConfig::team7(worlds::small());
         let (ex, sl, nv, mm) = (team7_section("explorer"), team7_section("slam"), team7_section("navigator"), team7_section("marker_mapper"));
@@ -53,6 +74,8 @@ mod tests {
         assert_eq!(cov.half_fov, ex.f64("camera_half_fov", nan));
         // the sim's camera width, as the robot's: camera_range scaled from camera_range_width, capped
         let cam = crate::sensors::CameraParams::default();
+        assert_eq!(cam.fx, ex.f64("camera_fx", nan));
+        assert_eq!(cam.fx, team7_section("aruco_detector").f64("camera_fx", nan));
         let width = (2.0 * cam.fx * (cam.hfov / 2.0).tan()).round();
         let want = (ex.f64("camera_range", nan) * width / ex.f64("camera_range_width", nan)).min(ex.f64("camera_range_max", nan));
         assert!((cov.range - want).abs() < 0.01, "{} vs {want}", cov.range);

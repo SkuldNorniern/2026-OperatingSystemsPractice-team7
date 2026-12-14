@@ -81,6 +81,8 @@ pub struct SimConfig {
     pub map_period: f64,
     pub nav_period: f64,
     pub physics_dt: f64,
+    /// m, (min, max): each marker and decoy gets its own side, log-uniform per seed; max 0 = off
+    pub marker_sizes: (f64, f64),
 }
 
 /// explorer section of team7.yaml, read with the node's mapping; the coverage camera fitted to the sim's
@@ -128,8 +130,7 @@ impl SimConfig {
             // frames turning faster than the mapper's max_turn_rate are dropped
             vision: VisionParams {
                 max_turn_rate: crate::team7_section("marker_mapper").f64("max_turn_rate", 0.3),
-                // the detector is launched with marker_size 0.20 (team7.launch.py)
-                assumed_size: COURSE_MARKER_SIZE,
+                assumed_size: ASSUMED_MARKER_SIZE,
                 ..VisionParams::default()
             },
             locate: team7_locate_params(),
@@ -140,28 +141,32 @@ impl SimConfig {
             map_period: 1.0,
             nav_period: 0.05,
             physics_dt: 0.01,
+            marker_sizes: (0.0, 0.0),
         }
     }
 }
 
-/// m, marker side on the course since 12-12 (live PnP / true range 1.02 with the detector at 0.20); the worlds
-/// were drawn with 10 cm. `--set marker_size=0.1` for the old prints
-pub const COURSE_MARKER_SIZE: f64 = 0.2;
+/// m, marker side on the course since 12-12: lidar / pnp range 1.0 at fx 1505 (it read 0.20 at camera_info's
+/// fx 848.7). The worlds were drawn with 10 cm. `--set marker_size=0.1` for other prints
+pub const COURSE_MARKER_SIZE: f64 = 0.117;
+
+/// m, the detector's marker_size (team7.launch.py): middle of 8-25 cm on a log scale, sizes differ on exam day
+pub const ASSUMED_MARKER_SIZE: f64 = 0.141;
 
 /// team7.yaml marker_mapper visit_radius (m)
 const VISIT_RADIUS: f64 = 0.85;
 
 /// names `SimConfig::set` accepts
-pub const SET_NAMES: [&str; 103] = [
+pub const SET_NAMES: [&str; 106] = [
     "closing_timeout",
     "min_triangulation_spread",
     "min_free_fraction",
     "require_scale_all",
     "max_consistency", "scale_tolerance", "scale_min_samples", "min_cluster_share", "strict_min_views", "min_view_quality", "min_confidence", "banned_cost_factor", "bump_ttl",
     "goal_timeout", "progress_timeout", "retry_delay", "blacklist_duration", "blacklist_max_duration", "turn_weight", "distance_weight",
-    "size_weight", "min_goal_distance", "goal_standoff", "blacklist_radius", "camera_range", "camera_incidence_power", "camera_max_incidence", "camera_rhombus_wide", "camera_rhombus_tip", "view_standoff",
+    "size_weight", "min_goal_distance", "goal_standoff", "blacklist_radius", "camera_range", "camera_incidence_power", "camera_max_incidence", "camera_half_fov", "camera_rhombus_wide", "camera_rhombus_tip", "view_standoff",
     "view_detour", "preempt_distance", "switch_cooldown", "min_unknown_area", "revisit_radius", "revisit_penalty", "approach_budget", "approach_tight_clearance", "approach_seen_max", "approach_once", "gain_weight", "gain_radius", "idle_fallback", "min_frontier_cells", "plan_with_scan", "look_around_turns", "spin_grace", "coverage_after", "tour_frontier_size", "tour_with_floor", "view_region_radius", "view_region_cells", "tour_replan", "tour_min_cells", "tour_keep", "tour_gain_radius", "tour_gain_cost", "tour_floor_weight", "camera_coverage", "vx_max", "wz_max",
-    "path_switch_ratio", "route_hold_turn", "slow_on_tentative", "decoys", "marker_size", "vision", "pnp_sigma", "bearing_sigma_deg",
+    "path_switch_ratio", "route_hold_turn", "slow_on_tentative", "decoys", "marker_size", "marker_size_min", "marker_size_max", "vision", "pnp_sigma", "bearing_sigma_deg",
     "approach_markers", "approach_standoff", "approach_max_standoff", "approach_spread_deg", "approach_timeout",
     "patrol", "patrol_cooldown", "lookahead",
     "look_turn_min", "view_detour_min_cells", "view_over_frontier_cells", "view_over_frontier_max", "region_join", "region_done", "look_turns_per_spot", "start_turns", "near_bonus", "near_radius", "perimeter_weight", "trail_skip_size", "switch_max_extra", "floor_view_square", "plain_wall_length", "glance_range", "glance_incidence", "object_axis", "object_min_cells", "bump_depth", "bump_min_cells", "follow_ratio", "pnp_agree_m", "base_delay", "look_turn_max_extra", "trail_defer",
@@ -206,6 +211,7 @@ impl SimConfig {
             "camera_range" => e.coverage.iter_mut().for_each(|c| c.range = x),
             "camera_incidence_power" => e.coverage.iter_mut().for_each(|c| c.incidence_power = x),
             "camera_max_incidence" => e.coverage.iter_mut().for_each(|c| c.max_incidence = x),
+            "camera_half_fov" => e.coverage.iter_mut().for_each(|c| c.half_fov = x),
             "camera_rhombus_wide" => e.coverage.iter_mut().for_each(|c| c.rhombus_wide = x),
             "camera_rhombus_tip" => e.coverage.iter_mut().for_each(|c| c.rhombus_tip = x),
             "view_standoff" => e.coverage.iter_mut().for_each(|c| c.standoff = x),
@@ -299,6 +305,8 @@ impl SimConfig {
             "decoys" => {}
             // every marker and decoy this wide (m): the course is 20 cm since 12-12, the worlds were drawn with 10 cm
             "marker_size" => self.world.markers.iter_mut().chain(self.world.decoys.iter_mut()).for_each(|m| m.size = x),
+            "marker_size_min" => self.marker_sizes.0 = x,
+            "marker_size_max" => self.marker_sizes.1 = x,
             "vision" => self.vision.enabled = x != 0.0,
             "pnp_sigma" => self.vision.pnp_sigma = x,
             "bearing_sigma_deg" => self.vision.bearing_sigma = x.to_radians(),
@@ -436,7 +444,14 @@ pub struct Sim {
 }
 
 impl Sim {
-    pub fn new(cfg: SimConfig) -> Self {
+    pub fn new(mut cfg: SimConfig) -> Self {
+        let (lo, hi) = cfg.marker_sizes;
+        if hi > 0.0 && lo > 0.0 {
+            let mut rng = Rng::stream(cfg.seed, 5, 0, 0);
+            for m in cfg.world.markers.iter_mut().chain(cfg.world.decoys.iter_mut()) {
+                m.size = lo * (hi / lo).powf(rng.uniform());
+            }
+        }
         let slam_p = if cfg.perfect_pose { perfect_pose_slam(cfg.slam.clone()) } else { cfg.slam.clone() };
         let record = |mk: &crate::world::Marker| MarkerRecord { id: mk.id, size: mk.size, closest: f64::INFINITY, ..Default::default() };
         let m = Metrics {

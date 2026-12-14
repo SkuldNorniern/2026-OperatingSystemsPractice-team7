@@ -407,6 +407,10 @@ pub struct TrackParams {
     /// unconfirmed id, and placed again when the map grows (`retry`): live 211443 saw 920 from 0 s, its wall came
     /// into the map later and it waited to 407 s; with the final map it confirms at ~15 s. 0 = off
     pub retry_unmapped: usize,
+    /// detections (every decode, views or not) an id needs before it confirms. A real marker decodes in bursts of
+    /// ~10 a second: 28-199 at confirm in 27 live confirms on 12-14; a barcode read as 975 flickered, 7 (231504) and
+    /// 12 in all (211443). 0 = off
+    pub min_detections: usize,
     /// confirming needs `confidence` at least this once some views carry a quality; a barcode-like (strict) id
     /// is then judged on it instead of the cluster share rule. 0 = off
     pub min_confidence: f64,
@@ -441,6 +445,7 @@ impl Default for TrackParams {
             strict_min_views: 0,
             min_view_quality: 0.0,
             retry_unmapped: 0,
+            min_detections: 0,
             min_confidence: 0.0,
             depth_agree: 0.0,
             depth_sigma: 0.03,
@@ -537,6 +542,8 @@ pub struct Tracker {
     keyframes: Vec<tb4_core::Pose2>,
     /// per id: detections with no lidar surface on their ray yet, see retry_unmapped
     pending: BTreeMap<i64, Vec<Observation>>,
+    /// per id: detections seen, see min_detections
+    detections: BTreeMap<i64, usize>,
 }
 
 impl Tracker {
@@ -553,6 +560,7 @@ impl Tracker {
             return None;
         }
         let (dx, dy) = (bx / horiz, by / horiz);
+        *self.detections.entry(o.id).or_default() += 1;
         if o.quality < self.params.min_view_quality {
             *self.low_quality.entry(o.id).or_default() += 1;
             return None;
@@ -1006,7 +1014,11 @@ impl Tracker {
             // (a real 1023 among false decodes elsewhere ends near the share limit)
             // a latched confirmation still falls to `follows`: it could not be judged before the camera had moved
             // (live 20261209_185031: the floor-lane 1023 confirmed at observation 44, the ratio was 1.02 by the end)
-            confirmed: !follows && (self.sticky.contains(&id) || self.identity_ok(id) && (by_rules || by_size.is_some())),
+            confirmed: !follows
+                && (self.sticky.contains(&id)
+                    || self.detections.get(&id).copied().unwrap_or(0) >= self.params.min_detections
+                        && self.identity_ok(id)
+                        && (by_rules || by_size.is_some())),
             confidence: self.confidence(id),
         })
     }
@@ -1514,6 +1526,7 @@ impl TrackParams {
             strict_min_views: f("strict_min_views", 0.0) as usize,
             min_view_quality: f("min_view_quality", 0.0),
             retry_unmapped: f("retry_unmapped", 0.0) as usize,
+            min_detections: f("min_detections", 0.0) as usize,
             depth_agree: f("depth_agree", 0.0),
             depth_sigma: f("depth_sigma", 0.03),
             min_confidence: f("min_confidence", 0.0),
@@ -1649,6 +1662,32 @@ mod tests {
 
     fn obs(pnp_range: f64) -> Observation {
         Observation { quality: 1.0, id: 7, camera: (0.0, 0.0, 0.25), bearing: (1.0, 0.0, 0.0), pnp_range, depth_range: 0.0 }
+    }
+
+    #[test]
+    fn an_id_decoded_only_a_few_times_waits_for_min_detections() {
+        let g = wall_map();
+        let p = LocateParams::default();
+        // a decode of the marker at (3, 0) from (0, y)
+        let at = |y: f64| {
+            let n = 3f64.hypot(y);
+            Observation { camera: (0.0, y, 0.25), bearing: (3.0 / n, -y / n, 0.0), ..obs(n) }
+        };
+        let run = |min_detections| {
+            let mut t = Tracker::new(TrackParams { min_detections, ..TrackParams::default() });
+            // 8 views from spots 0.3 m apart, one decode each
+            for k in 0..8 {
+                t.observe(Some(&g), &at(-1.2 + 0.3 * k as f64), &p);
+            }
+            let before = t.target(7).unwrap().confirmed;
+            // the same marker decoded in a burst from the last spot: no new views, only detections
+            for _ in 0..12 {
+                t.observe(Some(&g), &at(0.9), &p);
+            }
+            (before, t.target(7).unwrap().confirmed)
+        };
+        assert_eq!(run(0), (true, true));
+        assert_eq!(run(20), (false, true));
     }
 
     #[test]

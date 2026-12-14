@@ -132,6 +132,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             min_view_quality: p.f64("min_view_quality", 0.0),
             // detections with no lidar surface yet kept per id and placed again as the map grows; 0 = off
             retry_unmapped: p.i64("retry_unmapped", 0).max(0) as usize,
+            // decodes an id needs before it confirms: a flickering barcode read stays out; 0 = off
+            min_detections: p.i64("min_detections", 0).max(0) as usize,
             // confidence (from view quality) needed to confirm; barcode-like ids judged on it. 0 = off
             min_confidence: p.f64("min_confidence", 0.0),
             // aligned depth from aruco_detector (depth_topic): a lidar hit must agree with it within this share,

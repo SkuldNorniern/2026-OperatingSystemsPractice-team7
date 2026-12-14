@@ -19,6 +19,8 @@
 #            --stock. Add --rviz true to get both.
 #   --no-prepare: live only; skip undock and odometry reset (stationary diagnostics).
 #   --no-record: live only. A replay never records (a bag of a bag only fills the disk).
+#   --no-gpu-high: leave the GPU clock alone. By default (not --stock) gpu_clock.sh asks sudo once and pins it
+#            high until the run ends, then auto: MPPI on the GPU 10.6 ms a call at the auto clock
 # extra --name value go to team7.launch.py as its launch argument name, dashes as
 #   underscores: --expected-targets 15, --nav lazy_nav2, --explorer none, --output-dir DIR
 #   --overlay PATH loads an experiment parameter file after team7.yaml on every team7 node (values win),
@@ -41,6 +43,7 @@ VIZ=false
 RECORD=true
 RECORD_SET=false
 RUN_DIR=""
+GPU_HIGH=true
 EXTRA=()
 LAUNCH_ARGS=(use_sim_time:=false nav:=team7 slam_backend:=team7 aruco:=team7)
 
@@ -55,6 +58,7 @@ while [ $# -gt 0 ]; do
     --graph) GRAPH=true ;;
     --viz) VIZ=true ;;
     --no-record) RECORD=false; RECORD_SET=true ;;
+    --no-gpu-high) GPU_HIGH=false ;;
     --help|-h) sed -n "2,/^set -euo/{/^#/p}" "$0"; exit 0 ;;
     output_dir:=*) RUN_DIR="${1#output_dir:=}" ;;
     record:=*) RECORD="${1#record:=}"; RECORD_SET=true ;;
@@ -414,6 +418,9 @@ PY
 }
 
 # ---------------------------------------------------------------- run
+if [ "$GPU_HIGH" = true ] && [ "$STOCK" = false ]; then
+  bash "$HERE/gpu_clock.sh" $$ || true
+fi
 if [ -n "$BAG" ]; then
   replay_relays
 else

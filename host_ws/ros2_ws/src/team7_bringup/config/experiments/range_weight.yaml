@@ -1,6 +1,9 @@
-# experiment overlay (--experiment range_weight): full 10 m, hits past 4 m count less, 0.3 at 10 m, and a cell seen only
-# from far stays weak so a nearer pass clears it. Replay 191101: east wall one line (was two), 184741: thinner walls
+# experiment overlay (--experiment range_weight): full 10 m, a cell seen only from past 4 m is capped (0.3 of the
+# clamp at 10 m) so a nearer pass clears it; each hit still adds the full step, a leg seen once from far shows.
+# Replay 191101: east wall one line (was two). Small blobs vs none: 997/960, 716/690, 716/735 (the scaled step
+# lost 16-22 %)
 slam:
   ros__parameters:
     near_range: 4.0
     far_weight: 0.3
+    far_cap_only: true

@@ -21,6 +21,8 @@ const CONFIRM_CHIME: &str = "1047:110 1319:110 1568:110 2093:260";
 const VISIT_CHIME: &str = "784:120 1175:200";
 /// the run is over: a finish fanfare, D major up to a held top D (D F# A D, rest, B C# D)
 const DONE_CHIME: &str = "1175:100 1480:100 1760:100 2349:220 0:80 1976:110 2217:110 2349:520";
+/// every target found: Korobeiniki, the 19th century Russian folk song (public domain), A minor, 8-bit style
+const ALL_CHIME: &str = "1319:240 988:120 1047:120 1175:240 1047:120 988:120 880:215 0:25 880:120 1047:120 1319:240 1175:120 1047:120 988:360 1047:120 1175:240 1319:240 1047:240 880:215 0:25 880:240 0:240 0:120 1175:240 1397:120 1760:240 1568:120 1397:120 1319:360 1047:120 1319:240 1175:120 1047:120 988:215 0:25 988:120 1047:120 1175:240 1319:240 1047:240 880:215 0:25 880:240";
 
 /// "Hz:ms Hz:ms" to notes, bad pairs skipped
 fn chime(s: &str) -> Vec<(u16, u32)> {
@@ -53,6 +55,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let confirm_chime = chime(&p.string("confirm_chime", CONFIRM_CHIME));
     let visit_chime = chime(&p.string("visit_chime", VISIT_CHIME));
     let done_chime = chime(&p.string("done_chime", DONE_CHIME));
+    let all_chime = chime(&p.string("all_chime", ALL_CHIME));
     std::fs::create_dir_all(&out_dir)?;
 
     let pub_state = node.create_publisher::<r2r::std_msgs::msg::String>(topic::MISSION_STATE, LATCHED)?;
@@ -129,7 +132,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let all = n >= expected && (!require_visit || visited >= expected);
             if all || elapsed >= time_limit {
                 let why = if all { "all targets found" } else { "time limit" };
-                play(&done_chime);
+                play(if all { &all_chime } else { &done_chime });
                 log_info!(&log, "DONE ({why}) after {:.1} s with {n}/{expected} targets", elapsed.as_secs_f64());
                 let _ = pub_state.publish(&r2r::std_msgs::msg::String { data: "DONE".into() });
                 let _ = pub_resume.publish(&r2r::std_msgs::msg::Bool { data: false });

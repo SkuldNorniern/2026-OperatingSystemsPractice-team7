@@ -659,8 +659,8 @@ fn mmss(d: Duration) -> String {
     format!("{:02}:{:02}", s / 60, s % 60)
 }
 
-/// the mission clock: (big text, small text). Counts down from 10:00 while running; once the run
-/// is DONE, or its data stopped (replay over), it shows the time used. Never negative.
+/// the mission clock: (big text, small text). Counts up the time used, as the mission logs it ("found at
+/// 464.5 s"); past 10:00 it keeps counting. DONE, or data stopped (replay over), freezes it.
 pub fn mission_clock(m: &Model, now: Instant) -> (String, String) {
     let Some(start) = m.mission_started else { return ("--:--".into(), "not started".into()) };
     let (end, why) = match (m.mission_ended, m.stale_for(now)) {
@@ -676,9 +676,9 @@ pub fn mission_clock(m: &Model, now: Instant) -> (String, String) {
     if end.is_some() {
         return (mmss(used), format!("{why}, time used"));
     }
-    match MISSION_LIMIT.checked_sub(used) {
-        Some(left) => (mmss(left), "left of 10:00".into()),
-        None => ("00:00".into(), format!("time up, +{}", mmss(used - MISSION_LIMIT))),
+    match used.checked_sub(MISSION_LIMIT) {
+        None => (mmss(used), "of 10:00".into()),
+        Some(over) => (mmss(used), format!("time up, +{}", mmss(over))),
     }
 }
 
@@ -855,7 +855,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn mission_clock_counts_down_stops_and_never_goes_negative() {
+    fn mission_clock_counts_up_and_stops() {
         let t0 = Instant::now();
         let s = Duration::from_secs;
         let mut m = Model::default();
@@ -863,9 +863,9 @@ pub(crate) mod tests {
         m.set_mission("RUNNING".into(), t0);
         feed(&mut m, t0, 700);
         m.set_mission("RUNNING".into(), t0 + s(30));
-        assert_eq!(mission_clock(&m, t0 + s(83)).0, "08:37");
+        assert_eq!(mission_clock(&m, t0 + s(83)), ("01:23".into(), "of 10:00".into()));
         let (big, small) = mission_clock(&m, t0 + s(612));
-        assert_eq!((big.as_str(), small.as_str()), ("00:00", "time up, +00:12"));
+        assert_eq!((big.as_str(), small.as_str()), ("10:12", "time up, +00:12"));
         // the replay ended at 700 s: the clock stops at the last data, 5 s later and 20 min later
         let (big, small) = mission_clock(&m, t0 + s(705));
         assert_eq!((big.as_str(), small.as_str()), ("11:40", "stopped: no data, time used"));
@@ -878,7 +878,7 @@ pub(crate) mod tests {
         assert_eq!(mission_clock(&m, t0 + s(90)), ("01:23".into(), "done (DONE), time used".into()));
         // a new RUNNING after the end starts over
         m.set_mission("RUNNING".into(), t0 + s(95));
-        assert_eq!(mission_clock(&m, t0 + s(95)).0, "10:00");
+        assert_eq!(mission_clock(&m, t0 + s(95)).0, "00:00");
     }
 
     #[test]

@@ -24,6 +24,8 @@ pub struct LogOddsMap {
     /// hits past `near` m count less, down to `far_w` at the scan's max range; 0 = all full
     near: f64,
     far_w: f32,
+    /// far hits add the full step, only the cap is lowered: a leg seen once from far still shows
+    cap_only: bool,
 }
 
 impl LogOddsMap {
@@ -43,13 +45,14 @@ impl LogOddsMap {
             clamp,
             near: 0.0,
             far_w: 1.0,
+            cap_only: false,
         }
     }
 
     /// a far hit adds hit x w and lifts a cell to clamp x w at most: walls seen only from far stay weak,
     /// the misses of a nearer pass clear them, near hits are as before
-    pub fn set_range_weight(&mut self, near: f64, far_w: f32) {
-        (self.near, self.far_w) = (near, far_w.clamp(0.0, 1.0));
+    pub fn set_range_weight(&mut self, near: f64, far_w: f32, cap_only: bool) {
+        (self.near, self.far_w, self.cap_only) = (near, far_w.clamp(0.0, 1.0), cap_only);
     }
 
     fn weight(&self, r: f64, max_r: f64) -> f32 {
@@ -150,7 +153,8 @@ impl LogOddsMap {
                 if self.stamp[i] != cur {
                     self.stamp[i] = cur;
                     let v = self.data[i];
-                    self.data[i] = (v + self.hit * wt).min(v.max(self.clamp * wt));
+                    let step = if self.cap_only { self.hit } else { self.hit * wt };
+                    self.data[i] = (v + step).min(v.max(self.clamp * wt));
                 }
             }
         }
@@ -308,7 +312,7 @@ mod tests {
     #[test]
     fn far_hits_stay_weak_and_a_near_pass_clears_them() {
         let mut m = LogOddsMap::new(0.05, 0.85, 0.25, 3.5);
-        m.set_range_weight(5.0, 0.3);
+        m.set_range_weight(5.0, 0.3, false);
         let at = |m: &LogOddsMap, x: f64| m.get(m.cell(x), m.cell(0.0));
         // a wall at 9 m seen 20 times from the origin: weight 0.44, capped at 1.54
         for _ in 0..20 {
@@ -326,6 +330,20 @@ mod tests {
             m.insert_scan(Pose2::new(7.5, 0.0, 0.0), &[(2.1, 0.0)], 0.1, 10.0);
         }
         assert!(at(&m, 9.0) < 0.6, "{}", at(&m, 9.0));
+    }
+
+    #[test]
+    fn cap_only_marks_a_far_leg_at_once_but_keeps_it_weak() {
+        let mut m = LogOddsMap::new(0.05, 0.85, 0.25, 3.5);
+        m.set_range_weight(4.0, 0.3, true);
+        m.insert_scan(Pose2::new(0.0, 0.0, 0.0), &[(9.0, 0.0)], 0.1, 10.0);
+        // one hit at 9 m: the full 0.85 step, over the 0.6 publish threshold
+        assert!((m.get(m.cell(9.0), m.cell(0.0)) - 0.85).abs() < 1e-6);
+        for _ in 0..20 {
+            m.insert_scan(Pose2::new(0.0, 0.0, 0.0), &[(9.0, 0.0)], 0.1, 10.0);
+        }
+        // capped at 3.5 x 0.417
+        assert!((m.get(m.cell(9.0), m.cell(0.0)) - 3.5 * (1.0 - 0.7 * 5.0 / 6.0)).abs() < 1e-3);
     }
 
     #[test]

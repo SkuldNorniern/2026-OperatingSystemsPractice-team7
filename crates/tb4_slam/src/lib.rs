@@ -31,6 +31,8 @@ pub struct SlamParams {
     /// hits past this m count less in the map, down to far_weight at max_range; 0 = off
     pub near_range: f64,
     pub far_weight: f64,
+    /// far hits keep the full step, only their cap is lowered (thin legs seen from far still show)
+    pub far_cap_only: bool,
     pub search_lin: f64,
     pub search_ang: f64,
     /// None: derived from the scan's max range and the map resolution
@@ -108,6 +110,7 @@ impl Default for SlamParams {
             draw_range: 0.0,
             near_range: 0.0,
             far_weight: 1.0,
+            far_cap_only: false,
             search_lin: 0.3,
             search_ang: 0.35,
             search_ang_res: None,
@@ -253,7 +256,7 @@ impl Slam {
             params.log_odds_miss,
             params.log_odds_clamp,
         );
-        map.set_range_weight(params.near_range, params.far_weight as f32);
+        map.set_range_weight(params.near_range, params.far_weight as f32, params.far_cap_only);
         Self {
             p: params,
             map,
@@ -729,7 +732,7 @@ fn build_map(p: &SlamParams, jobs: &[(Pose2, &[(f32, f32)])]) -> LogOddsMap {
     let chunk = jobs.len().div_ceil(threads).max(64);
     let empty = || {
         let mut m = LogOddsMap::new(p.resolution, p.log_odds_hit, p.log_odds_miss, p.log_odds_clamp);
-        m.set_range_weight(p.near_range, p.far_weight as f32);
+        m.set_range_weight(p.near_range, p.far_weight as f32, p.far_cap_only);
         m
     };
     let parts: Vec<LogOddsMap> = std::thread::scope(|sc| {
@@ -771,6 +774,7 @@ impl SlamParams {
             draw_range: p.f64("draw_range", d.draw_range),
             near_range: p.f64("near_range", d.near_range),
             far_weight: p.f64("far_weight", d.far_weight),
+            far_cap_only: p.bool("far_cap_only", d.far_cap_only),
             min_match_score: p.f64("min_match_score", d.min_match_score),
             loop_search_radius: p.f64("loop_search_radius", d.loop_search_radius),
             loop_prefer_oldest: p.bool("loop_prefer_oldest", d.loop_prefer_oldest),

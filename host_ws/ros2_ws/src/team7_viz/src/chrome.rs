@@ -37,8 +37,12 @@ pub const N_SECTIONS: usize = 5;
 pub const CANDIDATES: usize = 2;
 pub const CONFIRMED: usize = 3;
 pub const HEALTH: usize = 4;
-/// the mission's target count, for "Confirmed (n/3)"
-const TARGETS_WANTED: usize = 3;
+/// the mission's target count, for "Confirmed (n/4)": the run's expected_targets, 3 when unknown
+static TARGETS_WANTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(3);
+
+fn wanted() -> usize {
+    TARGETS_WANTED.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Wid {
@@ -165,6 +169,9 @@ fn level_color(t: &Theme, l: Level) -> Color {
 
 impl Chrome {
     pub fn new(domain: String, out_dir: Option<PathBuf>) -> Self {
+        if let Some(n) = out_dir.as_deref().and_then(outputs::expected_targets) {
+            TARGETS_WANTED.store(n, std::sync::atomic::Ordering::Relaxed);
+        }
         Self {
             ui: UiState::new(),
             theme: Theme::dark(),
@@ -221,6 +228,8 @@ impl Chrome {
         if !self.fixed_out_dir && self.out_checked.is_none_or(|t| now.saturating_duration_since(t) >= OUT_EVERY) {
             self.out_dir = outputs::newest_run_dir(&outputs::runs_root());
             self.out_checked = Some(now);
+            let n = self.out_dir.as_deref().and_then(outputs::expected_targets).unwrap_or(3);
+            TARGETS_WANTED.store(n, std::sync::atomic::Ordering::Relaxed);
         }
         self.out_dir.clone()
     }
@@ -528,9 +537,10 @@ fn strip(ui: &mut aurea::ui::Ui<'_, Wid>, model: &Model, found: &[Target], waiti
     };
     let cand_w = if waiting.is_empty() { 0.0 } else { ui.text_width(&cand_text, &font(12.0)) + 34.0 };
     let pick = |room: f32| {
-        if room >= 3.0 * 158.0 {
+        let n = wanted() as f32;
+        if room >= n * 158.0 {
             SlotLook::Full
-        } else if room >= 3.0 * 72.0 {
+        } else if room >= n * 72.0 {
             SlotLook::Compact
         } else if room >= 92.0 {
             SlotLook::Chip
@@ -553,7 +563,7 @@ fn strip(ui: &mut aurea::ui::Ui<'_, Wid>, model: &Model, found: &[Target], waiti
     match look {
         SlotLook::Full | SlotLook::Compact => {
             let slot_w = if look == SlotLook::Full { 150.0 } else { 64.0 };
-            for i in 0..TARGETS_WANTED {
+            for i in 0..wanted() {
                 let sr = note("slot", Rect::new(x, r.y + 22.0, slot_w, 28.0));
                 ui.round(sr, 6.0, t.palette.surface)?;
                 match found.get(i) {
@@ -578,8 +588,8 @@ fn strip(ui: &mut aurea::ui::Ui<'_, Wid>, model: &Model, found: &[Target], waiti
                 }
                 x += slot_w + 8.0;
             }
-            if found.len() > TARGETS_WANTED {
-                ui.text(&format!("+{}", found.len() - TARGETS_WANTED), note("more", Rect::new(x, r.y + 29.0, 28.0, 14.0)), &font(11.0), t.palette.dim, Align::Start)?;
+            if found.len() > wanted() {
+                ui.text(&format!("+{}", found.len() - wanted()), note("more", Rect::new(x, r.y + 29.0, 28.0, 14.0)), &font(11.0), t.palette.dim, Align::Start)?;
                 x += 32.0;
             }
         }
@@ -588,7 +598,7 @@ fn strip(ui: &mut aurea::ui::Ui<'_, Wid>, model: &Model, found: &[Target], waiti
             ui.round(chip, 14.0, t.palette.surface)?;
             let c = if found.is_empty() { t.palette.faint } else { green };
             ui.circle(aurea::render::Point::new(chip.x + 14.0, chip.y + 14.0), 5.0, c)?;
-            ui.text(&format!("{}/{TARGETS_WANTED} found", found.len()), Rect::new(chip.x + 24.0, chip.y + 7.0, 64.0, 14.0), &bold(12.0), t.palette.text, Align::Start)?;
+            ui.text(&format!("{}/{} found", found.len(), wanted()), Rect::new(chip.x + 24.0, chip.y + 7.0, 64.0, 14.0), &bold(12.0), t.palette.text, Align::Start)?;
             if ui.pointer().is_some_and(|p| chip.contains(p)) {
                 let mut text = if found.is_empty() { "nothing confirmed yet".to_owned() } else { found.iter().map(full_text).collect::<Vec<_>>().join("; ") };
                 if !show_cand && !waiting.is_empty() {
@@ -726,7 +736,7 @@ fn dock_sections(
         .enumerate()
         .map(|(i, s)| match i {
             CANDIDATES => format!("{s} ({})", waiting.len()),
-            CONFIRMED => format!("{s} ({}/{TARGETS_WANTED})", found.len()),
+            CONFIRMED => format!("{s} ({}/{})", found.len(), wanted()),
             _ => (*s).to_owned(),
         })
         .collect();

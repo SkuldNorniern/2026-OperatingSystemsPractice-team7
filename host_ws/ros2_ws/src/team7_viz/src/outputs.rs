@@ -17,6 +17,13 @@ pub fn activity(dir: &Path) -> Option<SystemTime> {
 
 /// the most recently active folder in `root` (run_demo.sh makes one per run, live or replay);
 /// `screens` (our screenshots) is not a run
+/// the run's target count from run_info.txt ("launch argument: expected_targets:=4"); the launch default 6 when
+/// run_info.txt has none, None without run_info.txt
+pub fn expected_targets(dir: &Path) -> Option<usize> {
+    let info = std::fs::read_to_string(dir.join("run_info.txt")).ok()?;
+    Some(info.lines().find_map(|l| l.split("expected_targets:=").nth(1)?.trim().parse().ok()).unwrap_or(6))
+}
+
 pub fn newest_run_dir(root: &Path) -> Option<PathBuf> {
     std::fs::read_dir(root)
         .ok()?
@@ -100,5 +107,17 @@ mod tests {
         assert_eq!(s.chars().count(), 30);
         assert!(s.starts_with("...") && s.ends_with("081727_288998639"), "{s}");
         assert_eq!(short_name(Path::new("/a/run1"), 30), "run1");
+    }
+
+    #[test]
+    fn expected_targets_from_run_info() {
+        let d = std::env::temp_dir().join(format!("team7_viz_expected_{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        assert_eq!(expected_targets(&d), None);
+        std::fs::write(d.join("run_info.txt"), "launch argument: nav:=team7\n").unwrap();
+        assert_eq!(expected_targets(&d), Some(6));
+        std::fs::write(d.join("run_info.txt"), "launch argument: expected_targets:=4\nlaunch argument: x:=1\n").unwrap();
+        assert_eq!(expected_targets(&d), Some(4));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

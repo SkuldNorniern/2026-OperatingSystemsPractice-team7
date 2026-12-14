@@ -318,8 +318,9 @@ navigator:
     smooth_iterations: 2
     use_scan_obstacles: true
     mppi_gpu: true           # samples on the GPU (Vulkan, tb4_gpu); without one the CPU runs the same size (~31 ms)
-    mppi_samples: 8000       # 8000 x 120 steps (6 s, 1.8 m at 0.3 m/s), was 1000 x 40 on the CPU. Sim 10 lab_plus seeds:
-    mppi_horizon: 120        # 8.2 markers visited of 20 vs 7.2, 3.7 s still with a goal vs 10.5. GPU 2.5-4.3 ms a call
+    mppi_samples: 4000       # 4000 x 80 steps (4 s, 1.2 m at 0.3 m/s). Sim 10 lab_plus seeds 600 s vs 8000 x 120: visited
+    mppi_horizon: 80         # 11.9 vs 11.7, confirmed 15.3 vs 14.8, collisions 5 vs 8, stalls 6 vs 12; GPU 5.5 vs 10.6 ms a
+                             # call at the auto clock. 1000 x 40 on the CPU was 7.2 visited at 300 s
     mppi_collision_horizon: 1.5 # s: a later hit only ends the sample, at 6 s nearly every one touched a wall
     mppi_threads: 4
     vx_max: 0.30             # same as velocity_guard and velocity_smoother. 0.26 was tuned in sim (studio, 10 seeds: 9/10 at

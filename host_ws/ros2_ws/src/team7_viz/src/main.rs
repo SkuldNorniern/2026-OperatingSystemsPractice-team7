@@ -387,6 +387,8 @@ fn main() -> AureaResult<()> {
     // DONE: the final view to the run folder, next to map.pgm and targets.csv
     let mut final_taken: Option<Instant> = None;
     let mut final_dir: Option<PathBuf> = None;
+    // the panel closed for the shot, opened again after it
+    let mut reopen_panel = false;
     let canvas_d = canvas.clone();
     canvas.set_draw_callback(move |ctx| {
         let timed_out = exit_after.is_some_and(|s| started.elapsed().as_secs_f64() >= s);
@@ -442,18 +444,27 @@ fn main() -> AureaResult<()> {
         }
         // fit the whole map first, save after the next frame drew it
         if let Some(dir) = final_dir.take() {
-            let (cv, path) = (canvas_d.clone(), dir.join("final_view.png"));
+            let (cv, path, chrome) = (canvas_d.clone(), dir.join("final_view.png"), dc.clone());
+            let reopen = std::mem::take(&mut reopen_panel);
             aurea::after_frame(move || {
                 let msg = match shots::save_canvas(&cv, &path) {
                     Ok(()) => format!("final view saved: {}", path.display()),
                     Err(e) => format!("final view failed: {e}"),
                 };
                 eprintln!("team7_viz: {msg}");
+                if reopen && let Ok(mut c) = chrome.try_borrow_mut() {
+                    c.toggle_panel();
+                    redraw();
+                }
             });
         } else if team7_viz::model::final_shot_due(&m, now, final_taken) {
             final_taken = m.mission_started;
             if !profile::is_replay(&c.domain, c.known_run_dir()) {
                 final_dir = c.known_run_dir().map(|d| d.to_path_buf());
+                reopen_panel = c.panel_shown();
+                if reopen_panel {
+                    c.toggle_panel();
+                }
                 a.fit_all(&m);
                 redraw();
             }

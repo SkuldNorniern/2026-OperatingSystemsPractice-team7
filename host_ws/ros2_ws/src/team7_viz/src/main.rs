@@ -386,6 +386,7 @@ fn main() -> AureaResult<()> {
     let shot_d = shot.clone();
     // DONE: the final view to the run folder, next to map.pgm and targets.csv
     let mut final_taken: Option<Instant> = None;
+    let mut final_dir: Option<PathBuf> = None;
     let canvas_d = canvas.clone();
     canvas.set_draw_callback(move |ctx| {
         let timed_out = exit_after.is_some_and(|s| started.elapsed().as_secs_f64() >= s);
@@ -439,18 +440,22 @@ fn main() -> AureaResult<()> {
             let s = shot_d.clone();
             aurea::after_frame(move || s());
         }
-        if team7_viz::model::final_shot_due(&m, now, final_taken) {
+        // fit the whole map first, save after the next frame drew it
+        if let Some(dir) = final_dir.take() {
+            let (cv, path) = (canvas_d.clone(), dir.join("final_view.png"));
+            aurea::after_frame(move || {
+                let msg = match shots::save_canvas(&cv, &path) {
+                    Ok(()) => format!("final view saved: {}", path.display()),
+                    Err(e) => format!("final view failed: {e}"),
+                };
+                eprintln!("team7_viz: {msg}");
+            });
+        } else if team7_viz::model::final_shot_due(&m, now, final_taken) {
             final_taken = m.mission_started;
-            let live = !profile::is_replay(&c.domain, c.known_run_dir());
-            if let (true, Some(dir)) = (live, c.known_run_dir()) {
-                let (cv, path) = (canvas_d.clone(), dir.join("final_view.png"));
-                aurea::after_frame(move || {
-                    let msg = match shots::save_canvas(&cv, &path) {
-                        Ok(()) => format!("final view saved: {}", path.display()),
-                        Err(e) => format!("final view failed: {e}"),
-                    };
-                    eprintln!("team7_viz: {msg}");
-                });
+            if !profile::is_replay(&c.domain, c.known_run_dir()) {
+                final_dir = c.known_run_dir().map(|d| d.to_path_buf());
+                a.fit_all(&m);
+                redraw();
             }
         }
         if last {

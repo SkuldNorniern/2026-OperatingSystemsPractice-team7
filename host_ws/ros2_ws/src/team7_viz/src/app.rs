@@ -243,6 +243,13 @@ impl App {
         self.fit_bounds = None;
     }
 
+    /// the known map centred, follow off, a margin for the labels: for the final shot
+    pub fn fit_all(&mut self, model: &Model) {
+        self.camera.follow = false;
+        self.camera.reset();
+        self.fit_bounds = Some(model.known_bounds(self.map_topic(model).as_deref(), 2.5));
+    }
+
     pub fn set_tool(&mut self, tool: Tool) {
         if tool == Tool::Goal && !self.allow_goals {
             self.say("2D Goal shows the pose only: read-only (start with --allow-goals to send)");
@@ -901,6 +908,19 @@ pub(crate) mod tests {
         assert!((app.camera.rotation - rot).abs() > 0.3, "the twist did not turn: {}", app.camera.rotation);
         assert!((app.camera.zoom - zoom).abs() < 1e-9);
         app.touch_ended(true);
+    }
+
+    #[test]
+    fn fit_all_drops_follow_and_zoom() {
+        let m = scene();
+        let mut app = App::new(false);
+        render(&mut app, &m, 800, 600);
+        app.zoom(3.0);
+        app.rotate(0.7);
+        assert!(app.camera.follow);
+        app.fit_all(&m);
+        assert!(!app.camera.follow);
+        assert_eq!((app.camera.zoom, app.camera.rotation), (1.0, 0.0));
     }
 
     #[test]

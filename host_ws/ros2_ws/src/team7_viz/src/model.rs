@@ -593,6 +593,22 @@ impl Model {
         let (x, y) = self.robot.map_or((0.0, 0.0), |r| (r.0, r.1));
         [x - 5.0, y - 5.0, x + 5.0, y + 5.0]
     }
+
+    /// the known cells' box, `pad` m round it (labels); the whole grid when none is known or it is turned
+    pub fn known_bounds(&self, map_topic: Option<&str>, pad: f64) -> [f64; 4] {
+        let Some(m) = map_topic.and_then(|t| self.grid(t)).and_then(|g| g.grid.as_ref()).filter(|m| m.origin_yaw == 0.0) else {
+            return self.bounds(map_topic);
+        };
+        let (g, w) = (&m.meta, m.meta.width as usize);
+        let mut b: Option<[usize; 4]> = None;
+        for (i, _) in m.data.iter().enumerate().filter(|(_, v)| **v != -1) {
+            let (x, y) = (i % w, i / w);
+            b = Some(b.map_or([x, y, x, y], |[x0, y0, x1, y1]| [x0.min(x), y0.min(y), x1.max(x), y1.max(y)]));
+        }
+        let Some([x0, y0, x1, y1]) = b else { return self.bounds(map_topic) };
+        let at = |c: usize, o: f64| o + c as f64 * g.resolution;
+        [at(x0, g.origin_x) - pad, at(y0, g.origin_y) - pad, at(x1 + 1, g.origin_x) + pad, at(y1 + 1, g.origin_y) + pad]
+    }
 }
 
 /// a marker array's frontier goals: team7's `frontier_goals` namespace, or for explore_lite every
@@ -741,6 +757,16 @@ pub(crate) mod tests {
         assert_eq!(m.bounds(Some("/map")), [-0.5, 0.0, 0.5, 0.5]);
         assert_eq!(m.grid("/map").unwrap().seq, 1);
         assert_eq!(m.bounds(None), [-4.0, -3.0, 6.0, 7.0]);
+        // nothing known: the whole grid; then the box of the known cells
+        assert_eq!(m.known_bounds(Some("/map"), 0.0), [-0.5, 0.0, 0.5, 0.5]);
+        let mut data = vec![-1; 200];
+        (data[20 * 2 + 4], data[20 * 5 + 9]) = (0, 100);
+        let mut g = GridLayer::default();
+        g.set(MapData { meta: GridMeta { width: 20, height: 10, resolution: 0.05, origin_x: -0.5, origin_y: 0.0 }, data, origin_yaw: 0.0 });
+        m.put("/map", Feed::Grid(g), Instant::now());
+        let b = m.known_bounds(Some("/map"), 1.0);
+        let want = [-0.3 - 1.0, 0.1 - 1.0, 0.0 + 1.0, 0.3 + 1.0];
+        assert!(b.iter().zip(want).all(|(a, w)| (a - w).abs() < 1e-9), "{b:?}");
     }
 
     fn mk(ns: &str, id: i32, pos: (f64, f64), pts: Vec<(f64, f64)>, text: &str) -> Mk {

@@ -1,0 +1,5 @@
+# experiment overlay (--experiment draw7): SLAM draws walls to 7 m, matching still to 10 m. Live 20261214_191101
+# replay: far hits at a shallow angle drew a second east wall, 7 m draws it as one line
+slam:
+  ros__parameters:
+    draw_range: 7.0

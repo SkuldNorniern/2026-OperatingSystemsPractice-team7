@@ -80,6 +80,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(format!("unknown marker_dict {dict_name}, one of {}", Dictionary::names().join(" ")).into());
     };
     let marker_size = p.f64("marker_size", 0.10);
+    // px, replaces camera_info's fx and fy when > 0. The OAK-D's 1056 px image is a crop that its camera_info
+    // does not scale for: turning in place moved markers 1.70x the odom turn at fx 848.7 (6 bags, 12-12)
+    let camera_fx = p.f64("camera_fx", 0.0);
     let debug_every = p.i64("debug_every", 1).max(0) as u64;
     // JPEG quality of the compressed debug view: 90 is ~60 KB a 600 px frame, still far under the 1.1 MB raw one
     let jpeg_quality = p.i64("debug_jpeg_quality", 90).clamp(1, 100) as u8;
@@ -110,8 +113,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         max_stripe_flips: u32::try_from(p.i64("max_stripe_flips", d.max_stripe_flips.map_or(-1, i64::from))).ok(),
         ..d
     };
-    log_info!(&log, "{image_topic}{} (+ {info_topic}), {dict_name} ({} ids, corrects {} bits), marker {marker_size} m",
-        if compressed { "/compressed" } else { "" }, dict.len(), dp.max_hamming.min(dict.max_correction));
+    log_info!(&log, "{image_topic}{} (+ {info_topic}), {dict_name} ({} ids, corrects {} bits), marker {marker_size} m, fx {}",
+        if compressed { "/compressed" } else { "" }, dict.len(), dp.max_hamming.min(dict.max_correction),
+        if camera_fx > 0.0 { format!("{camera_fx} px") } else { "from camera_info".into() });
     if !depth_topic.is_empty() {
         log_info!(&log, "marker ranges from depth {depth_topic} (aligned to the camera, within {} ms)", depth_max_skew / 1_000_000);
     }
@@ -139,7 +143,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let st = state.clone();
     spawner.spawn_local(infos.for_each(move |m| {
         if m.k.len() == 9 && m.k[0] > 0.0 {
-            let k: [f64; 9] = m.k[..9].try_into().unwrap();
+            let mut k: [f64; 9] = m.k[..9].try_into().unwrap();
+            if camera_fx > 0.0 {
+                (k[0], k[4]) = (camera_fx, camera_fx);
+            }
             let mut s = st.borrow_mut();
             s.cam = Some(CameraModel::from_k_d(&k, &m.d));
             s.cam_frame = m.header.frame_id.clone();

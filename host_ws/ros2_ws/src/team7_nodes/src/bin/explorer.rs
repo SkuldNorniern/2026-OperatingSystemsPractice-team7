@@ -70,6 +70,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let map_topic = p.string("coverage_map_topic", "/map");
     let camera_scale = CameraScale::from_params(&p);
     let info_topic = p.string("camera_info_topic", "/oakd/rgb/camera_info");
+    // px over camera_info's fx when > 0, as aruco_detector's camera_fx
+    let camera_fx = p.f64("camera_fx", 0.0);
     let period = Duration::from_secs_f64(p.f64("period", 1.0));
     let coverage_period = Duration::from_secs_f64(p.f64("coverage_period", 0.2));
     let overlay_period = Duration::from_secs_f64(p.f64("overlay_period", 1.0));
@@ -177,7 +179,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         while let Some(i) = infos.next().await {
             if i.width > 0 && i.width != last {
                 last = i.width;
-                let (r, half) = st.borrow_mut().policy.set_camera(&camera_scale, f64::from(i.width), i.k[0]);
+                let (r, half) = st.borrow_mut().policy.set_camera(&camera_scale, f64::from(i.width), if camera_fx > 0.0 { camera_fx } else { i.k[0] });
                 let so = st.borrow().policy.params().coverage.as_ref().map_or(0.0, |c| c.standoff);
                 log_info!(
                     &lg,

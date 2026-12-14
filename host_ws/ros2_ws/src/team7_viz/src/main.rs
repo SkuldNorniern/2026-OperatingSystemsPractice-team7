@@ -384,6 +384,9 @@ fn main() -> AureaResult<()> {
     let exit_after = opts.exit_after;
     let reference = opts.dump_frame.as_ref().map(|p| format!("{}.ref.png", p.trim_end_matches(".png")));
     let shot_d = shot.clone();
+    // DONE: the final view to the run folder, next to map.pgm and targets.csv
+    let mut final_taken: Option<Instant> = None;
+    let canvas_d = canvas.clone();
     canvas.set_draw_callback(move |ctx| {
         let timed_out = exit_after.is_some_and(|s| started.elapsed().as_secs_f64() >= s);
         let last = (timed_out || quit.load(Ordering::Relaxed)) && !closing;
@@ -435,6 +438,20 @@ fn main() -> AureaResult<()> {
         if req.screenshot {
             let s = shot_d.clone();
             aurea::after_frame(move || s());
+        }
+        if team7_viz::model::final_shot_due(&m, now, final_taken) {
+            final_taken = m.mission_started;
+            let live = !profile::is_replay(&c.domain, c.known_run_dir());
+            if let (true, Some(dir)) = (live, c.known_run_dir()) {
+                let (cv, path) = (canvas_d.clone(), dir.join("final_view.png"));
+                aurea::after_frame(move || {
+                    let msg = match shots::save_canvas(&cv, &path) {
+                        Ok(()) => format!("final view saved: {}", path.display()),
+                        Err(e) => format!("final view failed: {e}"),
+                    };
+                    eprintln!("team7_viz: {msg}");
+                });
+            }
         }
         if last {
             closing = true;

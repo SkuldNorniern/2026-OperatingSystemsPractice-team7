@@ -682,6 +682,15 @@ pub fn mission_clock(m: &Model, now: Instant) -> (String, String) {
     }
 }
 
+/// the run ended with DONE 1.5 s ago (the last targets drawn) and this run's final shot is not taken yet:
+/// `taken` is the mission start the last one was for
+pub fn final_shot_due(m: &Model, now: Instant, taken: Option<Instant>) -> bool {
+    m.mission.as_deref() == Some("DONE")
+        && m.mission_started.is_some()
+        && taken != m.mission_started
+        && m.mission_ended.is_some_and(|e| now.saturating_duration_since(e) >= Duration::from_millis(1500))
+}
+
 /// a short human age: "0.4 s", "12 s", "3 min", "2 h"
 pub fn human_age(d: Duration) -> String {
     let s = d.as_secs_f64();
@@ -879,6 +888,24 @@ pub(crate) mod tests {
         // a new RUNNING after the end starts over
         m.set_mission("RUNNING".into(), t0 + s(95));
         assert_eq!(mission_clock(&m, t0 + s(95)).0, "00:00");
+    }
+
+    #[test]
+    fn final_shot_once_per_run_after_done() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut m = Model::default();
+        m.set_mission("RUNNING".into(), t0);
+        assert!(!final_shot_due(&m, t0 + s(100), None));
+        m.set_mission("DONE".into(), t0 + s(100));
+        assert!(!final_shot_due(&m, t0 + s(101), None));
+        assert!(final_shot_due(&m, t0 + s(102), None));
+        assert!(!final_shot_due(&m, t0 + s(102), m.mission_started));
+        // the next run gets its own
+        let taken = m.mission_started;
+        m.set_mission("RUNNING".into(), t0 + s(200));
+        m.set_mission("DONE".into(), t0 + s(300));
+        assert!(final_shot_due(&m, t0 + s(302), taken));
     }
 
     #[test]

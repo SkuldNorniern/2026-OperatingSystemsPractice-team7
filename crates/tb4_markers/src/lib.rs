@@ -897,7 +897,9 @@ impl Tracker {
         // once confirmed, keep it unless views clearly fall apart (mission already counted it)
         let loose = if self.sticky.contains(&id) { 2.0 } else { 1.0 };
         let p = &self.params;
-        let follows = p.follow_ratio > 0.0 && follow_ratio(v).is_some_and(|r| r >= p.follow_ratio);
+        let follows = p.follow_ratio > 0.0
+            && follow_ratio(v).is_some_and(|r| r >= p.follow_ratio)
+            && !bearings_fix_a_point(v, p.min_triangulation_spread);
         let wall = v.iter().filter(|e| e.source == Source::Raycast).count();
         let raw = if p.ray_resid_m > 0.0 { triangulate_robust(v, p.ray_resid_m) } else { triangulate(v) };
         let tri = raw.filter(|t| (t.x - f.x).hypot(t.y - f.y) <= loose * p.max_triangulation_gap);
@@ -1495,6 +1497,19 @@ pub fn follow_ratio(v: &[Estimate]) -> Option<f64> {
     (travel >= FOLLOW_MIN_TRAVEL / 2.0).then(|| std(&pts) / travel)
 }
 
+/// m: median miss of the bearing lines for `bearings_fix_a_point`
+pub const FOLLOW_TRI_RESID: f64 = 0.15;
+
+/// the views' bearings cross at one place, seen at least `min_spread` rad apart: a fixed marker, even when its ray
+/// hits slide with the camera. It stood off the lidar's wall line (replay 071551: 993 2 m in front of the hits, which
+/// followed the camera at ratio 1.0 and dropped it). A floor lane ghost's bearings run parallel, ahead of the camera
+pub fn bearings_fix_a_point(v: &[Estimate], min_spread: f64) -> bool {
+    min_spread > 0.0
+        && triangulate(v).is_some_and(|t| {
+            t.spread >= min_spread && median(v.iter().map(|e| perp_dist(e, (t.x, t.y))).collect()) <= FOLLOW_TRI_RESID
+        })
+}
+
 impl LocateParams {
     /// the marker_mapper node's locate parameters (team7.yaml `marker_mapper`, same keys and defaults)
     pub fn from_params(p: &impl tb4_core::ParamGet) -> Self {
@@ -1546,6 +1561,28 @@ mod tests {
         let still: Vec<Estimate> = driving_views(|_| 0.7).into_iter().take(2).collect();
         assert!(follow_ratio(&still).is_none());
     }
+
+    #[test]
+    fn a_marker_off_the_wall_line_does_not_follow_though_its_hits_do() {
+        // marker at (2, 0), a wall 0.5 m beside its line of sight at y = 0.5: driving by at y = -0.5 the rays pass
+        // the marker and graze the wall, the hits slide with the camera; the bearings (10-34 deg) cross at the marker
+        let v: Vec<Estimate> = (0..10)
+            .map(|k| {
+                let c = (-1.0 + 0.25 * k as f64, -0.5);
+                let (dx, dy) = (2.0 - c.0, 0.0 - c.1);
+                let n = dx.hypot(dy);
+                let dir = (dx / n, dy / n);
+                let s = (0.5 - c.1) / dir.1;
+                Estimate { x: c.0 + s * dir.0, y: c.1 + s * dir.1, dir, range: s, ..Estimate::point(0.0, 0.0, Source::Raycast) }
+            })
+            .collect();
+        assert!(follow_ratio(&v).is_some_and(|r| r >= 0.5), "{:?}", follow_ratio(&v));
+        assert!(bearings_fix_a_point(&v, 0.2));
+        // the lane dash: parallel bearings fix nothing, it still follows
+        let lane = driving_views(|cx| 0.7 + 0.05 * (cx * 7.0).sin());
+        assert!(!bearings_fix_a_point(&lane, 0.2));
+    }
+
     use tb4_core::grid::{Grid, GridMeta};
 
     fn wall_map() -> Grid {

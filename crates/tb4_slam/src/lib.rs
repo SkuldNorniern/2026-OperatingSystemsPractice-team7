@@ -25,6 +25,9 @@ pub struct SlamParams {
     pub min_range: f64,
     /// hits beyond this become free-only rays truncated here
     pub max_range: f64,
+    /// walls are drawn to this range, matching still uses max_range: far hits at a shallow angle drew
+    /// a second east wall (live 20261214_191101). 0 = max_range
+    pub draw_range: f64,
     pub search_lin: f64,
     pub search_ang: f64,
     /// None: derived from the scan's max range and the map resolution
@@ -99,6 +102,7 @@ impl Default for SlamParams {
             min_travel_yaw: 0.1,
             min_range: 0.15,
             max_range: 8.0,
+            draw_range: 0.0,
             search_lin: 0.3,
             search_ang: 0.35,
             search_ang_res: None,
@@ -330,7 +334,7 @@ impl Slam {
             .collect();
         self.pose = pose;
         self.last_odom = Some(odom);
-        self.map.insert_scan(pose, &pts, self.p.min_range, self.p.max_range);
+        self.map.insert_scan(pose, &pts, self.p.min_range, self.p.draw_max());
         self.add_to_keyframes(pose, pts);
         self.map_to_odom = compose(self.pose, inverse(odom));
 
@@ -679,7 +683,7 @@ impl Slam {
         let mut map = r.handle.join().expect("redraw thread");
         let n = r.poses.len();
         let corr = compose(r.poses[n - 1], inverse(self.kfs[n - 1].pose));
-        let (min_r, max_r) = (self.p.min_range, self.p.max_range);
+        let (min_r, max_r) = (self.p.min_range, self.p.draw_max());
         for (i, k) in self.kfs.iter_mut().enumerate() {
             k.pose = if i < n { r.poses[i] } else { compose(corr, k.pose) };
             k.drawn = k.pose;
@@ -725,7 +729,7 @@ fn build_map(p: &SlamParams, jobs: &[(Pose2, &[(f32, f32)])]) -> LogOddsMap {
                 sc.spawn(move || {
                     let mut m = empty();
                     for (pose, pts) in part {
-                        m.insert_scan(*pose, pts, p.min_range, p.max_range);
+                        m.insert_scan(*pose, pts, p.min_range, p.draw_max());
                     }
                     m
                 })
@@ -742,6 +746,11 @@ fn build_map(p: &SlamParams, jobs: &[(Pose2, &[(f32, f32)])]) -> LogOddsMap {
 
 impl SlamParams {
     /// the slam node's parameters (team7.yaml `slam`, same keys; defaults as SlamParams::default)
+    /// the range walls are drawn to
+    pub fn draw_max(&self) -> f64 {
+        if self.draw_range > 0.0 { self.draw_range.min(self.max_range) } else { self.max_range }
+    }
+
     pub fn from_params(p: &impl tb4_core::ParamGet) -> Self {
         let d = SlamParams::default();
         SlamParams {
@@ -749,6 +758,7 @@ impl SlamParams {
             min_travel_dist: p.f64("min_travel_dist", d.min_travel_dist),
             min_travel_yaw: p.f64("min_travel_yaw", d.min_travel_yaw),
             max_range: p.f64("max_range", d.max_range),
+            draw_range: p.f64("draw_range", d.draw_range),
             min_match_score: p.f64("min_match_score", d.min_match_score),
             loop_search_radius: p.f64("loop_search_radius", d.loop_search_radius),
             loop_prefer_oldest: p.bool("loop_prefer_oldest", d.loop_prefer_oldest),

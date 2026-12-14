@@ -19,8 +19,8 @@ const LATCHED: QosProfile = QosProfile::default().keep_last(1).reliable().transi
 const CONFIRM_CHIME: &str = "1047:110 1319:110 1568:110 2093:260";
 /// two notes up when a target is visited
 const VISIT_CHIME: &str = "784:120 1175:200";
-/// all done
-const DONE_CHIME: &str = "1568:130 1319:130 1568:130 2093:450";
+/// the run is over: a finish fanfare, D major up to a held top D (D F# A D, rest, B C# D)
+const DONE_CHIME: &str = "1175:100 1480:100 1760:100 2349:220 0:80 1976:110 2217:110 2349:520";
 
 /// "Hz:ms Hz:ms" to notes, bad pairs skipped
 fn chime(s: &str) -> Vec<(u16, u32)> {
@@ -129,9 +129,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let all = n >= expected && (!require_visit || visited >= expected);
             if all || elapsed >= time_limit {
                 let why = if all { "all targets found" } else { "time limit" };
-                if all {
-                    play(&done_chime);
-                }
+                play(&done_chime);
                 log_info!(&log, "DONE ({why}) after {:.1} s with {n}/{expected} targets", elapsed.as_secs_f64());
                 let _ = pub_state.publish(&r2r::std_msgs::msg::String { data: "DONE".into() });
                 let _ = pub_resume.publish(&r2r::std_msgs::msg::Bool { data: false });

@@ -1,0 +1,6 @@
+# experiment overlay (--experiment range_weight): full 10 m, hits past 4 m count less, 0.3 at 10 m, and a cell seen only
+# from far stays weak so a nearer pass clears it. Replay 191101: east wall one line (was two), 184741: thinner walls
+slam:
+  ros__parameters:
+    near_range: 4.0
+    far_weight: 0.3

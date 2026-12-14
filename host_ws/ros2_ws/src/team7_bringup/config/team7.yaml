@@ -129,7 +129,8 @@ explorer:
     camera_coverage: true     # after frontiers, drive to look at walls the camera has not seen
     coverage_map_topic: /map
     camera_fx: 1505.0         # px, = aruco_detector camera_fx: image half fov 19.3 deg, not camera_info's 31.9
-    camera_half_fov: 0.47     # rad, 27 deg: 90 % of real detections (ids 7, 42, 5, 103) were within 20-27 deg of the axis
+    camera_half_fov: 0.33     # rad, 19 deg: the image is 19.3 deg each side at fx 1505 (was 0.47 for camera_info's 31.9).
+                              # 12-12 bags, 297 passes: false seen 33 -> 21, called seen read 69 -> 77 %
     camera_range: 2.08        # m a 20 cm marker is still read at camera_range_width px, scaled with the real preview
                               # width (1056 px -> 8.8 m, 12-12 bags read 9 m head-on). 1.04 for the 10 cm prints (600 px -> 2.5 m). Was 0.8 (1.92 m) from replays 2026-11-25 (84 / 682 only at 0.5-0.8 m);
                               # the 10 cm targets of 2026-12-09 read much further: 723 decoded 183 times at 2.25-3 m and

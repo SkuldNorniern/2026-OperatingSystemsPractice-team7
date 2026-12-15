@@ -31,8 +31,9 @@ marker_mapper:
     strict_ids: []           # empty: computed from the dictionary's barcode-like ids (barcode_max_flips)
     barcode_max_flips: 1     # stripe flips at most this -> barcode-like (ARUCO_ORIGINAL: 0, 341, 682, 1023)
     min_detections: 20        # decodes before an id confirms: a barcode read as 975 had 7 (231504), real ones 28-199 (12-14, 27 confirms)
-    visit_radius: 0.9         # m, a confirmed marker stays an approach hint until the camera came this close (scored within 1 m).
-                              # Was 0.85: stood at approach_standoff 0.8 the camera ended 0.86-0.87 m off 1 and 723, no DONE (231504)
+    visit_radius: 0.95        # m, a confirmed marker stays an approach hint until the camera came this close (scored within 1 m).
+                              # The camera is 0.06 m behind base_link: 0.95 is ~0.89 m from the robot's centre. Stood at
+                              # approach_standoff 0.8 the camera ended 0.86-0.95 m off (231504, 133743, 142421: 1 at 0.92, no DONE)
     approach_min_views: 2     # views before a marker goes to the explorer for approach (node default 5). Live 20261209_175836:
                               # real id 16 seen 0.8 s driving past, 4 views, never approached, never confirmed
     require_scale_all: true   # every id needs a consistent learned size (wall range vs pnp agree across views). Sim

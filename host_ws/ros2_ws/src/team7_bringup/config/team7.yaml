@@ -16,7 +16,7 @@ marker_mapper:
     range_ratio_gate: 2.0        # 3.0 -> 2.0, markers 20 cm: 3 of 080106 sat 3.3 m behind its wall 365 s (ray/pnp 1.6); 1.5 lost 3 of 051022 (8.8 m, noisy pnp)
     allow_pnp_fallback: true
     max_abs_bearing_z: 0.8
-    min_views: 5
+    min_views: 4
     min_wall_views: 3         # views whose ray hits a lidar surface; targets are on faces that reach the floor
     min_wall_fraction: 0.15   # and this share of all views (chair label in 184838: 3 of 39, 0.08). 0.25 -> 0.15: 42 of real run
                               # 12-11 211947 had 5 wall views of 24, needed 6, the rest camera-only; at 0.15 it confirms on the wall

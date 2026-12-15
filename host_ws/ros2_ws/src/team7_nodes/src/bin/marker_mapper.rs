@@ -48,8 +48,6 @@ struct State {
     visit_radius: f64,
     /// closest the camera came to each confirmed marker (m)
     closest: std::collections::BTreeMap<i64, f64>,
-    /// camera xy of every decode per id: a pass close by before the confirm counts as a visit (723 in 135551 at 0.56 m)
-    seen_at: std::collections::BTreeMap<i64, Vec<(f64, f64)>>,
     csv_path: PathBuf,
     last_csv: String,
     out_dir: PathBuf,
@@ -156,7 +154,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             approach_min_views: p.i64("approach_min_views", 5) as usize,
             visit_radius: p.f64("visit_radius", 0.0),
             closest: std::collections::BTreeMap::new(),
-            seen_at: std::collections::BTreeMap::new(),
             barcode_ids: tb4_aruco::Dictionary::by_name(&p.string("marker_dict", "ARUCO_ORIGINAL"))
                 .map(|d| d.barcode_ids(p.i64("barcode_max_flips", 1) as u32))
                 .unwrap_or_default(),
@@ -290,8 +287,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let origin = cam * Point3::origin();
         if s.visit_radius > 0.0 {
             for t in s.tracker.targets().iter().filter(|t| t.confirmed) {
-                let before = s.seen_at.get(&t.id).map_or(f64::INFINITY, |v| v.iter().map(|c| (t.x - c.0).hypot(t.y - c.1)).fold(f64::INFINITY, f64::min));
-                let d = (t.x - origin.x).hypot(t.y - origin.y).min(before);
+                let d = (t.x - origin.x).hypot(t.y - origin.y);
                 let was = s.closest.get(&t.id).copied().unwrap_or(f64::INFINITY);
                 if d < was {
                     s.closest.insert(t.id, d);
@@ -350,10 +346,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let depth_range = if qy.is_finite() && qy > 0.0 { qy } else { 0.0 };
             let obs = Observation { quality, id, camera: (origin.x, origin.y, origin.z), bearing: (b.x, b.y, b.z), pnp_range: range, depth_range };
             let st = &mut *s;
-            let at = st.seen_at.entry(id).or_default();
-            if at.len() < 5000 {
-                at.push((origin.x, origin.y));
-            }
             if b.x.hypot(b.y) > 1e-6 {
                 if st.views.len() == VIEW_RING {
                     st.views.pop_front();
@@ -436,9 +428,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .filter(|t| {
                     let unvisited = s.visit_radius > 0.0 && s.closest.get(&t.id).is_none_or(|d| *d > s.visit_radius);
                     (!t.confirmed || unvisited)
-                        // or one view held steady: 817 decoded 35 and 24 times from the start spot only (141829, 142123);
-                        // false ids with one view had 2-16 decodes
-                        && (t.views >= s.approach_min_views || s.seen_at.get(&t.id).is_some_and(|v| v.len() >= STEADY_DECODES))
+                        && t.views >= s.approach_min_views
                         && !tb4_markers::misread_of_confirmed(t, &targets, s.tracker.params.min_views)
                         && !s.approach_ignore.contains(&t.id)
                         && !s.barcode_ids.contains(&t.id)
@@ -540,9 +530,6 @@ fn views_markers(frame: &str, ring: &VecDeque<[(f64, f64); 6]>) -> MarkerArray {
 }
 
 /// candidate labels: "ID 3? 5v | wall 1/3, angle 4/11 deg" (rules still failing after the bar)
-/// decodes that send the explorer to a marker seen from one spot only
-const STEADY_DECODES: usize = 20;
-
 fn markers(frame: &str, targets: &[Target], pending: impl Fn(i64) -> Vec<String>, visited: impl Fn(i64) -> bool) -> MarkerArray {
     let mut out = vec![viz::delete_all(frame)];
     for t in targets {

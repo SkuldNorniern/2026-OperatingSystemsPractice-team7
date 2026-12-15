@@ -16,7 +16,6 @@ const VISITED_SIDE: f64 = 1.0;
 const FRONTIER_BUMPS: u32 = 2;
 /// s an approach with every viewpoint done waits (the robot at its last view) before it is given up
 const APPROACH_DWELL: f64 = 4.0;
-const DWELL_GIVE_UP: &str = "all viewpoints done, still not confirmed";
 /// m round a reached view's target: wall cells still unseen there are not targeted again
 const RETIRE_RADIUS: f64 = 0.45;
 /// s a turn in place may take (a full turn at the 0.26 rad/s floor is 24 s; look turns are at most half that)
@@ -960,7 +959,7 @@ impl ExplorerPolicy {
                             now
                         }
                     };
-                    (now - since >= APPROACH_DWELL).then_some((a.serial, DWELL_GIVE_UP))
+                    (now - since >= APPROACH_DWELL).then_some((a.serial, "all viewpoints done, still not confirmed"))
                 } else {
                     None
                 }
@@ -969,17 +968,6 @@ impl ExplorerPolicy {
         for (serial, why) in expired {
             if active.is_some_and(|(s, _)| s == serial) {
                 self.cancel_active(CancelReason::Timeout, out);
-            }
-            // stood at every view and still listed: one nearer look first, as after a view reached. 133743: 1 got
-            // confirmed while the robot stood there, its spot moved 0.14 m, visit missed by 5 cm, given up for good
-            if ap.once
-                && why == DWELL_GIVE_UP
-                && let Some(a) = self.approach_entry(serial).filter(|a| !a.relooked)
-            {
-                a.tried = [false; 4];
-                a.relooked = true;
-                out.push(Action::Info(format!("approach: {} {why}, looking once more", a.label())));
-                continue;
             }
             self.give_up(serial, now, why, out);
         }

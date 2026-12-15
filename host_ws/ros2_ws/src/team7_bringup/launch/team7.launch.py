@@ -34,7 +34,7 @@ ARGS = [
                              'middle on a log scale, the 0.5-2x ray/pnp gate covers 7-28 cm. 12-12 prints: 0.117'),
     ('target_ids', '', 'Marker ids of the task, comma separated (--target-ids 8,19,29); other ids are dropped. Empty = any id'),
     ('time_limit', '590.0', 'Seconds until the mission stops'),
-    ('expected_targets', '6', 'Stop once this many marker IDs are confirmed'),
+    ('expected_targets', '3', 'Stop once this many marker IDs are confirmed'),
     ('slam_sync', 'false', 'Synchronous SLAM; false processes latest scans without a backlog'),
     ('record', 'true', 'Record sensors, TF, navigation actions and logs to a rosbag'),
     ('use_sim_time', 'false', 'true when running against the Gazebo simulation'),

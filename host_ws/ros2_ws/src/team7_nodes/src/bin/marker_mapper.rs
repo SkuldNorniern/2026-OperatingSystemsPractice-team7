@@ -48,6 +48,8 @@ struct State {
     visit_radius: f64,
     /// closest the camera came to each confirmed marker (m)
     closest: std::collections::BTreeMap<i64, f64>,
+    /// camera xy of every decode per id: a pass close by before the confirm counts as a visit (723 in 135551 at 0.56 m)
+    seen_at: std::collections::BTreeMap<i64, Vec<(f64, f64)>>,
     csv_path: PathBuf,
     last_csv: String,
     out_dir: PathBuf,
@@ -154,6 +156,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             approach_min_views: p.i64("approach_min_views", 5) as usize,
             visit_radius: p.f64("visit_radius", 0.0),
             closest: std::collections::BTreeMap::new(),
+            seen_at: std::collections::BTreeMap::new(),
             barcode_ids: tb4_aruco::Dictionary::by_name(&p.string("marker_dict", "ARUCO_ORIGINAL"))
                 .map(|d| d.barcode_ids(p.i64("barcode_max_flips", 1) as u32))
                 .unwrap_or_default(),
@@ -287,7 +290,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let origin = cam * Point3::origin();
         if s.visit_radius > 0.0 {
             for t in s.tracker.targets().iter().filter(|t| t.confirmed) {
-                let d = (t.x - origin.x).hypot(t.y - origin.y);
+                let before = s.seen_at.get(&t.id).map_or(f64::INFINITY, |v| v.iter().map(|c| (t.x - c.0).hypot(t.y - c.1)).fold(f64::INFINITY, f64::min));
+                let d = (t.x - origin.x).hypot(t.y - origin.y).min(before);
                 let was = s.closest.get(&t.id).copied().unwrap_or(f64::INFINITY);
                 if d < was {
                     s.closest.insert(t.id, d);
@@ -346,6 +350,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let depth_range = if qy.is_finite() && qy > 0.0 { qy } else { 0.0 };
             let obs = Observation { quality, id, camera: (origin.x, origin.y, origin.z), bearing: (b.x, b.y, b.z), pnp_range: range, depth_range };
             let st = &mut *s;
+            let at = st.seen_at.entry(id).or_default();
+            if at.len() < 5000 {
+                at.push((origin.x, origin.y));
+            }
             if b.x.hypot(b.y) > 1e-6 {
                 if st.views.len() == VIEW_RING {
                     st.views.pop_front();

@@ -436,9 +436,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .filter(|t| {
                     let unvisited = s.visit_radius > 0.0 && s.closest.get(&t.id).is_none_or(|d| *d > s.visit_radius);
                     (!t.confirmed || unvisited)
-                        // or one view held steady (min_detections decodes): 817 seen 35 times from the start spot only (141829)
-                        && (t.views >= s.approach_min_views
-                            || s.seen_at.get(&t.id).is_some_and(|v| v.len() >= s.tracker.params.min_detections.max(1)))
+                        // or one view held steady: 817 decoded 35 and 24 times from the start spot only (141829, 142123);
+                        // false ids with one view had 2-16 decodes
+                        && (t.views >= s.approach_min_views || s.seen_at.get(&t.id).is_some_and(|v| v.len() >= STEADY_DECODES))
                         && !tb4_markers::misread_of_confirmed(t, &targets, s.tracker.params.min_views)
                         && !s.approach_ignore.contains(&t.id)
                         && !s.barcode_ids.contains(&t.id)
@@ -540,6 +540,9 @@ fn views_markers(frame: &str, ring: &VecDeque<[(f64, f64); 6]>) -> MarkerArray {
 }
 
 /// candidate labels: "ID 3? 5v | wall 1/3, angle 4/11 deg" (rules still failing after the bar)
+/// decodes that send the explorer to a marker seen from one spot only
+const STEADY_DECODES: usize = 20;
+
 fn markers(frame: &str, targets: &[Target], pending: impl Fn(i64) -> Vec<String>, visited: impl Fn(i64) -> bool) -> MarkerArray {
     let mut out = vec![viz::delete_all(frame)];
     for t in targets {

@@ -436,7 +436,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .filter(|t| {
                     let unvisited = s.visit_radius > 0.0 && s.closest.get(&t.id).is_none_or(|d| *d > s.visit_radius);
                     (!t.confirmed || unvisited)
-                        && t.views >= s.approach_min_views
+                        // or one view held steady (min_detections decodes): 817 seen 35 times from the start spot only (141829)
+                        && (t.views >= s.approach_min_views
+                            || s.seen_at.get(&t.id).is_some_and(|v| v.len() >= s.tracker.params.min_detections.max(1)))
                         && !tb4_markers::misread_of_confirmed(t, &targets, s.tracker.params.min_views)
                         && !s.approach_ignore.contains(&t.id)
                         && !s.barcode_ids.contains(&t.id)
